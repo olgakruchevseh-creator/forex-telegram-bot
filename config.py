@@ -789,6 +789,12 @@ SMC_62_26_EXTEND_IMPULSE_UNTIL_TOUCH = True # 61.8% of the full leg until first 
 SMC_62_26_PULLBACK_EXCLUDES_REACTION = True # pullback measured before the reaction bar
 SMC_62_26_RETEST_OVERRIDES_LATE = True      # zone retest is not 'late_after_impulse'
 SMC_62_26_RETEST_MAX_DIST_ATR = 0.35
+# Stage34 (2026-11-30): аудит SMC 62-26. False = поведение до этапа 34.
+SMC_62_26_TIME_FROM_LEG_EXTREME = True     # коррекция 26 M15 считается от экстремума ноги, а не от свечи displacement
+SMC_62_26_AGE_FROM_LEG_EXTREME = True      # возраст setup (MAX_AGE_H1) тоже от экстремума ноги
+SMC_62_26_TOMBSTONE = True                 # снятый/истёкший setup не открывается повторно тем же sweep
+SMC_62_26_TOMBSTONE_KEEP_H1 = 72           # сколько часов помнить снятые setup
+STAGE34_SMC_CARD_INVALIDATION = True       # строка «Отмена: закрытие H1 за …» в карточке SMC
 
 # CRT / Candle Range Theory — событийный модуль, связанный с AMD.
 CRT_CANDLE_RANGE_ENABLED = True
@@ -851,6 +857,7 @@ ATS_REVERSAL_MAX_RISK_ATR = 3.0
 STAGE33_ATS_STRENGTH_NEEDS_DATA = True # нет данных силы валют ≠ +6 к баллу
 ATS_REVERSAL_MIN_STRENGTH_GAP = 0.05
 STAGE33_ATS_H1_CHART = True            # график карточки по закрытым H1 + линия trigger
+STAGE34_ATS_NO_CONF_FLOOR = True       # Stage34: без пола 70 — уверенность = балл − 4 (слабый разворот не завышается)
 
 # Internal HTF -> LTF confirmation handshake. No standalone Telegram alerts.
 LTF_CONFIRM_ENABLED = True

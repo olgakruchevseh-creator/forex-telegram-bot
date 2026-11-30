@@ -13,6 +13,7 @@ import json
 import hashlib
 import logging
 import os
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -51,6 +52,7 @@ class Setup:
     invalid: bool = False
     temporal_anchor_dt: str = ""
     zone_touched: bool = False
+    leg_extreme_dt: str = ""
 
 
 def _path() -> Path:
@@ -178,10 +180,15 @@ def _find_setup(symbol: str, d1: list[Candle], h4: list[Candle], h1: list[Candle
                     fvg_low, fvg_high = c.high, h1[k-2].low
             quality = 72 + (8 if fvg_high > fvg_low else 0) + (6 if _bias("D1", d1) == htf else 0)
             setup_id = f"{symbol}|{side}|{sweep.dt}|{c.dt}|{mss_level:.6f}"
+            # Stage34: the correction leg starts at the leg extreme, not at the
+            # displacement candle (they differ once the leg extends after BOS).
+            seg = h1[j:k+1]
+            leg_bar = (max(seg, key=lambda x: x.high) if side == "LONG"
+                       else min(seg, key=lambda x: x.low))
             return Setup(setup_id, symbol, side, sweep_level, sweep_price, mss_level,
                          impulse_low, impulse_high, zone_low, zone_high, fvg_low, fvg_high,
                          c.dt, min(90, quality), last_dt=c.dt, sweep_dt=sweep.dt, displacement_dt=c.dt,
-                         temporal_anchor_dt=temporal_anchor)
+                         temporal_anchor_dt=temporal_anchor, leg_extreme_dt=leg_bar.dt)
     return None
 
 
@@ -212,7 +219,11 @@ def _time_geometry(s: Setup, m15: list[Candle], confirm_dt: str) -> dict:
     Timing is confluence only: it never manufactures direction or bypasses H1.
     """
     major = _bars_between(m15, s.temporal_anchor_dt, s.sweep_dt)
-    correction = _bars_between(m15, s.displacement_dt, confirm_dt)
+    # Stage34: bars that extended the leg after BOS are impulse, not correction.
+    start = s.displacement_dt
+    if getattr(cfg, "SMC_62_26_TIME_FROM_LEG_EXTREME", True) and s.leg_extreme_dt:
+        start = max(s.displacement_dt or "", s.leg_extreme_dt)
+    correction = _bars_between(m15, start, confirm_dt)
     target_major = int(getattr(cfg, "SMC_62_26_TIME_MAJOR_BARS", 62))
     target_corr = int(getattr(cfg, "SMC_62_26_TIME_CORRECTION_BARS", 26))
     tol_major = int(getattr(cfg, "SMC_62_26_TIME_MAJOR_TOLERANCE", 10))
@@ -247,8 +258,13 @@ def _confirm(s: Setup, by_tf: dict, d1: list[Candle], h4: list[Candle], h1: list
     seen = max(s.last_dt or "", s.created_dt)
     fresh = [b for b in h1 if b.dt > seen]
     s.last_dt = c.dt
-    s.age = len([b for b in h1 if b.dt > s.created_dt])
-    if s.age > int(getattr(cfg,"SMC_62_26_MAX_AGE_H1",8)):
+    max_age = int(getattr(cfg,"SMC_62_26_MAX_AGE_H1",8))
+    # Stage34: with leg extension the age is counted from the leg extreme,
+    # so an extended leg is not expired before its correction can finish.
+    age_from_leg = bool(getattr(cfg, "SMC_62_26_AGE_FROM_LEG_EXTREME", True))
+    ref = max(s.created_dt, s.leg_extreme_dt or "") if age_from_leg else s.created_dt
+    s.age = len([b for b in h1 if b.dt > ref])
+    if not age_from_leg and s.age > max_age:
         s.invalid=True; return None
     extend = bool(getattr(cfg, "SMC_62_26_EXTEND_IMPULSE_UNTIL_TOUCH", True))
     touched = held = False
@@ -263,13 +279,20 @@ def _confirm(s: Setup, by_tf: dict, d1: list[Candle], h4: list[Candle], h1: list
             # belongs to the whole leg, not only to the displacement candle.
             if s.side == "LONG" and b.high > s.impulse_high:
                 s.impulse_high = b.high
+                s.leg_extreme_dt = b.dt
                 s.zone_low, s.zone_high = _zone(s.side, s.impulse_low, s.impulse_high, av)
             elif s.side == "SHORT" and b.low < s.impulse_low:
                 s.impulse_low = b.low
+                s.leg_extreme_dt = b.dt
                 s.zone_low, s.zone_high = _zone(s.side, s.impulse_low, s.impulse_high, av)
         if b is c:
             touched = hit
             held = (c.close > s.zone_low and c.close > c.open) if s.side == "LONG" else (c.close < s.zone_high and c.close < c.open)
+    if age_from_leg:
+        ref = max(s.created_dt, s.leg_extreme_dt or "")
+        s.age = len([b for b in h1 if b.dt > ref])
+        if s.age > max_age:
+            s.invalid=True; return None
     if not (touched and held):
         return None
 
@@ -322,11 +345,21 @@ def _confirm(s: Setup, by_tf: dict, d1: list[Candle], h4: list[Candle], h1: list
             "pullback_move_atr":pb.move_atr,"pullback_efficiency":pb.efficiency,
             "market_regime":pb.regime,"time_major_bars_m15":tg["major"],
             "time_correction_bars_m15":tg["correction"],"time_cluster":time_cluster,
-            "time_ratio_error":tg["ratio_error"],"early_reason":early.get("reason","")}
+            "time_ratio_error":tg["ratio_error"],"early_reason":early.get("reason",""),
+            # Stage34: the same rule as the walk above (close beyond sweep ± buffer).
+            "invalidation":(s.sweep_price-invalid) if s.side == "LONG" else (s.sweep_price+invalid),
+            "risk_atr":round((abs(c.close-s.sweep_price)+invalid)/av, 2)}
 
 
 def _price(symbol: str, v: float) -> str:
     return f"{v:.3f}" if "JPY" in symbol else f"{v:.5f}"
+
+
+def _invalidation_lines(e: dict) -> list[str]:
+    if not getattr(cfg, "STAGE34_SMC_CARD_INVALIDATION", True) or "invalidation" not in e:
+        return []
+    where = "ниже" if e.get("side") == "LONG" else "выше"
+    return [f"Отмена: закрытие H1 {where} {_price(e['symbol'], e['invalidation'])} · до отмены {float(e.get('risk_atr') or 0):.2f} ATR"]
 
 
 def format_message(e: dict) -> str:
@@ -339,6 +372,7 @@ def format_message(e: dict) -> str:
         f"MSS / BOS: {_price(e['symbol'],e['mss_level'])}",
         f"Зона 61.8%: {_price(e['symbol'],e['zone_low'])}–{_price(e['symbol'],e['zone_high'])}",
         f"FVG: {fvg}",f"Цена подтверждения H1: {_price(e['symbol'],e['close'])}",
+        *_invalidation_lines(e),
         f"Откат: {e.get('pullback_mode','—')} · {e.get('pullback_bars',0)} H1 · {e.get('pullback_move_atr',0):.2f} ATR · эффективность {e.get('pullback_efficiency',0):.0%}",
         f"Временная геометрия: {e.get('time_major_bars_m15',0)}→{e.get('time_correction_bars_m15',0)} M15 · кластер {e.get('time_cluster','NONE')} · ошибка ratio {e.get('time_ratio_error',1.0):.0%}",
         "Подтверждение: H4 направление · H1 sweep+MSS/displacement · H1 реакция · M15/M5 только вспомогательно",
@@ -356,6 +390,10 @@ def process_market(market: dict, strength: dict[str,float]) -> list[str]:
             setup.invalid = True
     messages=[item["text"] for item in pending.values() if isinstance(item,dict) and item.get("text")]
     pending_ids={item.get("setup_id") for item in pending.values() if isinstance(item,dict)}
+    tomb_on=bool(getattr(cfg,"SMC_62_26_TOMBSTONE",True))
+    dead=state.get("dead") if isinstance(state.get("dead"),dict) else {}
+    now_ts=time.time(); keep_s=float(getattr(cfg,"SMC_62_26_TOMBSTONE_KEEP_H1",72))*3600
+    dead={k:v for k,v in dead.items() if isinstance(v,(int,float)) and now_ts-v<=keep_s}
     for symbol in cfg.PAIRS:
         try:
             by_tf=market.get(symbol) or {}
@@ -368,6 +406,11 @@ def process_market(market: dict, strength: dict[str,float]) -> list[str]:
                 if e and not first:
                     saved_h1=stage27a.closed_h1_iso(by_tf); text=stage27a.stamp(format_message(e), saved_h1); digest=hashlib.sha256(text.encode()).hexdigest()[:20]; pending[digest]={"setup_id":s.setup_id,"text":text,"saved_h1":saved_h1}; pending_ids.add(s.setup_id); messages.append(text); _LAST_CHART_CARDS[text]=(e,freeze_by_tf(by_tf))
             fresh=_find_setup(symbol,d1,h4,h1,m15)
+            if fresh and tomb_on and fresh.setup_id in dead:
+                # Stage34: an invalidated/expired setup must not come back as
+                # a fresh one just because its sweep is still in the 6-H1 window.
+                log.info("SMC_62_26_REDISCOVERY_BLOCKED %s", fresh.setup_id)
+                fresh = None
             if fresh and fresh.setup_id not in setups:
                 # Новый setup заменяет старые незавершённые того же направления.
                 for old in setups.values():
@@ -378,6 +421,13 @@ def process_market(market: dict, strength: dict[str,float]) -> list[str]:
         except Exception:
             log.exception("Smart Money 62-26 %s",symbol)
     state["bootstrapped"]=True
+    if tomb_on:
+        for s in setups.values():
+            if s.invalid and s.setup_id not in dead:
+                dead[s.setup_id]=now_ts
+        if len(dead) > 2000:
+            dead=dict(sorted(dead.items(), key=lambda kv: kv[1])[-2000:])
+        state["dead"]=dead
     kept=[s for s in setups.values() if not s.invalid]
     state["setups"]={s.setup_id:asdict(s) for s in kept[-400:]}; _save(state)
     return messages
@@ -397,7 +447,6 @@ def render_chart(event: dict, by_tf: dict):
     bars=_bars(by_tf,"H1")[-72:]
     if not bars: return None
     fig,ax=plt.subplots(figsize=(11,5.5))
-    xs=list(range(len(bars)))
     for i,c in enumerate(bars):
         ax.vlines(i,c.low,c.high,linewidth=.8)
         lo=min(c.open,c.close); height=max(abs(c.close-c.open),1e-9)

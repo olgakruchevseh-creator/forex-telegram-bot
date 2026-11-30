@@ -12,7 +12,7 @@ import config as cfg
 import stage27a_event_integrity as stage27a
 import ohlc_movement
 import pullback_regime
-from analysis import Candle, analyze_tf, atr, closed_candles, split_pair, zigzag
+from analysis import analyze_tf, atr, closed_candles, split_pair, zigzag
 from chart_snapshot import freeze_by_tf
 
 log=logging.getLogger('fxbot.ats_reversal')
@@ -181,7 +181,9 @@ def _confirm(s,h4,h1,m15,m5,strength,by_tf=None):
     else:
         h1_points=5
     score=76 + (6 if strength_ok else 0) + h1_points + (4 if h4_bias==0 else 0) + rejection_bonus + micro_bonus
-    score=min(94,score); conf=max(70,min(91,score-4))
+    score=min(94,score)
+    # Stage34: the old floor of 70 lifted weak reversals (score 70 -> conf 70, not 66).
+    conf=min(91,score-4) if getattr(cfg,'STAGE34_ATS_NO_CONF_FLOOR',True) else max(70,min(91,score-4))
     return {'symbol':s.symbol,'side':s.side,'extreme':s.extreme,'trigger':s.trigger,'close':c.close,'dt':c.dt,
             'quality':score,'confidence':conf,'gap':gap,'strength_ok':strength_ok,'tf':'H1',
             'wick_anomaly':s.wick_anomaly,'rejection_class':s.rejection_class,
