@@ -8,6 +8,7 @@ correction.
 from __future__ import annotations
 
 
+import config as cfg
 import pullback_regime
 from analysis import atr, closed_candles
 
@@ -34,6 +35,17 @@ def analyze(symbol: str, bundle: dict, by_tf: dict, previous: dict | None = None
     pivot = ((bundle.get("pivot") or {}).get("result") or {})
     zz = bundle.get("zigzag") or {}
     continuation = _side_int(echo.get("side"))
+    if continuation and getattr(cfg, "STAGE30C_WEAK_ECHO_NO_THESIS", True):
+        # Stage30C C4: the caption already prints a weak Echo as «🟡 нет
+        # перевеса» (B6); the same Echo must not become the «основной» side
+        # of «ОТКАТ ЗАВЕРШЁН · продолжение основного ЛОНГ».
+        share = echo.get("raw_confidence", echo.get("direction_probability"))
+        try:
+            if share is not None and float(share) < 100.0 * float(
+                    getattr(cfg, "ECHO_MIN_CONFIDENCE", 0.62)):
+                continuation = 0
+        except (TypeError, ValueError):
+            pass
     pivot_side = _side_int(pivot.get("side"))
     zigzag_side = int((zz.get("zigzag_directions") or {}).get("H1", 0) or 0)
     senior = int(zz.get("main_side") or 0)

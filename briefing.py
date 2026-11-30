@@ -48,7 +48,41 @@ _DIVERGENCE_RU = {  # Stage30A-fix B4: no internal codes in Telegram text
     "RSI_REGULAR_BEARISH": "медвежья дивергенция RSI",
     "RSI_HIDDEN_BULLISH": "скрытая бычья дивергенция RSI",
     "RSI_HIDDEN_BEARISH": "скрытая медвежья дивергенция RSI",
+    # Stage30C C2: SMT was missing, so 4 of 7 pairs printed a generic
+    # «дивергенция подтверждена» while the divergence went AGAINST the scenario.
+    "SMT_BULLISH": "бычья SMT-дивергенция",
+    "SMT_BEARISH": "медвежья SMT-дивергенция",
 }
+
+
+def _divergence_note(div, direction: int) -> str:
+    """Forecast suffix: what the divergence is and whether it helps the scenario."""
+    if not div or not getattr(div, "confirmed", False):
+        return ""
+    text = _divergence_ru(div.kind)
+    if not getattr(cfg, "STAGE30C_DIVERGENCE_SIDE", True):
+        return f" · {text}"
+    peer = str(getattr(div, "peer", "") or "")
+    if peer and str(div.kind).startswith("SMT_"):
+        text += f" ({peer} не подтвердил экстремум)"
+    side = int(getattr(div, "direction", 0) or 0)
+    if side and direction:
+        text += " · за сценарий" if side == direction else " · ПРОТИВ сценария"
+    return f" · {text}"
+
+
+def _levels_signature(snapshot: dict) -> tuple:
+    """Zone bounds + status per side; used only to log a frozen-map difference."""
+    def rows(key):
+        out = []
+        for z in (snapshot or {}).get(key) or ():
+            if isinstance(z, dict):
+                out.append((round(float(z.get("low") or 0), 6), round(float(z.get("high") or 0), 6),
+                            str(z.get("status") or z.get("lifecycle") or "")))
+            else:
+                out.append(str(z))
+        return tuple(out)
+    return rows("current_zones"), rows("supports"), rows("resistances")
 
 
 def _divergence_ru(kind) -> str:
@@ -751,7 +785,19 @@ def build_pair_briefs(
         if level_snapshot and level_snapshot.get("as_of_h1"):
             # Stage30A-fix B1: one level map per pair and H1 cut-off for the
             # whole session message (board + Echo/Pivot block). Display only.
-            _LEVELS_BRIEF_CACHE[symbol] = level_snapshot
+            cached_levels = _LEVELS_BRIEF_CACHE.get(symbol) or {}
+            if (getattr(cfg, "STAGE30C_LEVEL_MAP_FREEZE", True) and cached_levels
+                    and str(cached_levels.get("as_of_h1")) == str(level_snapshot.get("as_of_h1"))):
+                # Stage30C C1: a second build_pair_briefs() for the SAME closed H1
+                # (Echo/Pivot block) used to overwrite the board's snapshot, so
+                # B1 compared the fresh map with itself and two maps were sent.
+                if _levels_signature(cached_levels) != _levels_signature(level_snapshot):
+                    log.info("SESSION_LEVELS_FROZEN pair=%s h1=%s synced_first=%s synced_now=%s",
+                             symbol, level_snapshot.get("as_of_h1"),
+                             cached_levels.get("lifecycle_synced"), level_snapshot.get("lifecycle_synced"))
+                level_snapshot = cached_levels
+            else:
+                _LEVELS_BRIEF_CACHE[symbol] = level_snapshot
         brief = PairBrief(
             symbol=symbol,
             stack=stack,
@@ -1078,8 +1124,18 @@ def format_board(briefs: list[PairBrief]) -> list[str]:
         # и рамку-разделитель: пара не теряется между аналитическими строками.
         lines.append(f"━━━ 💱 {b.symbol.upper()} ━━━")
         direction = b.side or session_pair_side(b)
+        vetoed_note = ""
+        if (getattr(cfg, "STAGE30C_BOARD_NO_REVIVE", True) and not b.side and direction):
+            # Stage30C C5: build_pair_briefs() deliberately removed this side
+            # (ZigZag H4 conflict / mixed H4). The board used to revive it via
+            # session_pair_side(), so «НАПРАВЛЕНИЕ СЕССИИ: ШОРТ» stood next to
+            # «ЛИДЕР: НЕТ» without any reason.
+            vetoed_note = (f" · H1/M15 {_ru_display(direction)}, но "
+                           f"{_side_veto_reason(b)}")
+            direction = None
         direction_icon = "🟢" if direction == "LONG" else ("🔴" if direction == "SHORT" else "⚪")
-        direction_text = _ru_display(direction) if direction else "НЕЙТРАЛЬНО"
+        direction_text = (_ru_display(direction) if direction else
+                          ("НЕ ПОДТВЕРЖДЕНО" + vetoed_note if vetoed_note else "НЕЙТРАЛЬНО"))
         if getattr(cfg, "BRIEFING_RELATION_TO_HEADLINE", True):
             lines.append(f"{direction_icon} НАПРАВЛЕНИЕ СЕССИИ: {direction_text}")
         else:
@@ -1158,13 +1214,49 @@ def briefs_have_market(briefs: list[PairBrief]) -> bool:
 
 
 
+def _side_veto_reason(b: PairBrief) -> str:
+    if b.state == "КОНФЛИКТ СТРУКТУРЫ H4":
+        return "ZigZag H4 против"
+    if getattr(b, "zigzag_h4_mixed", False):
+        return "ZigZag H4 смешанный"
+    if b.state == "НЕТ ДАННЫХ":
+        return "нет данных"
+    return "вето структуры"
+
+
+def _leader_block_reasons(b: PairBrief) -> list[str]:
+    """Mirror of pick_leaders() filters, in the same order. Display only."""
+    reasons: list[str] = []
+    if not b.side:
+        if session_pair_side(b):
+            reasons.append(f"направление сессии снято: {_side_veto_reason(b)}")
+        else:
+            reasons.append("направление сессии (H1+M15+сила) не подтверждено")
+    if b.agree_n < 2:
+        reasons.append(f"согласие D1/H4/H1 {b.agree}")
+    min_gap = float(getattr(cfg, "BRIEFING_LEADER_MIN_STRENGTH_GAP", 0.05))
+    if abs(b.gap) < min_gap:
+        reasons.append(f"разница силы {abs(b.gap):.2f} < {min_gap:.2f}")
+    if "RANGE" in b.state:
+        reasons.append("состояние RANGE")
+    elif b.state == "СМЕШАННО":
+        reasons.append("состояние СМЕШАННО")
+    return reasons
+
+
 def _best_candidate(briefs: list[PairBrief]) -> Optional[PairBrief]:
     candidates=[]
     for b in briefs:
         tech=technical_pair_side(b)
         if not tech or b.agree_n < 2 or b.state == "НЕТ ДАННЫХ":
             continue
-        candidates.append((b.score, b))
+        if getattr(cfg, "STAGE30C_LEADER_REASONS", True):
+            # Stage30C C6: a pair whose SESSION direction is confirmed and equals
+            # the D1/H4/H1 side outranks a technical-only pair (board ⚪).
+            confirmed = 1 if (b.side and b.side == tech) else 0
+            candidates.append(((confirmed, b.score), b))
+        else:
+            candidates.append((b.score, b))
     return max(candidates, key=lambda x:x[0])[1] if candidates else None
 
 
@@ -1186,6 +1278,10 @@ def format_leaders(leaders: list[PairBrief], data_ok: bool = True, briefs: Optio
             if candidate.strength_relation == "против направления": reasons.append("сила валют против")
             if candidate.zigzag_h4_side and _side_int(tech) != candidate.zigzag_h4_side: reasons.append("ZigZag H4 против")
             if candidate.context_against: reasons.append(f"SMC-контекст против: {candidate.context_against}")
+            if getattr(cfg, "STAGE30C_LEADER_REASONS", True):
+                for extra in _leader_block_reasons(candidate):
+                    if extra not in reasons:
+                        reasons.append(extra)
             why = " · ".join(reasons) if reasons else "не хватает полного подтверждения"
             lines.append(f"Лучший технический кандидат: {candidate.symbol} {_ru_display(tech)} · {why}")
         lines.append("")
@@ -1257,7 +1353,7 @@ def format_next_session_bias(briefs: list[PairBrief], market: dict) -> list[str]
         div=divergence_context.analyze_symbol(b.symbol,market,direction)
         score += divergence_context.score_delta(div,direction)*2
         score=max(45,min(82,int(round(score))))
-        note=(f" · {_divergence_ru(div.kind)}" if div and div.confirmed else "")
+        note=_divergence_note(div, direction)
         tech_icon = "🟢" if tech == "LONG" else "🔴"
         lines.append(f"{b.symbol}: сценарий {tech_icon} {_ru_display(tech)} · балл прогноза сессии {score}/100 · текущая разница силы {b.gap:+.2f}{note}")
     if len(lines)==3: lines.append("Нет подтверждённого прогнозного направления")

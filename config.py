@@ -1788,3 +1788,11 @@ PATTERN_COUNTER_SENIOR_PENALTY = 8  # П2: минус к уверенности 
 STAGE30B_PATTERN_BREAK_AS_INFO = True  # П2: «ВОЗМОЖНЫЙ СЛОМ» идёт как наблюдение, не сделка.
 STAGE30B_NAVIGATOR_PULLBACK_CAP = True  # П3: Навигатор не ставит цели за предел отката.
 STAGE30B_PATTERN_TF_PRIORITY = True  # П4: на пару сначала роль и старший TF, потом качество.
+# Этап 30C (Claude, 30.11.2026) — аудит брифинга 30.11 09:00. Только отображение.
+# Каждый флаг False = поведение как до 30C.
+STAGE30C_LEVEL_MAP_FREEZE = True  # C1: первый снимок уровней на (пара, H1) не перезаписывается.
+STAGE30C_DIVERGENCE_SIDE = True  # C2: SMT по-русски + «за/против сценария» в прогнозе.
+STAGE30C_PIVOT_IN_ZONE = True  # C3: цена уже в зоне Next Pivot → без стрелки направления.
+STAGE30C_WEAK_ECHO_NO_THESIS = True  # C4: слабое Echo (< ECHO_MIN_CONFIDENCE) не задаёт «основной» сценарий отката.
+STAGE30C_BOARD_NO_REVIVE = True  # C5: доска не возвращает направление, снятое вето ZigZag H4.
+STAGE30C_LEADER_REASONS = True  # C6: кандидат в лидеры — сначала с направлением сессии; причина блокировки названа.

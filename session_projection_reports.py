@@ -579,7 +579,24 @@ def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
     if weak_echo:
         eside = None  # a weak Echo does not form a «Связка» with Pivot
 
-    if pr and pside:
+    pivot_in_zone = False
+    if pr and pside and getattr(cfg, "STAGE30C_PIVOT_IN_ZONE", True):
+        # Stage30C C3: last closed H1 is already INSIDE the target zone, so the
+        # move to it is done; an arrow would read as «ещё идём туда».
+        try:
+            cur = float(pr.get("current") or 0)
+            lo, hi = sorted((float(pr.get("zone_low") or 0), float(pr.get("zone_high") or 0)))
+            pivot_in_zone = cur > 0 and lo > 0 and lo <= cur <= hi
+        except (TypeError, ValueError):
+            pivot_in_zone = False
+    if pr and pside and pivot_in_zone:
+        decimals = 3 if "JPY" in symbol else 5
+        kind = "ВЕРШИН" if pr.get("kind") == "high" else "ОСНОВАНИЙ"
+        lines.append(f"Next Pivot: {_side_badge(None)} · цена уже в зоне {kind} "
+                     f"{pr.get('zone_low', 0):.{decimals}f}–{pr.get('zone_high', 0):.{decimals}f}"
+                     " · ждём реакцию M15/H1, без направления")
+        pside = None
+    elif pr and pside:
         decimals = 3 if "JPY" in symbol else 5
         kind = "ВЕРШИНЫ" if pr.get("kind") == "high" else "ОСНОВАНИЯ"
         lines.append(f"Next Pivot: {_side_badge(pside)} · {kind} {pr.get('zone_low', 0):.{decimals}f}–{pr.get('zone_high', 0):.{decimals}f}")
@@ -628,6 +645,8 @@ def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
             lines.append(f"Связка: Echo {echo_text} — общий фон; Pivot {pivot_text} — локальный крюк к зоне, не смена тезиса.")
         elif eside and pside:
             lines.append(f"Связка: Echo {echo_text} → движение к Pivot {pivot_text} → после зоны возможна реакция {reaction_text}.")
+        elif not pside and getattr(cfg, "STAGE30C_PIVOT_IN_ZONE", True):
+            lines.append("Связка: Pivot без направления — реакцию учитываем только после подтверждения M15/H1.")
         else:
             lines.append(f"Связка: Pivot — локальная зона; реакция {reaction_text} учитывается только после подтверждения M15/H1.")
     lines.append("Единый график: Adaptive ZigZag + Echo + Next Pivot + зоны Levels")
