@@ -96,6 +96,9 @@ _WORDS = {
     "STRONG": "СИЛЬНО",
 }
 
+# Stage31: устойчивые названия методов, которые нельзя переводить по словам.
+_PROTECTED = ("CANDLE RANGE THEORY", "INITIAL BALANCE")
+
 # Названия узнаваемых концепций оставляем, но даём русский смысл.
 _NAMES = (
     ("ICT SILVER BULLET", "ICT SILVER BULLET · СЕРЕБРЯНАЯ ПУЛЯ"),
@@ -115,6 +118,18 @@ def localize_telegram(text: str) -> str:
             out = re.sub(re.escape(src), dst, out, flags=re.IGNORECASE)
     for src, dst in _PHRASES:
         out = re.sub(re.escape(src), dst, out, flags=re.IGNORECASE)
+    # Stage31: proper names of methods must not be word-translated
+    # ("CANDLE RANGE THEORY" became "CANDLE БОКОВИК THEORY").
+    protected = {}
+
+    def _keep(match):
+        token = f"\x00P{len(protected)}\x00"
+        protected[token] = match.group(0)  # original casing preserved
+        return token
+    for phrase in _PROTECTED:
+        out = re.sub(re.escape(phrase), _keep, out, flags=re.IGNORECASE)
     for src, dst in _WORDS.items():
         out = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(src)}(?![A-Za-z0-9_])", dst, out, flags=re.IGNORECASE)
+    for token, phrase in protected.items():
+        out = out.replace(token, phrase)
     return out

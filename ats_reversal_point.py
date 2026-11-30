@@ -100,7 +100,15 @@ def _confirm(s,h4,h1,m15,m5,strength,by_tf=None):
     broken=(c.close>s.trigger and c.close>c.open) if wanted>0 else (c.close<s.trigger and c.close<c.open)
     body_atr=abs(c.close-c.open)/av
     if not broken or body_atr<getattr(cfg,'ATS_REVERSAL_CONFIRM_BODY_ATR',.12):return None
-    if _bias('H1',h1)!=wanted:return None
+    # Stage31 audit: the close through the frozen H1 trigger IS the structural
+    # confirmation. Additionally demanding that the whole H1 bias already
+    # points the new way 1-2 bars after a fresh extreme was contradictory:
+    # replay showed 0/186 candidates confirmed (28 of 28 trigger breaks died
+    # here). Now only an explicitly OPPOSITE H1 bias still vetoes.
+    h1_bias=_bias('H1',h1)
+    if getattr(cfg,'ATS_REQUIRE_H1_BIAS_FLIP',False):
+        if h1_bias!=wanted:return None
+    elif h1_bias==-wanted and getattr(cfg,'ATS_VETO_OPPOSITE_H1_BIAS',False):return None
 
     # M15/M5 are confirmation-only.  Require no explicit opposite micro bias;
     # reward aligned M15, but never create direction from it.

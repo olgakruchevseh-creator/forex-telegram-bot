@@ -545,6 +545,7 @@ ORDER_BLOCK_REACTION_MAX_TOUCH_AGE = 3
 ORDER_BLOCK_MIN_THRUST_ATR = 0.90
 ORDER_BLOCK_PRECISE_WIDTH_ATR = 0.80
 ORDER_BLOCK_REPEAT_TOUCH_PENALTY = 3
+ORDER_BLOCK_M15_BIAS_STRICT = False  # Stage31: True = старое правило (M15-уклон уже по направлению), давало 0 карточек
 # Breaker Block получает только реально пробитые Order Blocks и ждёт обратный ретест.
 BREAKER_BLOCK_ENABLED = True
 BREAKER_BLOCK_REACTION_BODY_ATR = 0.25
@@ -833,6 +834,8 @@ ATS_REVERSAL_MAX_M15_BARS = 8  # legacy compatibility; H1 confirmation owns deli
 ATS_REVERSAL_MAX_H1_BARS = 2
 ATS_REVERSAL_INVALIDATION_ATR = 0.12
 ATS_REVERSAL_CONFIRM_BODY_ATR = 0.12
+ATS_REQUIRE_H1_BIAS_FLIP = False  # Stage31: старое требование (H1-уклон уже развернулся) убивало 100% разворотов
+ATS_VETO_OPPOSITE_H1_BIAS = False  # Stage31: True = строже, запрет при противоположном уклоне H1
 
 # Internal HTF -> LTF confirmation handshake. No standalone Telegram alerts.
 LTF_CONFIRM_ENABLED = True
@@ -1585,6 +1588,7 @@ EDGE_MIN_HOLDOUT = 0.0
 EDGE_RISK_FRACTION = 0.005
 EDGE_MAX_DRAWDOWN = 0.08
 EDGE_ALLOW_WHEN_MUTED = False
+EDGE_MAX_CARDS_PER_H1 = 1  # Stage31: не более 1 карточки EDGE (аналитика) за H1; 0 = без лимита
 # OBSERVE_ONLY: parallel calibration candidates. These do not change Telegram decisions.
 EDGE_CALIBRATION_OBSERVE_ONLY = True
 EDGE_CALIBRATION_WINDOWS = (120, 240, 480)
@@ -1796,3 +1800,6 @@ STAGE30C_PIVOT_IN_ZONE = True  # C3: цена уже в зоне Next Pivot → 
 STAGE30C_WEAK_ECHO_NO_THESIS = True  # C4: слабое Echo (< ECHO_MIN_CONFIDENCE) не задаёт «основной» сценарий отката.
 STAGE30C_BOARD_NO_REVIVE = True  # C5: доска не возвращает направление, снятое вето ZigZag H4.
 STAGE30C_LEADER_REASONS = True  # C6: кандидат в лидеры — сначала с направлением сессии; причина блокировки названа.
+
+# Stage31 audit fixes
+STAGE31_KILLER_EVENT_TIME = True  # KILLER-карточка получает время закрытия H1, иначе её всегда блокировал release guard

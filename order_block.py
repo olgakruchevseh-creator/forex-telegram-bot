@@ -229,7 +229,7 @@ def confirm_retest(block: OrderBlock, h1: list[Candle], h4: list[Candle], m15: l
         return None
     # Preserve HTF structure: a local reaction cannot validate an OB while H4
     # has already turned against the original BOS direction.
-    if _bias("M15", m15) != wanted or _bias("H4", h4) == -wanted:
+    if _bias("H4", h4) == -wanted:
         return None
 
     # LTF delivery/structure confirmation after the zone reaction. CHOCH, CISD
@@ -244,6 +244,19 @@ def confirm_retest(block: OrderBlock, h1: list[Candle], h4: list[Candle], m15: l
         if ctx is not None and getattr(ctx, "alignment", 0) > 0
     ]
     if getattr(cfg, "ORDER_BLOCK_REQUIRE_LTF_STRUCTURE", True) and not structural:
+        return None
+    # Stage31 audit: price arrives INTO a LONG block by falling (and into a
+    # SHORT block by rising), so on the reaction H1 the M15 trend bias is
+    # usually still the old one. Demanding M15 bias == side on top of a
+    # confirmed CHOCH/CISD/MSS rejected 12 of ~20 real reactions in replay and
+    # the module emitted 0 cards. The LTF structure shift above IS the M15
+    # confirmation; an explicitly opposite M15 bias is now only a veto when no
+    # structure shift exists (or with the legacy strict flag).
+    m15_bias = _bias("M15", m15)
+    if getattr(cfg, "ORDER_BLOCK_M15_BIAS_STRICT", False):
+        if m15_bias != wanted:
+            return None
+    elif m15_bias == -wanted and not structural:
         return None
     strength_ok, gap = _strength(block, strength)
     if not strength_ok and not getattr(cfg, "CURRENCY_STRENGTH_ADVISORY_ONLY", True):

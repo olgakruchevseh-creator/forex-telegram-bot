@@ -99,6 +99,13 @@ _SOURCE_MARKERS = (
     ("POC —", "POC"),
     ("CRT —", "CRT"),
     ("СТРУКТУРНЫЙ РЕТЕСТ", "Retest"),
+    # Stage31 audit: markers present in signal_contract.SOURCE_MARKERS but
+    # missing here made these cards "Модуль" — one shared cooldown bucket
+    # (BPR could silence a Levels hold and vice versa) and unlabeled journals.
+    # Appended LAST so no existing card changes its name/fingerprint.
+    ("BALANCED PRICE RANGE", "BPR"),
+    ("УДЕРЖАНИЕ ПОДТВЕРЖДЕНО", "Levels"),
+    ("СТРУКТУРНЫЙ РЕТТЕСТ", "Retest"),
 )
 
 

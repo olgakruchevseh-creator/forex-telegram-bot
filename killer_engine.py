@@ -38,6 +38,7 @@ import setup_memory
 import evidence_families
 import killer_audit
 import killer_trap_guard
+import stage27a_event_integrity as stage27a
 import news as newsmod
 from analysis import analyze_tf, atr, closed_candles
 
@@ -514,6 +515,12 @@ def process_candidates(alerts, market, strength):
    text += ("\n⚠️ Младшие TF: " + str(int(meta.get('junior') or 0)) +
             "/3 · большинство H1/M15/M5 НЕ подтверждено; "
             "Killer Score — балл модели, не вероятность успеха.")
+  # Stage31 audit fix: the unified release guard (STAGE29E_STRICT_EVENT_TIME)
+  # blocks every trade card without a verifiable closed-H1 timestamp. KILLER
+  # never printed one, so each eligible KILLER card died with
+  # event_timestamp_missing. Stamp the closed H1 the decision was made on.
+  if getattr(cfg,"STAGE31_KILLER_EVENT_TIME",True):
+   text=stage27a.stamp(text,stage27a.closed_h1_iso((market or {}).get(pair) or {}))
   out.append(text);_PENDING[text]={"pair":pair,"side":side,"meta":meta,"event_id":event_id,"by_tf":by_tf if (by_tf:=market.get(pair)) else {}}
  # Audit replays are strictly informational: NEVER feed old candidates into
  # the live signal pipeline. Limit work to one bounded batch per new closed H1.

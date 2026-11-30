@@ -406,4 +406,15 @@ def process_market(market: dict, strength: dict[str, float] | None = None) -> li
     if len(seen) > 1000:
         state["seen"] = dict(list(seen.items())[-800:])
     _save(state)
+    # Stage31: with EDGE_MIN_EDGE = EDGE_MIN_HOLDOUT = 0 almost every pair
+    # produced an INFO card every hour (up to 7 analytics messages per H1).
+    # Keep only the largest estimated edges. The paper book above still
+    # tracks every pair, so calibration is unchanged. 0 = no cap.
+    cap = int(getattr(cfg, "EDGE_MAX_CARDS_PER_H1", 1) or 0)
+    if cap > 0 and len(messages) > cap:
+        def _edge_of(text: str) -> float:
+            import re as _re
+            m = _re.search(r"Расчётный запас после издержек:\s*([+-]?[0-9.]+)%", text)
+            return float(m.group(1)) if m else 0.0
+        messages = sorted(messages, key=_edge_of, reverse=True)[:cap]
     return messages

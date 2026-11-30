@@ -2061,6 +2061,11 @@ def _master_allows_delivery(pair: str, side: str, master_results: list[dict]) ->
     """Направленный вход обязан иметь реальное подтверждение Master."""
     if not pair or side not in ("LONG", "SHORT"):
         return False
+    # Stage31: MASTER_REQUIRE_FOR_DELIVERY existed in config but was never
+    # read, so the Master requirement could not be switched off for A/B tests.
+    # Default True keeps the strict behaviour unchanged.
+    if not getattr(cfg, "MASTER_REQUIRE_FOR_DELIVERY", True):
+        return True
     return any(item.get("symbol") == pair and item.get("side") == side for item in master_results)
 
 
