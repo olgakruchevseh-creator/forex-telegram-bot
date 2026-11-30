@@ -59,10 +59,26 @@ def _candidate(symbol,h4,h1):
     typical_wick=statistics.median([w for w in prior_wicks if w>=0]) if prior_wicks else 0.0
     look=int(getattr(cfg,'ATS_REVERSAL_TRIGGER_LOOKBACK',5)); prior=h1[-look-1:-1]
     side=None; extreme=trigger=0.0; selected_wick=0.0
-    if c.high>max(highs)+buf and c.close<max(highs) and wick_up>=wick_need:
-        side='SHORT'; extreme=c.high; trigger=min(x.low for x in prior); selected_wick=wick_up
-    elif c.low<min(lows)-buf and c.close>min(lows) and wick_dn>=wick_need:
-        side='LONG'; extreme=c.low; trigger=max(x.high for x in prior); selected_wick=wick_dn
+    stage33=getattr(cfg,'STAGE33_ATS_TRUE_EXTREME',True)
+    hp=max((p for p in piv if p.kind=='high'),key=lambda p:p.price)
+    lp=min((p for p in piv if p.kind=='low'),key=lambda p:p.price)
+    # Stage33: ZigZag pivots need 3 bars on the right, so the last bars before
+    # the sweep are NOT in `highs`. Without this check a bar could "sweep" an
+    # old pivot while staying below a fresher high: the card then called a
+    # non-extreme the reversal point and put invalidation inside the move.
+    after_hp=h1[hp.index+1:-1]; after_lp=h1[lp.index+1:-1]
+    true_high=(not stage33) or not after_hp or c.high>max(x.high for x in after_hp)
+    true_low=(not stage33) or not after_lp or c.low<min(x.low for x in after_lp)
+    def _window(pidx):
+        # Stage33: trigger = internal structure formed AFTER the swept pivot
+        # (max `look` bars). Older bars belong to the leg that built the pivot.
+        if not stage33: return prior
+        w=h1[max(pidx+1,len(h1)-1-look):-1]
+        return w or prior
+    if c.high>max(highs)+buf and c.close<max(highs) and wick_up>=wick_need and true_high:
+        side='SHORT'; extreme=c.high; trigger=min(x.low for x in _window(hp.index)); selected_wick=wick_up
+    elif c.low<min(lows)-buf and c.close>min(lows) and wick_dn>=wick_need and true_low:
+        side='LONG'; extreme=c.low; trigger=max(x.high for x in _window(lp.index)); selected_wick=wick_dn
     if not side:return None
     # Разворот должен иметь смысл относительно H4: не принимаем сигнал,
     # если H4 уже движется в новую сторону — это скорее продолжение, не reversal point.
@@ -84,14 +100,28 @@ def _confirm(s,h4,h1,m15,m5,strength,by_tf=None):
     if s.sent or s.invalid or len(h1) < 20:return None
     c=h1[-1]
     if c.dt<=s.created_dt or c.dt==s.last_dt:return None
-    s.last_dt=c.dt; s.age+=1
     av=atr(h1,14)
     if av<=0:return None
     max_h1=int(getattr(cfg,'ATS_REVERSAL_MAX_H1_BARS',2))
-    if s.age>max_h1: s.invalid=True; return None
     inv=av*getattr(cfg,'ATS_REVERSAL_INVALIDATION_ATR',.12)
-    if (s.side=='LONG' and c.close<s.extreme-inv) or (s.side=='SHORT' and c.close>s.extreme+inv):
-        s.invalid=True; return None
+    if getattr(cfg,'STAGE33_ATS_WALK_ALL_BARS',True):
+        # Stage33: check EVERY closed H1 since the last scan. Old code saw only
+        # h1[-1]: a restart/missed scan hid an invalidating close and let the
+        # 3rd bar pass as "age 2". Age = real H1 bars after the sweep bar.
+        fresh=[b for b in h1 if b.dt>max(s.last_dt or '',s.created_dt)]
+        s.last_dt=c.dt; s.age=len([b for b in h1 if b.dt>s.created_dt])
+        if s.age>max_h1: s.invalid=True; return None
+        for b in fresh:
+            # A deeper extreme than the frozen one (beyond the buffer) means
+            # this was not the reversal point; a new candidate may replace it.
+            if (s.side=='LONG' and (b.close<s.extreme-inv or b.low<s.extreme-inv)) or \
+               (s.side=='SHORT' and (b.close>s.extreme+inv or b.high>s.extreme+inv)):
+                s.invalid=True; return None
+    else:
+        s.last_dt=c.dt; s.age+=1
+        if s.age>max_h1: s.invalid=True; return None
+        if (s.side=='LONG' and c.close<s.extreme-inv) or (s.side=='SHORT' and c.close>s.extreme+inv):
+            s.invalid=True; return None
     wanted=1 if s.side=='LONG' else -1
 
     # H1 owns the structural confirmation.  Trigger is the internal H1 level
@@ -100,6 +130,13 @@ def _confirm(s,h4,h1,m15,m5,strength,by_tf=None):
     broken=(c.close>s.trigger and c.close>c.open) if wanted>0 else (c.close<s.trigger and c.close<c.open)
     body_atr=abs(c.close-c.open)/av
     if not broken or body_atr<getattr(cfg,'ATS_REVERSAL_CONFIRM_BODY_ATR',.12):return None
+    # Stage33: distance from the confirmation close to invalidation beyond the
+    # extreme. A reversal confirmed 3+ ATR away from its own point is a chase.
+    risk_atr=(abs(c.close-s.extreme)+inv)/av
+    if risk_atr>float(getattr(cfg,'ATS_REVERSAL_MAX_RISK_ATR',3.0)):
+        log.info('ATS_RISK_WIDE %s %s risk=%.2fATR dt=%s',s.symbol,s.side,risk_atr,c.dt)
+        if getattr(cfg,'STAGE33_ATS_RISK_GATE',False):
+            s.invalid=True; return None
     # Stage31 audit: the close through the frozen H1 trigger IS the structural
     # confirmation. Additionally demanding that the whole H1 bias already
     # points the new way 1-2 bars after a fresh extreme was contradictory:
@@ -129,7 +166,12 @@ def _confirm(s,h4,h1,m15,m5,strength,by_tf=None):
     if not early.get('allow',True):return None
 
     base,quote=split_pair(s.symbol); gap=strength.get(base,0)-strength.get(quote,0)
-    strength_ok=gap>=0 if wanted>0 else gap<=0
+    if getattr(cfg,'STAGE33_ATS_STRENGTH_NEEDS_DATA',True):
+        # Stage33: gap==0 from missing data used to earn +6 ("gap>=0").
+        have=base in strength and quote in strength
+        strength_ok=have and gap*wanted>=float(getattr(cfg,'ATS_REVERSAL_MIN_STRENGTH_GAP',.05))
+    else:
+        strength_ok=gap>=0 if wanted>0 else gap<=0
     rejection_bonus=3 if s.rejection_class.startswith('ЭКСТРЕМАЛЬНЫЙ') else (1 if s.rejection_class.startswith('СИЛЬНЫЙ') else 0)
     micro_bonus=2 if m15_bias==wanted else 0
     if getattr(cfg,'STAGE32_ATS_H1_BIAS_SCORE',True):
@@ -145,7 +187,9 @@ def _confirm(s,h4,h1,m15,m5,strength,by_tf=None):
             'wick_anomaly':s.wick_anomaly,'rejection_class':s.rejection_class,
             'pullback_mode':pb.mode,'pullback_bars':pb.bars,'pullback_move_atr':pb.move_atr,
             'pullback_efficiency':pb.efficiency,'market_regime':pb.regime,
-            'm15_bias':m15_bias,'m5_bias':m5_bias,'h1_bias':h1_bias,'early_reason':early.get('reason','ok')}
+            'm15_bias':m15_bias,'m5_bias':m5_bias,'h1_bias':h1_bias,'early_reason':early.get('reason','ok'),
+            'invalidation':s.extreme-inv if wanted>0 else s.extreme+inv,'risk_atr':round(risk_atr,2),
+            'confirm_bar':s.age}
 
 def _h1_bias_line(e):
     w=1 if e['side']=='LONG' else -1; b=int(e.get('h1_bias') or 0)
@@ -171,6 +215,9 @@ def _format(e):
       f"Пара: {e['symbol']}",f"Направление разворота: {e['side']}",
       f"Экстремум разворота: {_price(e['symbol'],e['extreme'])}",
       f"Подтверждение: закрытая {e['tf']}-свеча + слом внутренней H1-структуры",
+      *([f"Слом структуры (trigger): {_price(e['symbol'],e['trigger'])}",
+         f"Отмена: закрытие/экстремум за {_price(e['symbol'],e['invalidation'])} · до отмены {float(e.get('risk_atr') or 0):.2f} ATR"]
+        if 'invalidation' in e else []),
       f"Цена подтверждения: {_price(e['symbol'],e['close'])}",
       f"Хвост H1: {e.get('rejection_class','ОБЫЧНЫЙ REJECTION')} · {float(e.get('wick_anomaly') or 0):.2f}× типичного хвоста",
       f"Режим рынка: {e.get('market_regime','UNKNOWN')} · маршрут: {e.get('pullback_mode','LOCAL')}",
@@ -178,7 +225,7 @@ def _format(e):
       *([_h1_bias_line(e)] if getattr(cfg,'STAGE32_ATS_H1_BIAS_SCORE',True) and 'h1_bias' in e else []),
       _micro_line(e),
       f"Разница силы валют: {e['gap']:+.2f}",f"Качество: {e['quality']}/100",score_line(e['confidence']),'',
-      '✅ Факт: цена сняла предыдущий H1-экстремум, вернулась за него и следующей закрытой H1-свечой подтвердила смену внутренней структуры.',
+      ('✅ Факт: цена сняла предыдущий H1-экстремум, вернулась за него и '+(f"{int(e['confirm_bar'])}-й закрытой H1-свечой после sweep" if e.get('confirm_bar') else 'следующей закрытой H1-свечой')+' подтвердила смену внутренней структуры.'),
       'ℹ️ ATS не создаёт сигнал принудительно: без подтверждённого разворота карточка не отправляется.'
     ])
 
@@ -224,17 +271,19 @@ def mark_delivered(text: str) -> bool:
 def render_chart(e,by_tf):
     import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
     from matplotlib.patches import Rectangle
-    bars=list(by_tf.get('M15') or [])[-72:]
+    bars=(_bars(by_tf,'H1')[-72:] if getattr(cfg,'STAGE33_ATS_H1_CHART',True) else list(by_tf.get('M15') or [])[-72:])
     if not bars:return None
     fig,ax=plt.subplots(figsize=(10,5.4))
     for i,c in enumerate(bars):
       ax.vlines(i,c.low,c.high,linewidth=1); b=min(c.open,c.close); h=max(abs(c.close-c.open),(c.high-c.low)*.015)
       ax.add_patch(Rectangle((i-.32,b),.64,h,fill=False,linewidth=1.1))
     ax.axhline(e['extreme'],linestyle='--',linewidth=1.3,label='ATS reversal extreme')
+    if e.get('trigger'): ax.axhline(e['trigger'],linestyle=':',linewidth=1.1,label='H1 trigger')
     ax.annotate(e['side'],(len(bars)-1,e['close']),xytext=(-55,25),textcoords='offset points',arrowprops={'arrowstyle':'->'})
-    ax.set_title(f"{e['symbol']} · ATS REVERSAL POINT · {e['side']}"); ax.grid(True,alpha=.2); ax.legend(); fig.tight_layout()
+    ax.set_title(f"{e['symbol']} · ATS REVERSAL POINT · {e['side']}"+(" · H1" if getattr(cfg,'STAGE33_ATS_H1_CHART',True) else "")); ax.grid(True,alpha=.2); ax.legend(); fig.tight_layout()
     buf=io.BytesIO(); fig.savefig(buf,format='png',dpi=150,bbox_inches='tight'); plt.close(fig); buf.seek(0); return buf
 
 def image_for_alert(text):
-    card=_LAST_CHART_CARDS.pop(text,None)
+    # Stage33: keep the snapshot until mark_delivered(); a Telegram retry used to get no image.
+    card=_LAST_CHART_CARDS.get(text) if getattr(cfg,'STAGE33_ATS_H1_CHART',True) else _LAST_CHART_CARDS.pop(text,None)
     return render_chart(*card) if card else None

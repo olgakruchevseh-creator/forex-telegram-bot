@@ -843,6 +843,14 @@ ATS_REVERSAL_INVALIDATION_ATR = 0.12
 ATS_REVERSAL_CONFIRM_BODY_ATR = 0.12
 ATS_REQUIRE_H1_BIAS_FLIP = False  # Stage31: старое требование (H1-уклон уже развернулся) убивало 100% разворотов
 ATS_VETO_OPPOSITE_H1_BIAS = False  # Stage31: True = строже, запрет при противоположном уклоне H1
+# Stage33 (2026-11-30): аудит ATS Reversal Point. False = поведение до этапа 33.
+STAGE33_ATS_TRUE_EXTREME = True        # sweep-свеча должна быть настоящим экстремумом после снятого pivot; trigger — из структуры после pivot
+STAGE33_ATS_WALK_ALL_BARS = True       # проверка всех H1 с прошлого скана; возраст = реальные H1
+STAGE33_ATS_RISK_GATE = False          # наблюдение: лог ATS_RISK_WIDE; True = запрет, если до отмены > ATS_REVERSAL_MAX_RISK_ATR
+ATS_REVERSAL_MAX_RISK_ATR = 3.0
+STAGE33_ATS_STRENGTH_NEEDS_DATA = True # нет данных силы валют ≠ +6 к баллу
+ATS_REVERSAL_MIN_STRENGTH_GAP = 0.05
+STAGE33_ATS_H1_CHART = True            # график карточки по закрытым H1 + линия trigger
 
 # Internal HTF -> LTF confirmation handshake. No standalone Telegram alerts.
 LTF_CONFIRM_ENABLED = True
