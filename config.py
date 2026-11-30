@@ -782,6 +782,13 @@ SMC_62_26_MIN_STRENGTH_GAP = 0.05
 SMC_62_26_SETUP_LOOKBACK_H1 = 6
 SMC_62_26_MAX_AGE_H1 = 8
 SMC_62_26_INVALIDATION_ATR = 0.12
+# Stage32 (2026-11-30): SMC 62-26 geometry/time fixes. All flags roll back to old behaviour.
+SMC_62_26_TIME_ANCHOR_LOOKBACK_H1 = 20      # 62±10 M15 needs >=13 H1; old 12 H1 capped it at 48 M15
+SMC_62_26_SWEEP_MUST_HOLD = True            # deeper extreme before BOS = failed sweep
+SMC_62_26_EXTEND_IMPULSE_UNTIL_TOUCH = True # 61.8% of the full leg until first return
+SMC_62_26_PULLBACK_EXCLUDES_REACTION = True # pullback measured before the reaction bar
+SMC_62_26_RETEST_OVERRIDES_LATE = True      # zone retest is not 'late_after_impulse'
+SMC_62_26_RETEST_MAX_DIST_ATR = 0.35
 
 # CRT / Candle Range Theory — событийный модуль, связанный с AMD.
 CRT_CANDLE_RANGE_ENABLED = True

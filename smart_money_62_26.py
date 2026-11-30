@@ -50,6 +50,7 @@ class Setup:
     sent: bool = False
     invalid: bool = False
     temporal_anchor_dt: str = ""
+    zone_touched: bool = False
 
 
 def _path() -> Path:
@@ -118,6 +119,9 @@ def _find_setup(symbol: str, d1: list[Candle], h4: list[Candle], h1: list[Candle
     bos_buf = av * float(getattr(cfg, "SMC_62_26_BOS_ATR", .05))
     body_need = av * float(getattr(cfg, "SMC_62_26_DISPLACEMENT_ATR", .65))
     max_age = int(getattr(cfg, "SMC_62_26_SETUP_LOOKBACK_H1", 6))
+    # Stage32: the 62-bar M15 reference leg needs >= 52 M15 = 13 H1 of room.
+    # The old 12-H1 window capped it at 48 M15, so the full cluster was unreachable.
+    anchor_look = max(12, int(getattr(cfg, "SMC_62_26_TIME_ANCHOR_LOOKBACK_H1", 20)))
 
     for j in range(len(h1)-2, max(2, len(h1)-2-max_age), -1):
         sweep = h1[j]
@@ -129,16 +133,22 @@ def _find_setup(symbol: str, d1: list[Candle], h4: list[Candle], h1: list[Candle
         if htf == 1 and sweep.low < prior_low-sweep_buf and sweep.close > prior_low:
             side, sweep_level, sweep_price = "LONG", prior_low, sweep.low
             mss_level = max(c.high for c in h1[max(0,j-6):j])
-            temporal_anchor = max(before, key=lambda x: x.high).dt
+            temporal_anchor = max(h1[max(0,j-anchor_look):j], key=lambda x: x.high).dt
         elif htf == -1 and sweep.high > prior_high+sweep_buf and sweep.close < prior_high:
             side, sweep_level, sweep_price = "SHORT", prior_high, sweep.high
             mss_level = min(c.low for c in h1[max(0,j-6):j])
-            temporal_anchor = min(before, key=lambda x: x.low).dt
+            temporal_anchor = min(h1[max(0,j-anchor_look):j], key=lambda x: x.low).dt
         else:
             continue
         # После sweep обязателен закрытый displacement через MSS/BOS.
         for k in range(j+1, len(h1)):
             c = h1[k]
+            # Stage32: the sweep extreme must stay the impulse origin. A deeper
+            # extreme before BOS means the sweep failed; 61.8% and invalidation
+            # would otherwise be anchored to two different points.
+            if getattr(cfg, "SMC_62_26_SWEEP_MUST_HOLD", True) and (
+                    (side == "LONG" and c.low < sweep_price) or (side == "SHORT" and c.high > sweep_price)):
+                break
             body = abs(c.close-c.open)
             broke = c.close > mss_level+bos_buf if side == "LONG" else c.close < mss_level-bos_buf
             impulse = c.close > c.open if side == "LONG" else c.close < c.open
@@ -175,8 +185,21 @@ def _find_setup(symbol: str, d1: list[Candle], h4: list[Candle], h1: list[Candle
     return None
 
 
+def _zone(side: str, lo: float, hi: float, av: float) -> tuple[float, float]:
+    rng = hi - lo
+    retr = float(getattr(cfg, "SMC_62_26_RETRACE", .618))
+    anchor = hi - rng*retr if side == "LONG" else lo + rng*retr
+    half = min(rng * float(getattr(cfg, "SMC_62_26_MAX_ZONE_RATIO", .08)),
+               av * float(getattr(cfg, "SMC_62_26_ZONE_ATR", .18)))
+    return anchor-half, anchor+half
+
+
 def _bars_between(m15: list[Candle], start_dt: str, end_dt: str) -> int:
     if not start_dt or not end_dt or end_dt < start_dt:
+        return 0
+    # Stage32: if M15 history does not reach the anchor, the count would be
+    # silently truncated. Unknown is reported as 0 (cluster NONE), never short.
+    if not m15 or start_dt < m15[0].dt or end_dt > m15[-1].dt:
         return 0
     return max(0, len([c for c in m15 if start_dt <= c.dt <= end_dt]) - 1)
 
@@ -213,22 +236,40 @@ def _confirm(s: Setup, by_tf: dict, d1: list[Candle], h4: list[Candle], h1: list
     c = h1[-1]
     if c.dt <= s.created_dt or c.dt == s.last_dt:
         return None
-    s.last_dt = c.dt; s.age += 1
     av = atr(h1,14)
     if av <= 0:
         return None
-    if s.age > int(getattr(cfg,"SMC_62_26_MAX_AGE_H1",8)):
-        s.invalid=True; return None
     invalid = av * float(getattr(cfg,"SMC_62_26_INVALIDATION_ATR",.12))
     wanted = 1 if s.side == "LONG" else -1
-    if s.side == "LONG":
-        if c.close < s.sweep_price-invalid: s.invalid=True; return None
-        touched = c.low <= s.zone_high and c.high >= s.zone_low
-        held = c.close > s.zone_low and c.close > c.open
-    else:
-        if c.close > s.sweep_price+invalid: s.invalid=True; return None
-        touched = c.high >= s.zone_low and c.low <= s.zone_high
-        held = c.close < s.zone_high and c.close < c.open
+    # Stage32: walk EVERY closed H1 since the last processed bar. The old code
+    # looked only at h1[-1], so a missed scan/restart hid an invalidating close,
+    # and age counted scans instead of real H1 bars.
+    seen = max(s.last_dt or "", s.created_dt)
+    fresh = [b for b in h1 if b.dt > seen]
+    s.last_dt = c.dt
+    s.age = len([b for b in h1 if b.dt > s.created_dt])
+    if s.age > int(getattr(cfg,"SMC_62_26_MAX_AGE_H1",8)):
+        s.invalid=True; return None
+    extend = bool(getattr(cfg, "SMC_62_26_EXTEND_IMPULSE_UNTIL_TOUCH", True))
+    touched = held = False
+    for b in fresh:
+        if (s.side == "LONG" and b.close < s.sweep_price-invalid) or (s.side == "SHORT" and b.close > s.sweep_price+invalid):
+            s.invalid=True; return None
+        hit = b.low <= s.zone_high and b.high >= s.zone_low
+        if hit:
+            s.zone_touched = True
+        elif extend and not s.zone_touched:
+            # Until the first return, the leg after BOS may still extend; 61.8%
+            # belongs to the whole leg, not only to the displacement candle.
+            if s.side == "LONG" and b.high > s.impulse_high:
+                s.impulse_high = b.high
+                s.zone_low, s.zone_high = _zone(s.side, s.impulse_low, s.impulse_high, av)
+            elif s.side == "SHORT" and b.low < s.impulse_low:
+                s.impulse_low = b.low
+                s.zone_low, s.zone_high = _zone(s.side, s.impulse_low, s.impulse_high, av)
+        if b is c:
+            touched = hit
+            held = (c.close > s.zone_low and c.close > c.open) if s.side == "LONG" else (c.close < s.zone_high and c.close < c.open)
     if not (touched and held):
         return None
 
@@ -238,7 +279,13 @@ def _confirm(s: Setup, by_tf: dict, d1: list[Candle], h4: list[Candle], h1: list
 
     # Shared project classifier owns pullback-vs-flat geometry. A 1-2 candle
     # touch or a RANGE/COMPRESSION is not promoted to a 62-26 pullback.
-    pb = pullback_regime.classify(s.symbol, -wanted, d1b, h4b, by_tf)
+    pb_view = by_tf
+    if getattr(cfg, "SMC_62_26_PULLBACK_EXCLUDES_REACTION", True):
+        # Stage32: the counter-route is measured BEFORE the reaction bar. The
+        # shared classifier reads the last 3 H1 deltas; including the bullish
+        # reaction made a stronger confirmation look like a weaker pullback.
+        pb_view = dict(by_tf); pb_view["H1"] = h1[:-1]
+    pb = pullback_regime.classify(s.symbol, -wanted, d1b, h4b, pb_view)
     if pb.mode != "PULLBACK":
         return None
 
@@ -252,7 +299,15 @@ def _confirm(s: Setup, by_tf: dict, d1: list[Candle], h4: list[Candle], h1: list
 
     early = ohlc_movement.early_entry_check(by_tf, wanted)
     if not early.get("allow", True):
-        return None
+        # Stage32: a close still next to the 61.8% zone is a retest by geometry,
+        # not "late after impulse". Exhausted reaction-bar vetoes stay hard.
+        edge = s.zone_high if s.side == "LONG" else s.zone_low
+        dist = (c.close - edge) * wanted / av
+        near = dist <= float(getattr(cfg, "SMC_62_26_RETEST_MAX_DIST_ATR", .35))
+        if not (early.get("reason") == "late_after_impulse" and near
+                and getattr(cfg, "SMC_62_26_RETEST_OVERRIDES_LATE", True)):
+            return None
+        early = {**early, "allow": True, "reason": "smc_62_26_zone_retest"}
     og = ohlc_movement.guard_event(by_tf, wanted, s.quality)
     if not og.get("allow", True):
         return None
