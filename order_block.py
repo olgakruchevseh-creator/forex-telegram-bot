@@ -227,6 +227,14 @@ def confirm_retest(block: OrderBlock, h1: list[Candle], h4: list[Candle], m15: l
     body = abs(current.close-current.open)
     if body < av * float(getattr(cfg, "ORDER_BLOCK_REACTION_BODY_ATR", .30)):
         return None
+    # Stage32 A4: only the body SIZE was checked, not its sign. A LONG retest
+    # could be released on a large bearish reaction H1. Observe first.
+    if (current.close - current.open) * wanted < 0:
+        if getattr(cfg, "STAGE32_OB_BODY_DIRECTION_OBSERVE", True):
+            log.warning("OB_REACTION_AGAINST_BODY pair=%s side=%s h1=%s body_atr=%.2f",
+                        block.symbol, block.side, current.dt, body / av)
+        if getattr(cfg, "STAGE32_OB_BODY_DIRECTION_BLOCK", False):
+            return None
     # Preserve HTF structure: a local reaction cannot validate an OB while H4
     # has already turned against the original BOS direction.
     if _bias("H4", h4) == -wanted:

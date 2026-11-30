@@ -3047,6 +3047,12 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             try:
                 master_events = newsmod.load_events()
                 calendar_ready = True
+                # Stage32 B1: load_events() never raises; an outage returns []
+                # with status 'unavailable'. Empty list must not mean "no news".
+                if (getattr(cfg, "STAGE32_CALENDAR_FAIL_CLOSED", True)
+                        and newsmod.calendar_status() == "unavailable"):
+                    calendar_ready = False
+                    log.warning("NEWS_CALENDAR_FAIL_CLOSED source=master")
             except Exception:
                 log.exception("NEWS_UNAVAILABLE: calendar is not an empty event list")
                 master_events = []

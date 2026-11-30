@@ -12,6 +12,14 @@ log = logging.getLogger("fxbot.briefing_delivery")
 _TF_PREFIXES = ("W1:", "D1:", "H4:", "H1:", "M15:", "M5:", "M5 (подтв.):")
 
 
+def _stage32_cancel_enabled() -> bool:
+    try:
+        import config as cfg
+        return bool(getattr(cfg, "STAGE32_BRIEF_INVALIDATION", True))
+    except Exception:
+        return True
+
+
 def _stage30_caption_enabled() -> bool:
     try:
         import config as cfg
@@ -50,6 +58,7 @@ def _relevant_lines(pair_text: str) -> list[str]:
     selectors = (
         lambda x: "💱" in x and "━━" in x,
         lambda x: "НАПРАВЛЕНИЕ:" in x or "НАПРАВЛЕНИЕ СЕССИИ:" in x,
+        lambda x: x.startswith("Отмена (H1):"),  # Stage32 B2
         lambda x: x.startswith("W1 "),
         lambda x: x.startswith("⚠️ РАСХОЖДЕНИЕ МЕТОДОВ:"),
         lambda x: x.startswith("Текущая зона:"),
@@ -125,6 +134,16 @@ def compact_pair_caption(pair_text: str, visual: str = "", *, limit: int = CAPTI
                 compact = line.split(' · разные модели', 1)[0]
                 if _telegram_len('\n'.join(pieces + [compact])) <= limit - 52:
                     pieces.append(compact)
+    if _stage32_cancel_enabled():
+        # Stage32 B2: a session direction is printed together with the price
+        # that cancels it; reserve room before the long pattern rows (the same
+        # whitelist trap that dropped the 30A rows).
+        head = [line for line in selected[1:3]
+                if "НАПРАВЛЕНИЕ" in line or line.startswith("Отмена (H1):")]
+        if any(line.startswith("Отмена (H1):") for line in head):
+            for line in head:
+                if line not in pieces and _telegram_len('\n'.join(pieces + [line])) <= limit - 52:
+                    pieces.append(line)
     stage30 = _stage30_caption_enabled()
     if stage30:
         # Stage30A-fix A1: session leader / context / verdict rows are part of

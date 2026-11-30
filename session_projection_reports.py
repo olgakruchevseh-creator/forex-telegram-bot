@@ -544,6 +544,8 @@ def _levels_lines(symbol: str, info: dict | None) -> list[str]:
         lines.append(f"Пробой/проверка: {_fmt_level_price(symbol, row['low'])}–{_fmt_level_price(symbol, row['high'])} · {row['status']}")
     if not info.get("lifecycle_synced"):
         lines.append("Журнал Levels не синхронизирован с этой H1: статус реакции не подтверждён")
+    elif info.get("upgraded_after_sync") and getattr(cfg, "STAGE32_LEVEL_MAP_PREFER_SYNCED", True):
+        lines.append("Статус уровней уточнён после синхронизации журнала Levels (доска могла показать «не проверен»)")
     return lines
 
 
@@ -580,6 +582,7 @@ def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
         eside = None  # a weak Echo does not form a «Связка» with Pivot
 
     pivot_in_zone = False
+    pivot_cancel = ""
     if pr and pside and getattr(cfg, "STAGE30C_PIVOT_IN_ZONE", True):
         # Stage30C C3: last closed H1 is already INSIDE the target zone, so the
         # move to it is done; an arrow would read as «ещё идём туда».
@@ -600,6 +603,11 @@ def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
         decimals = 3 if "JPY" in symbol else 5
         kind = "ВЕРШИНЫ" if pr.get("kind") == "high" else "ОСНОВАНИЯ"
         lines.append(f"Next Pivot: {_side_badge(pside)} · {kind} {pr.get('zone_low', 0):.{decimals}f}–{pr.get('zone_high', 0):.{decimals}f}")
+        if getattr(cfg, "STAGE32_BRIEF_INVALIDATION", True):
+            # Stage32 B2: same rule as NEXT_PIVOT_ZONE_PASSED in next_pivot_projection.
+            far = pr.get("zone_high", 0) if pside == "LONG" else pr.get("zone_low", 0)
+            word = "выше" if pside == "LONG" else "ниже"
+            pivot_cancel = f"Зона Next Pivot отменяется: закрытие H1 {word} {far:.{decimals}f} (зона пройдена без реакции)"
     elif pr and pr.get("zone_passed"):
         lines.append(f"Next Pivot: {_side_badge(None)} · расчётная зона уже пройдена ценой · без направления")
     else:
@@ -649,6 +657,8 @@ def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
             lines.append("Связка: Pivot без направления — реакцию учитываем только после подтверждения M15/H1.")
         else:
             lines.append(f"Связка: Pivot — локальная зона; реакция {reaction_text} учитывается только после подтверждения M15/H1.")
+    if pivot_cancel:
+        lines.append(pivot_cancel)  # Stage32 B2: below the 4-line engine stack
     lines.append("Единый график: Adaptive ZigZag + Echo + Next Pivot + зоны Levels")
     lines.append("Информационный вероятностный сценарий, не торговый сигнал.")
     text = "\n".join(lines)

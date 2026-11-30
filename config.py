@@ -1803,3 +1803,17 @@ STAGE30C_LEADER_REASONS = True  # C6: кандидат в лидеры — сн�
 
 # Stage31 audit fixes
 STAGE31_KILLER_EVENT_TIME = True  # KILLER-карточка получает время закрытия H1, иначе её всегда блокировал release guard
+
+# Этап 32 (Claude, 30.11.2026) — аудит доработок 30C + 31. Флаг False = как до этапа 32.
+STAGE32_CALENDAR_FAIL_CLOSED = True  # B1: недоступный календарь ≠ «новостей нет»; Master/KILLER не выпускают вход; кэш прошлой недели не используется
+STAGE32_LEVEL_MAP_PREFER_SYNCED = True  # A1: проверенная карта уровней заменяет непроверенную первую на той же H1
+STAGE32_ATS_H1_BIAS_SCORE = True  # A2: ATS +5 только при H1 за, 0 при нейтральном, −6 при H1 против; строка «H1-уклон»
+STAGE32_ATS_MICRO_WORDING = True  # A3: «M15/M5: СОГЛАСОВАНО» только при реальном согласии
+STAGE32_OB_BODY_DIRECTION_OBSERVE = True  # A4: лог OB_REACTION_AGAINST_BODY, если H1 реакции против направления
+STAGE32_OB_BODY_DIRECTION_BLOCK = False  # A4: включить запрет после недели наблюдения
+STAGE32_SMT_TIME_ALIGN = True  # C1: SMT сравнивает одинаковые часы; при рассинхроне пира — без SMT
+STAGE32_SMT_REQUIRE_RECLAIM = True  # C1: SMT «подтверждена» только после возврата цены внутрь диапазона
+STAGE32_BRIEF_INVALIDATION = True  # B2: строки «Отмена …» в доске, прогнозе и Next Pivot (только отображение)
+STAGE32_INVALIDATION_BUFFER_ATR = 0.12  # B2: буфер за свингом ZigZag, как *_INVALIDATION_ATR модулей
+STAGE32_FORECAST_VETO_NOTES = True  # B3: прогноз помечает конфликт ZigZag H4 / новости; при конфликте балл ≤ 55
+STAGE32_FORECAST_CONFLICT_MAX = 55

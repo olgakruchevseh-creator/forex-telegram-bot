@@ -381,9 +381,25 @@ def _load_cache() -> list[NewsEvent]:
                 actual=str(raw.get("actual") or "—"),
                 economic_effect=str(raw.get("economic_effect") or classify_effect(raw.get("title", ""))),
             ))
+        if events and getattr(cfg, "STAGE32_CALENDAR_FAIL_CLOSED", True) and _cache_is_previous_week(events):
+            log.warning("NEWS_CACHE_PREVIOUS_WEEK: резервный календарь не содержит событий текущей недели")
+            return []
         return events
     except (FileNotFoundError, ValueError, TypeError, OSError):
         return []
+
+
+def _cache_is_previous_week(events: list[NewsEvent], now: Optional[datetime] = None) -> bool:
+    """Stage32 B1: a weekly feed cached last week has no events of this week.
+
+    Up to 168 h old cache passed the age check on Monday although it only held
+    the previous week's releases, so the bot silently saw «no news».
+    """
+    from datetime import timedelta
+    now = now or datetime.now(timezone.utc)
+    week_start = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    latest = max(e.dt_utc for e in events)
+    return latest < week_start - timedelta(days=1)
 
 
 def calendar_status() -> str:

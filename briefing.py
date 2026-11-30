@@ -85,6 +85,48 @@ def _levels_signature(snapshot: dict) -> tuple:
     return rows("current_zones"), rows("supports"), rows("resistances")
 
 
+def _invalidation_levels(symbol: str, by_tf: dict, zz: dict) -> dict | None:
+    """Stage32 B2: price that cancels a LONG/SHORT scenario per TF.
+
+    LONG is cancelled by a closed H1 below the last confirmed ZigZag low of
+    that TF minus a small ATR buffer; SHORT mirrors it above the last high.
+    No confirmed swing -> no level (never invented).
+    """
+    if not getattr(cfg, "STAGE32_BRIEF_INVALIDATION", True):
+        return None
+    from analysis import atr as _atr
+    bars = closed_candles((by_tf or {}).get("H1") or [], 60)
+    if len(bars) < 15:
+        return None
+    av = float(_atr(bars, 14) or 0.0)
+    buf = av * float(getattr(cfg, "STAGE32_INVALIDATION_BUFFER_ATR", 0.12))
+    out: dict = {"close": float(bars[-1].close)}
+    for tf, ext in ((zz or {}).get("last_extremes") or {}).items():
+        lo, hi = float(ext.get("low") or 0.0), float(ext.get("high") or 0.0)
+        out[tf] = {"LONG": lo - buf if lo > 0 else None, "SHORT": hi + buf if hi > 0 else None}
+    return out
+
+
+def invalidation_text(b: "PairBrief", side: Optional[str], tf: str) -> str:
+    """One line «Отмена: …» for a LONG/SHORT scenario; '' when disabled."""
+    if not side or not getattr(cfg, "STAGE32_BRIEF_INVALIDATION", True):
+        return ""
+    inv = getattr(b, "invalidation", None) or {}
+    level = (inv.get(tf) or {}).get(side)
+    if not inv:
+        return ""  # no data at all (e.g. ZigZag failed): stay silent, do not guess
+    if not level:
+        return f"Отмена ({tf}): нет подтверждённого свинга ZigZag {tf} — уровень не задан"
+    d = 3 if "JPY" in b.symbol else 5
+    close = float(inv.get("close") or 0.0)
+    word = "ниже" if side == "LONG" else "выше"
+    broken = close and ((side == "LONG" and close < level) or (side == "SHORT" and close > level))
+    if broken:
+        return (f"Отмена ({tf}): закрытие H1 {word} {level:.{d}f} — УЖЕ произошло "
+                f"(close {close:.{d}f}), сценарий под вопросом")
+    return f"Отмена ({tf}): закрытие H1 {word} {level:.{d}f} (свинг ZigZag {tf} ± 0.12 ATR)"
+
+
 def _divergence_ru(kind) -> str:
     if not getattr(cfg, "STAGE30A_DIVERGENCE_RU", True):
         return str(kind)
@@ -146,6 +188,9 @@ class PairBrief:
     # False when the verified H1 strength was unavailable: gap 0.0 is then
     # "unknown", not "equal strength".
     strength_known: bool = True
+    # Stage32 B2: «what cancels the scenario» (display only). TF -> dict
+    # {"LONG": level, "SHORT": level, "close": last closed H1 close}.
+    invalidation: dict | None = None
 
 
 def now_local() -> datetime:
@@ -742,6 +787,7 @@ def build_pair_briefs(
         zigzag_text = _zigzag_line(stack)
         zigzag_h4_side = 0
         zigzag_h4_mixed = False
+        invalidation = None
         try:
             import zigzag_scanner
             zz = zigzag_scanner.analyze_symbol(symbol, market.get(symbol) or {})
@@ -749,6 +795,7 @@ def build_pair_briefs(
             zigzag_h4_side = int((zz.get("zigzag_directions") or {}).get("H4", 0))
             h4_sequence = (zz.get("sequences") or {}).get("H4", "")
             zigzag_h4_mixed = bool(h4_sequence and not zigzag_h4_side)
+            invalidation = _invalidation_levels(symbol, market.get(symbol) or {}, zz)
         except Exception:
             log.exception("ZigZag для брифинга %s", symbol)
         amd_status = "ФАЗА НЕ ПОДТВЕРЖДЕНА"
@@ -786,7 +833,18 @@ def build_pair_briefs(
             # Stage30A-fix B1: one level map per pair and H1 cut-off for the
             # whole session message (board + Echo/Pivot block). Display only.
             cached_levels = _LEVELS_BRIEF_CACHE.get(symbol) or {}
-            if (getattr(cfg, "STAGE30C_LEVEL_MAP_FREEZE", True) and cached_levels
+            upgrade = (getattr(cfg, "STAGE32_LEVEL_MAP_PREFER_SYNCED", True) and cached_levels
+                       and str(cached_levels.get("as_of_h1")) == str(level_snapshot.get("as_of_h1"))
+                       and not cached_levels.get("lifecycle_synced")
+                       and level_snapshot.get("lifecycle_synced"))
+            if upgrade:
+                # Stage32 A1: C1 used to freeze the FIRST snapshot even when the
+                # Levels journal had not yet caught up with this H1 («СТАТУС НЕ
+                # ПРОВЕРЕН»), discarding the verified map. A verified map wins.
+                log.info("SESSION_LEVELS_UPGRADED pair=%s h1=%s", symbol, level_snapshot.get("as_of_h1"))
+                level_snapshot = dict(level_snapshot, upgraded_after_sync=True)
+                _LEVELS_BRIEF_CACHE[symbol] = level_snapshot
+            elif (getattr(cfg, "STAGE30C_LEVEL_MAP_FREEZE", True) and cached_levels
                     and str(cached_levels.get("as_of_h1")) == str(level_snapshot.get("as_of_h1"))):
                 # Stage30C C1: a second build_pair_briefs() for the SAME closed H1
                 # (Echo/Pivot block) used to overwrite the board's snapshot, so
@@ -824,6 +882,7 @@ def build_pair_briefs(
             weekly_rhythm=weekly_rhythm,
             levels_brief=level_snapshot,
             strength_known=bool(strength),
+            invalidation=invalidation,
         )
         technical_side = technical_pair_side(brief)
         brief.strength_relation = _strength_relation(brief.gap, technical_side)
@@ -1140,6 +1199,9 @@ def format_board(briefs: list[PairBrief]) -> list[str]:
             lines.append(f"{direction_icon} НАПРАВЛЕНИЕ СЕССИИ: {direction_text}")
         else:
             lines.append(f"{direction_icon} НАПРАВЛЕНИЕ: {direction_text}")
+        cancel_line = invalidation_text(b, direction, "H1")  # Stage32 B2
+        if cancel_line:
+            lines.append(cancel_line)
         lines.append(f"W1 {_ru_display(b.w1)} · D1 {_ru_display(b.d1)} · H4 {_ru_display(b.h4)} · H1 {_ru_display(b.h1)} · M15 {_ru_display(b.m15)} · M5 {_ru_display(b.m5)}")
         disagreements = _direction_method_disagreements(b)
         if disagreements:
@@ -1354,8 +1416,21 @@ def format_next_session_bias(briefs: list[PairBrief], market: dict) -> list[str]
         score += divergence_context.score_delta(div,direction)*2
         score=max(45,min(82,int(round(score))))
         note=_divergence_note(div, direction)
+        if getattr(cfg, "STAGE32_FORECAST_VETO_NOTES", True):
+            # Stage32 B3: the forecast used to stay directional and silent while
+            # the board said «ZigZag H4 против». Keep the side, show the conflict.
+            if getattr(b, "state", "") == "КОНФЛИКТ СТРУКТУРЫ H4":
+                score = min(score, int(getattr(cfg, "STAGE32_FORECAST_CONFLICT_MAX", 55)))
+                note += " · ZigZag H4 против — сценарий под вопросом"
+            elif getattr(b, "zigzag_h4_mixed", False):
+                note += " · ZigZag H4 смешанный"
+            if getattr(b, "news_near", False):
+                note += " · HIGH-новость в ближайшие 90 мин"
         tech_icon = "🟢" if tech == "LONG" else "🔴"
         lines.append(f"{b.symbol}: сценарий {tech_icon} {_ru_display(tech)} · балл прогноза сессии {score}/100 · текущая разница силы {b.gap:+.2f}{note}")
+        cancel_line = invalidation_text(b, tech, "H4")  # Stage32 B2
+        if cancel_line:
+            lines.append("   " + cancel_line)
     if len(lines)==3: lines.append("Нет подтверждённого прогнозного направления")
     lines.append("Балл прогноза сессии 0–100 — отдельная эвристическая шкала, НЕ статистическая вероятность и НЕ сигнал.")
     return lines

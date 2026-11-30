@@ -1,6 +1,8 @@
 """SMT + RSI divergence shared context. Never a standalone signal or veto."""
 from dataclasses import dataclass
 import config as cfg
+import logging
+log = logging.getLogger("fxbot.divergence")
 from analysis import closed_candles, _ema
 
 # Directly correlated price series. Inverse relationships are explicit.
@@ -83,9 +85,40 @@ def analyze_symbol(symbol, market, desired_side=0):
     # SMT: current instrument takes a new 10-bar extreme while a related peer fails to confirm it.
     for peer,rel in SMT_PEERS.get(symbol,()):
         pb=closed_candles(((market or {}).get(peer) or {}).get("H1") or [],60)
-        n=min(len(b),len(pb),12)
-        if n<8:continue
-        x=b[-n:]; y=pb[-n:]
+        if getattr(cfg,"STAGE32_SMT_TIME_ALIGN",True):
+            # Stage32 C1: compare the SAME hours. Positional slices compared a
+            # lagging peer's older bars and still reported a confirmed SMT.
+            if not pb or str(pb[-1].dt)!=str(b[-1].dt):
+                if pb:
+                    log.info("SMT_PEER_TIME_MISMATCH symbol=%s peer=%s own=%s peer_last=%s",
+                             symbol,peer,b[-1].dt,pb[-1].dt)
+                continue
+            peer_by_dt={str(q.dt):q for q in pb}
+            common=[q for q in b if str(q.dt) in peer_by_dt][-12:]
+            n=len(common)
+            if n<8:continue
+            x=common; y=[peer_by_dt[str(q.dt)] for q in common]
+        else:
+            n=min(len(b),len(pb),12)
+            if n<8:continue
+            x=b[-n:]; y=pb[-n:]
+        if getattr(cfg,"STAGE32_SMT_REQUIRE_RECLAIM",True) and n>=9:
+            # Stage32 C1: «confirmed» needs a reversal, not one extreme bar.
+            # Extreme on the previous bar, peer did not confirm it, and the
+            # last closed H1 returned back inside the earlier range.
+            px,py,last=x[:-1],y[:-1],x[-1]
+            sx_hi=px[-1].high>max(q.high for q in px[:-1]); sx_lo=px[-1].low<min(q.low for q in px[:-1])
+            if rel>0:
+                sy_hi=py[-1].high>max(q.high for q in py[:-1]); sy_lo=py[-1].low<min(q.low for q in py[:-1])
+            else:
+                sy_hi=py[-1].low<min(q.low for q in py[:-1]); sy_lo=py[-1].high>max(q.high for q in py[:-1])
+            if sx_hi and not sy_hi and last.close<max(q.high for q in px[:-1]):
+                return DivergenceContext(True,True,-1,"SMT_BEARISH","H1",peer,"new_high_not_confirmed_reclaimed")
+            if sx_lo and not sy_lo and last.close>min(q.low for q in px[:-1]):
+                return DivergenceContext(True,True,1,"SMT_BULLISH","H1",peer,"new_low_not_confirmed_reclaimed")
+            # An extreme on the last bar without reclaim is not a confirmed SMT;
+            # fall through to the MACD/RSI checks instead of claiming one.
+            continue
         x_hi=x[-1].high>max(q.high for q in x[:-1]); x_lo=x[-1].low<min(q.low for q in x[:-1])
         if rel>0:
             y_hi=y[-1].high>max(q.high for q in y[:-1]); y_lo=y[-1].low<min(q.low for q in y[:-1])

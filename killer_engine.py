@@ -466,6 +466,9 @@ def process_candidates(alerts, market, strength):
  try: events=newsmod.load_events()
  except Exception:
   log.exception("KILLER_NEWS_CALENDAR_FAILED"); events=[]; calendar_ready=False
+ # Stage32 B1: load_events() returns [] on outage instead of raising.
+ if calendar_ready and getattr(cfg,"STAGE32_CALENDAR_FAIL_CLOSED",True) and newsmod.calendar_status()=="unavailable":
+  calendar_ready=False; log.warning("NEWS_CALENDAR_FAIL_CLOSED source=killer")
  now_utc=datetime.now(timezone.utc)
  _remember_alerts(alerts)
  for t in alerts:

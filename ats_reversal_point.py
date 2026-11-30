@@ -104,7 +104,8 @@ def _confirm(s,h4,h1,m15,m5,strength,by_tf=None):
     # confirmation. Additionally demanding that the whole H1 bias already
     # points the new way 1-2 bars after a fresh extreme was contradictory:
     # replay showed 0/186 candidates confirmed (28 of 28 trigger breaks died
-    # here). Now only an explicitly OPPOSITE H1 bias still vetoes.
+    # here). By default an opposite H1 bias no longer vetoes (flag
+    # ATS_VETO_OPPOSITE_H1_BIAS); Stage32 A2 lowers the score instead.
     h1_bias=_bias('H1',h1)
     if getattr(cfg,'ATS_REQUIRE_H1_BIAS_FLIP',False):
         if h1_bias!=wanted:return None
@@ -131,14 +132,37 @@ def _confirm(s,h4,h1,m15,m5,strength,by_tf=None):
     strength_ok=gap>=0 if wanted>0 else gap<=0
     rejection_bonus=3 if s.rejection_class.startswith('ЭКСТРЕМАЛЬНЫЙ') else (1 if s.rejection_class.startswith('СИЛЬНЫЙ') else 0)
     micro_bonus=2 if m15_bias==wanted else 0
-    score=76 + (6 if strength_ok else 0) + 5 + (4 if h4_bias==0 else 0) + rejection_bonus + micro_bonus
+    if getattr(cfg,'STAGE32_ATS_H1_BIAS_SCORE',True):
+        # Stage32 A2: the fixed +5 was the old aligned-H1 bonus; after stage31
+        # it was paid even against H1 (91/87 for both cases).
+        h1_points=5 if h1_bias==wanted else (0 if h1_bias==0 else -6)
+    else:
+        h1_points=5
+    score=76 + (6 if strength_ok else 0) + h1_points + (4 if h4_bias==0 else 0) + rejection_bonus + micro_bonus
     score=min(94,score); conf=max(70,min(91,score-4))
     return {'symbol':s.symbol,'side':s.side,'extreme':s.extreme,'trigger':s.trigger,'close':c.close,'dt':c.dt,
             'quality':score,'confidence':conf,'gap':gap,'strength_ok':strength_ok,'tf':'H1',
             'wick_anomaly':s.wick_anomaly,'rejection_class':s.rejection_class,
             'pullback_mode':pb.mode,'pullback_bars':pb.bars,'pullback_move_atr':pb.move_atr,
             'pullback_efficiency':pb.efficiency,'market_regime':pb.regime,
-            'm15_bias':m15_bias,'m5_bias':m5_bias,'early_reason':early.get('reason','ok')}
+            'm15_bias':m15_bias,'m5_bias':m5_bias,'h1_bias':h1_bias,'early_reason':early.get('reason','ok')}
+
+def _h1_bias_line(e):
+    w=1 if e['side']=='LONG' else -1; b=int(e.get('h1_bias') or 0)
+    if b==w: return "H1-уклон: ЗА"
+    if b==0: return "H1-уклон: НЕЙТРАЛЬНО"
+    return "H1-уклон: ПРОТИВ (разворот раньше смены уклона H1, балл снижен)"
+
+def _micro_line(e):
+    w=1 if e['side']=='LONG' else -1
+    m15=int(e.get('m15_bias') or 0); m5=int(e.get('m5_bias') or 0)
+    if getattr(cfg,'STAGE32_ATS_MICRO_WORDING',True):
+        if -w in (m15,m5): word='ПРОТИВ'
+        elif w in (m15,m5): word='СОГЛАСОВАНО'
+        else: word='НЕЙТРАЛЬНО (не против)'
+    else:
+        word='СОГЛАСОВАНО' if m15 in (0,w) and m5 in (0,w) else 'НЕЙТРАЛЬНО'
+    return f"M15/M5: {word} · только подтверждение"
 
 def _price(sym,x): return f'{x:.3f}' if 'JPY' in sym else f'{x:.5f}'
 def _format(e):
@@ -151,7 +175,8 @@ def _format(e):
       f"Хвост H1: {e.get('rejection_class','ОБЫЧНЫЙ REJECTION')} · {float(e.get('wick_anomaly') or 0):.2f}× типичного хвоста",
       f"Режим рынка: {e.get('market_regime','UNKNOWN')} · маршрут: {e.get('pullback_mode','LOCAL')}",
       f"Геометрия возврата: {int(e.get('pullback_bars') or 0)} H1 · {float(e.get('pullback_move_atr') or 0):.2f} ATR · эффективность {float(e.get('pullback_efficiency') or 0):.0%}",
-      f"M15/M5: {'СОГЛАСОВАНО' if e.get('m15_bias') in (0, 1 if e['side']=='LONG' else -1) and e.get('m5_bias') in (0, 1 if e['side']=='LONG' else -1) else 'НЕЙТРАЛЬНО'} · только подтверждение",
+      *([_h1_bias_line(e)] if getattr(cfg,'STAGE32_ATS_H1_BIAS_SCORE',True) and 'h1_bias' in e else []),
+      _micro_line(e),
       f"Разница силы валют: {e['gap']:+.2f}",f"Качество: {e['quality']}/100",score_line(e['confidence']),'',
       '✅ Факт: цена сняла предыдущий H1-экстремум, вернулась за него и следующей закрытой H1-свечой подтвердила смену внутренней структуры.',
       'ℹ️ ATS не создаёт сигнал принудительно: без подтверждённого разворота карточка не отправляется.'

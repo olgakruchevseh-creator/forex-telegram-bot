@@ -380,6 +380,13 @@ def analyze_symbol(symbol: str, by_tf: dict, strength: dict[str, float] | None =
             for tf in views
         },
         "sequences": {tf: _sequence(swings_by_tf.get(tf) or []) for tf in views},
+        # Stage32 B2: last confirmed swing high/low per TF for the briefing's
+        # «Отмена сценария» line (display only).
+        "last_extremes": {
+            tf: {"high": next((float(x.price) for x in reversed(swings_by_tf.get(tf) or []) if x.kind == "high"), 0.0),
+                 "low": next((float(x.price) for x in reversed(swings_by_tf.get(tf) or []) if x.kind == "low"), 0.0)}
+            for tf in views
+        },
         "extrema": {
             tf: {
                 "high": next((x.price for x in reversed(swings_by_tf.get(tf) or []) if x.kind == "high"), 0.0),
