@@ -1869,6 +1869,19 @@ async def _deliver_trade_card(app: Application, chat_id: int, text: str, image=N
     await _send_parts(app, int(chat_id), display_text)
 
 
+async def _deliver_observation_card(app: Application, chat_id: int, text: str, image=None) -> None:
+    """Stage39: observation card as is — no «⚡ РЕШЕНИЕ» trade header."""
+    display_text = localize_telegram(text)
+    if image is not None:
+        image.seek(0)
+        if briefing_delivery._telegram_len(display_text) <= 1000:
+            await app.bot.send_photo(chat_id=int(chat_id), photo=image, caption=display_text)
+            return
+        await app.bot.send_photo(chat_id=int(chat_id), photo=image,
+                                 caption="🔭 KILLER · наблюдение · текст следующим сообщением")
+    await _send_parts(app, int(chat_id), display_text)
+
+
 def _source_event_id(text: str) -> str:
     """Stable routing identity. Module-specific IDs win over mutable message text."""
     if "📦 ВЫХОД ИЗ ЗОНЫ КОНСОЛИДАЦИИ" in (text or ""):
@@ -3041,6 +3054,22 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                     raw_alerts.append(text)
             except Exception:
                 scan_stats.note_fail("killer"); log.exception("Ошибка KILLER meta-engine")
+            # Stage39: KILLER-3/4 observation cards. Never trades: they do not
+            # enter Master, Navigator, journals of trades or the hourly trade cap.
+            if getattr(cfg, "KILLER_TIERS_ENABLED", True) and not scan_stats.abort_delivery():
+                for tier_text in killer_engine.take_tier_cards():
+                    tier_id = killer_engine.tier_event_id(tier_text)
+                    if not tier_id or _event_already_delivered(state, tier_id):
+                        continue
+                    try:
+                        await _deliver_observation_card(context.application, int(chat_id), tier_text,
+                                                        killer_engine.image_for_alert(tier_text))
+                    except Exception:
+                        log.exception("KILLER_TIER_SEND_FAILED")
+                        continue
+                    _mark_event_delivered(state, tier_id)
+                    killer_engine.mark_tier_delivered(tier_text)
+                    save_state(state)
         # Historical remembered candidates remain research-only; they must NOT
         # revive yesterday's setup or bypass today's H1/trap validation.
         memory_scan_stage8.mark("admission_killer_done")

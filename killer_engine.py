@@ -45,6 +45,9 @@ from analysis import analyze_tf, atr, closed_candles
 log = logging.getLogger("fxbot.killer")
 
 _PENDING: dict[str, dict] = {}
+# Stage39: KILLER-3/4 observation cards of the current run and their send log.
+_TIER_OUT: list[str] = []
+_TIER_SENT: dict[str, dict] = {}
 # Fresh confirmed facts survive across scan cycles so KILLER can recognize a real
 # sequence (sweep -> structure -> zone reaction) instead of requiring same-tick alerts.
 _FACT_MEMORY: dict[tuple[str,str,str], dict] = {}
@@ -113,6 +116,10 @@ def _ensure_memory_loaded():
   if now-seen_at > _fresh_seconds(tf): continue
   fact={"text":row.get("text") or "","seen_at":seen_at,"tf":tf,"quality":quality,"fingerprint":row.get("fingerprint") or ""}
   _FACT_MEMORY[(str(pair),str(side),str(fam))]=fact
+ sent=raw.get("tier_sent") if isinstance(raw,dict) else None
+ if isinstance(sent,dict):
+  for key,val in sent.items():
+   if isinstance(val,dict) and now-float(val.get("ts") or 0) < 48*3600: _TIER_SENT[str(key)]=val
 
 def _save_memory():
  if not getattr(cfg,"KILLER_PERSIST_MEMORY",True): return
@@ -120,7 +127,7 @@ def _save_memory():
  try:
   dest=_state_path(); dest.parent.mkdir(parents=True,exist_ok=True)
   tmp=dest.with_suffix(".tmp")
-  tmp.write_text(json.dumps({"facts":rows},ensure_ascii=False))
+  tmp.write_text(json.dumps({"facts":rows,"tier_sent":_TIER_SENT},ensure_ascii=False))
   tmp.replace(dest)
  except OSError:
   log.exception("KILLER_MEMORY_SAVE_FAILED")
@@ -134,6 +141,26 @@ def _expire_memory(now=None):
    _FACT_MEMORY.pop(key,None); changed=True
  if changed: _save_memory()
 
+def _fact_time(t, fp, pair, side, fams, now):
+ """Stage38: a fact lives from its confirmed close, not from its last sighting.
+ The same pending card is re-admitted on every poll of the release window and
+ each time restarted its 4-hour life. Use the card's verified close time; if it
+ has none, keep the first sighting of the identical card."""
+ if not getattr(cfg,"STAGE38_KILLER_EVENT_TIME_FRESHNESS",True): return now
+ for fam in fams:
+  old=_FACT_MEMORY.get((pair,side,fam))
+  if old and old.get("fingerprint")==fp:
+   try: return min(now,float(old.get("seen_at") or now))
+   except (TypeError,ValueError): break
+ try:
+  closed=signal_contract.event_close_utc(t,signal_contract.infer_source_header(t))
+  if closed is not None:
+   ts=closed.timestamp()
+   if math.isfinite(ts) and ts<=now: return ts
+ except Exception:
+  log.exception("KILLER_FACT_TIME_FAILED")
+ return now
+
 def _remember_alerts(alerts, now=None):
  """Store one freshest fact per pair/side/family; structure flip invalidates opposite setup."""
  now=float(now if now is not None else time.time()); _expire_memory(now)
@@ -144,12 +171,14 @@ def _remember_alerts(alerts, now=None):
   fams=_families(t)
   if not fams: continue
   tf=_tf_of(t); q=_quality(t); fp=hashlib.sha1(t.encode()).hexdigest()[:12]
+  seen_at=_fact_time(t,fp,pair,side,fams,now)
+  if now-seen_at > _fresh_seconds(tf): continue  # already expired by its own close time
   if "structure" in fams:
    opposite="SHORT" if side=="LONG" else "LONG"
    # A fresh opposite structural confirmation invalidates the accumulated thesis.
    for key in [k for k in _FACT_MEMORY if k[0]==pair and k[1]==opposite]: _FACT_MEMORY.pop(key,None)
   for fam in fams:
-   _FACT_MEMORY[(pair,side,fam)]={"text":t,"seen_at":now,"tf":tf,"quality":q,"fingerprint":fp}
+   _FACT_MEMORY[(pair,side,fam)]={"text":t,"seen_at":seen_at,"tf":tf,"quality":q,"fingerprint":fp}
  if len(_FACT_MEMORY)!=before or alerts:
   _save_memory()
 
@@ -168,22 +197,16 @@ def _memory_texts(pair,side,now=None):
 def reset_memory():
  """Test/maintenance hook; clears RAM and skips reloading a leftover state file."""
  global _MEMORY_LOADED, _LAST_HUNTER_SCAN_H1
- _FACT_MEMORY.clear(); _PENDING.clear(); _MEMORY_LOADED=True
+ _FACT_MEMORY.clear(); _PENDING.clear(); _TIER_OUT.clear(); _TIER_SENT.clear(); _MEMORY_LOADED=True
  _LAST_HUNTER_SCAN_H1=None
 
-_FAMILIES={
- "structure":("ZIGZAG","MSS","BOS","QUASIMODO","DOUBLE TOP","DOUBLE BOTTOM","ДВОЙН","ГОЛОВА И ПЛЕЧИ","1-2-3"),
- "liquidity":("СНЯТИЕ ЛИКВИДНОСТИ","LIQUIDITY SWEEP","PDH","PDL","EQH","EQL","INDUCEMENT","IDM"),
- "imbalance":("IMBALANCE","FVG","SIBI","BISI","ДИСБАЛАНС","BPR","BALANCED PRICE RANGE"),
- "blocks":("ORDER BLOCK","MITIGATION BLOCK","BREAKER BLOCK","PROPULSION"),
- "levels":("ПРОБОЙ УРОВНЯ","ОТБОЙ ОТ","РЕТТЕСТ УРОВНЯ", "РЕТЕСТ УРОВНЯ","CONSOLIDATION","КОНСОЛИДАЦ","POC"),
- "smc_fib":("FIB + SMC","ФИБОНАЧЧИ","SMART MONEY 62-26","PREMIUM","DISCOUNT"),
- "session_setup":("SILVER BULLET","POWER OF THREE","AMD","CRT —","CANDLE RANGE THEORY"),
- "reversal":("ATS REVERSAL","EXHAUSTION"),
- "entry_location_execution":("IOFED","OTE","CONSEQUENT ENCROACHMENT","PRECISION ENTRY"),
- "demand_supply_pd_array":("DEMAND ZONE","SUPPLY ZONE"),
-}
+# Stage38: the old local _FAMILIES keyword table was never read (classification
+# lives in evidence_families) and listed PDH/AMD/OTE differently; removed.
 _LABELS=dict(evidence_families.LABELS)
+# Stage38: module of origin -> KILLER family, used only when the card title gave
+# no family. Same one-source-one-family table as the unified release guard.
+_SOURCE_TO_KILLER={"structure":"structure","liquidity":"liquidity","imbalance":"imbalance",
+ "blocks":"blocks","levels":"levels","smc":"smc_fib","session":"session_setup","reversal":"reversal"}
 _WEIGHTS={"structure":13,"liquidity":12,"imbalance":10,"po3_fvg_scenario":10,"blocks":9,"levels":9,"smc_fib":8,"session_setup":8,"reversal":7,"entry_location_execution":7,"demand_supply_pd_array":9}
 
 def _pair(t):
@@ -204,6 +227,18 @@ def _families(t):
  if (not fams and getattr(cfg,"STAGE36_RANGE_PHASE_FAMILY",True)
      and "ВЫХОД ИЗ ФАЗЫ" in evidence_families._title_line(t)):
   return {"levels"}
+ # Stage38: Levels «📌 УДЕРЖАНИЕ ПОДТВЕРЖДЕНО», «ЛОЖНЫЙ ПРОБОЙ …» and
+ # «🔄 СМЕНА РОЛИ УРОВНЯ» are trade cards of the Levels module, but no title
+ # word matched, so they never voted in KILLER. The module of origin decides.
+ if not fams and getattr(cfg,"STAGE38_KILLER_SOURCE_FAMILY",True):
+  try:
+   import signal_release_guard as _guard
+   source=signal_contract.infer_source_header(t)
+   # Range-phase exit is owned by STAGE36_RANGE_PHASE_FAMILY (its rollback must hold).
+   fam="" if source=="accumulation_distribution" else _SOURCE_TO_KILLER.get(_guard.SOURCE_FAMILIES.get(source,""),"")
+   if fam: return {fam}
+  except Exception:
+   log.exception("KILLER_SOURCE_FAMILY_FAILED")
  return fams
 def _fib_smc_components(t):
  """Families a FIB + SMC card is built on (its «SMC-подтверждение» line)."""
@@ -334,6 +369,97 @@ def _news_guard(pair, events=None, now_utc=None):
  return {"blocked":True,"currency":event.currency,"title":getattr(event,"title","") or "HIGH-impact",
          "minutes":round(minutes,1),"event_id":getattr(event,"event_id","")}
 
+_HTF=("W1","D1","H4","H1")
+
+# Stage40: what each matched family is drawn as on the KILLER chart.
+_PRICE=r"(\d+[.,]\d{2,6})"
+_ZONE_RE=re.compile(r"^[^\n]*?(?:Зона|Zone|зона|Диапазон|Range|Value Area|Пул|OTE)[^:\n]*:\s*"+_PRICE+r"\s*[–—-]\s*"+_PRICE,re.M)
+_LEVEL_RE=re.compile(r"^[^\n]*?(Ключевой уровень|Пробитый уровень BOS|Исходный BOS|MSS/BOS level|MSS: закрытие через|"
+                     r"Уровень подтверждения CHOCH/BOS|Структурное подтверждение H1|Экстремум снятия|Sweep-экстремум|"
+                     r"Снятая ликвидность|Экстремум разворота|Liquidity extreme|Опорная value-точка|POC|"
+                     r"Слом структуры \(trigger\)|Противоположная граница CRT)[^:\n]*:[^\n]*?"+_PRICE,re.M)
+_FAM_COLORS={"structure":"#4da3ff","liquidity":"#ffb020","imbalance":"#b06cff","po3_fvg_scenario":"#c58bff",
+             "blocks":"#ff6fae","levels":"#3fd0c9","smc_fib":"#ffd84d","session_setup":"#9be564",
+             "reversal":"#ff8a5c","entry_location_execution":"#7fd1ff","demand_supply_pd_array":"#ff5fd2"}
+_SOURCE_SHORT={"zigzag_scanner":"ZigZag","patterns":"Паттерн","quasimodo_engine":"Quasimodo","retest_confirmation":"Ретест BOS",
+               "liquidity_sweep":"Снятие ликвидности","daily_high_low":"PDH/PDL","imbalance":"FVG","bpr":"BPR",
+               "disbalance":"Дисбаланс","order_block":"Order Block","breaker_block":"Breaker","chain_entries":"Chain Entry",
+               "levels":"Уровень","consolidation_zone":"Консолидация","poc_profile":"POC","accumulation_distribution":"Фаза",
+               "fib_smc":"Fib+SMC","fibonacci_grid":"Фибоначчи","smart_money_62_26":"SM 62-26",
+               "silver_bullet_ict":"Silver Bullet","amd_power_of_three":"AMD","crt_candle_range":"CRT",
+               "ats_reversal_point":"ATS"}
+
+def _num(x):
+ return float(str(x).replace(",","."))
+
+def _card_geometry(t):
+ """First zone (a–b) and first key level printed in a source card."""
+ zone=level=None
+ m=_ZONE_RE.search(t or "")
+ if m:
+  a,b=_num(m.group(1)),_num(m.group(2))
+  if a>0 and b>0: zone=(min(a,b),max(a,b))
+ m=_LEVEL_RE.search(t or "")
+ if m:
+  v=_num(m.group(2))
+  if v>0: level=(m.group(1),v)
+ return zone,level
+
+def _family_marks(families, fam_tf, fam_src, side, structure_ctx, liquidity_ctx, precision_ctx, demand_supply_ctx):
+ """Stage40: one legend row (+ zone/level when known) per counted family."""
+ marks=[]
+ for fam in sorted(families):
+  tfs=sorted(set(fam_tf.get(fam) or ()),key=lambda x:("W1","D1","H4","H1","M15","M5").index(x) if x in ("W1","D1","H4","H1","M15","M5") else 9)
+  row={"family":fam,"label":_LABELS.get(fam,fam),"tf":"/".join(tfs),"color":_FAM_COLORS.get(fam,"#d8dde8"),
+       "source":"","zone":None,"level":None,"level_name":"","htf":bool(set(tfs)&set(_HTF))}
+  cards=list(fam_src.get(fam) or [])
+  if fam=="po3_fvg_scenario":
+   cards=list(fam_src.get("session_setup") or [])+list(fam_src.get("imbalance") or [])
+  if cards:
+   srcs=[_SOURCE_SHORT.get(signal_contract.infer_source_header(t),"") for t in cards]
+   row["source"]=" + ".join(dict.fromkeys(x for x in srcs if x)) or "карточка модуля"
+   for t in cards:
+    zone,level=_card_geometry(t)
+    row["zone"]=row["zone"] or zone
+    if level and not row["level"]: row["level"]=level[1]; row["level_name"]=level[0]
+  elif fam=="structure" and structure_ctx is not None:
+   row["source"]=f"структура {getattr(structure_ctx,'timeframe','')} · {str(getattr(structure_ctx,'sequence','') or '')[-11:]}".strip(" ·")
+  elif fam=="liquidity" and liquidity_ctx is not None:
+   lvl=liquidity_ctx.ssl_level if side=="LONG" else liquidity_ctx.bsl_level
+   row["source"]=("SSL снята и возвращена" if side=="LONG" else "BSL снята и возвращена")+f" · {liquidity_ctx.timeframe}"
+   if lvl: row["level"]=float(lvl); row["level_name"]="SSL" if side=="LONG" else "BSL"
+  elif fam=="entry_location_execution" and precision_ctx is not None:
+   row["source"]="OTE + CE + IOFED"
+   if precision_ctx.ote_low and precision_ctx.ote_high:
+    row["zone"]=(min(precision_ctx.ote_low,precision_ctx.ote_high),max(precision_ctx.ote_low,precision_ctx.ote_high))
+   if precision_ctx.ce: row["level"]=float(precision_ctx.ce); row["level_name"]="CE"
+  elif fam=="demand_supply_pd_array" and demand_supply_ctx is not None:
+   row["source"]=f"{demand_supply_ctx.zone_type} {demand_supply_ctx.timeframe}".strip()
+   if demand_supply_ctx.low and demand_supply_ctx.high:
+    row["zone"]=(float(demand_supply_ctx.low),float(demand_supply_ctx.high))
+  marks.append(row)
+ return marks
+
+def _tier_verdict(families, fam_tf, result, by_tf, direction):
+ """Stage39: KILLER-3/4 observation tier. Only H1-and-higher facts count, and
+ H1 AND H4 must both point the same way. M15/M5 inform but never decide."""
+ views=result.get("tf_views") or _views(by_tf,direction)
+ htf={f for f in families if set(fam_tf.get(f) or ()) & set(_HTF)}
+ out={"tier":None,"tier_htf_families":sorted(htf),"tier_ltf_only_families":sorted(set(families)-htf)}
+ n=len(htf)
+ if n<int(getattr(cfg,"KILLER_TIER_MIN_FAMILIES",3)):
+  out["tier_reason"]=f"htf_families_{n}"; return out
+ if not (int(views.get("H1") or 0)==direction and int(views.get("H4") or 0)==direction):
+  out["tier_reason"]="h1_h4_not_aligned"; return out
+ need=int(getattr(cfg,"KILLER_TIER4_SCORE_MIN",74) if n>=4 else getattr(cfg,"KILLER_TIER3_SCORE_MIN",64))
+ score=int(result.get("score") or 0)
+ if score<need:
+  out["tier_reason"]="tier_score_below"; out["tier_score_min"]=need; return out
+ out.update(tier=min(n,4),tier_reason="ok",tier_score=score,tier_score_min=need,
+            tier_meta={k:result.get(k) for k in ("entry","atr","targets","invalidation","senior","junior",
+                                                  "regime","quality","ohlc","gap","tf_views","ltf_confirmation")})
+ return out
+
 def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  direction=1 if side=="LONG" else -1; by_tf=market.get(pair) or {}
  news_guard=_news_guard(pair,events,now_utc)
@@ -346,9 +472,13 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
   return {"eligible":False,"reason":"high_impact_news_veto","families":set(),"news_guard":news_guard,
           "trap_review":trap_news,"module_trace":{"full_analysis":"SKIPPED_NEWS_VETO"}}
  families=set(); fam_best={}
+ fam_tf={}  # Stage39: family -> timeframes of the facts behind it
+ fam_src={}  # Stage40: family -> source cards (for the chart)
  for t in texts:
   for f in _families(t):
    families.add(f); fam_best[f]=max(fam_best.get(f,0),_quality(t))
+   fam_tf.setdefault(f,set()).add(_tf_of(t))
+   fam_src.setdefault(f,[]).append(t)
  po3_ctx=po3_fvg_context.analyze(pair,side,by_tf,texts)
  # HUNTER scans live market context even when no detector emitted a card this tick.
  # Only already-confirmed shared contexts may become a family; forming/threatened
@@ -359,21 +489,25 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  continuation_liq_ctx=continuation_liquidity_context.analyze_symbol(pair,by_tf,direction,texts)
  if structure_ctx and structure_ctx.side==direction and structure_ctx.state in ("CONFIRMED","SHIFT_CONFIRMED"):
   families.add("structure"); fam_best["structure"]=max(fam_best.get("structure",0),82 if structure_ctx.state=="CONFIRMED" else 88)
+  fam_tf.setdefault("structure",set()).add(str(getattr(structure_ctx,"timeframe","") or "H4").upper())
  if liquidity_ctx and liquidity_ctx.sweep_reclaimed:
   # A reclaimed directional raid is confirmed liquidity evidence. It is still
   # exactly one Liquidity family, never BSL+SSL+sweep as several votes.
   families.add("liquidity"); fam_best["liquidity"]=max(fam_best.get("liquidity",0),84)
+  fam_tf.setdefault("liquidity",set()).add(str(getattr(liquidity_ctx,"timeframe","") or "H1").upper())
  families=_absorb_fib_smc(families,texts)
  raw_families=set(families)
  families=po3_fvg_context.collapse_families(families,po3_ctx,"session_setup","imbalance")
  if "po3_fvg_scenario" in families:
   fam_best["po3_fvg_scenario"]=max(fam_best.get("session_setup",70),fam_best.get("imbalance",70))
+  fam_tf["po3_fvg_scenario"]=fam_tf.get("session_setup",set())|fam_tf.get("imbalance",set())
  precision_ctx=precision_entry.analyze(pair,side,by_tf,texts)
  # OTE + CE + IOFED are exactly ONE correlated execution family. They can
  # contribute one family only when the whole execution chain is READY.
  if precision_ctx.ready:
   families.add("entry_location_execution")
   fam_best["entry_location_execution"]=max(fam_best.get("entry_location_execution",0),82)
+  fam_tf.setdefault("entry_location_execution",set()).add(str(getattr(precision_ctx,"tf","") or "H1").upper())
  demand_supply_ctx=demand_supply_context.analyze_symbol(pair,by_tf,direction)
  pump_dump_ctx=pump_dump_context.analyze_symbol(pair,by_tf,direction)
  divergence_ctx=divergence_context.analyze_symbol(pair,market,direction)
@@ -423,37 +557,63 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  # both inflate the count and later drop below the threshold silently.
  if demand_supply_ctx and demand_supply_ctx.confirmed:
   families.add("demand_supply_pd_array"); fam_best["demand_supply_pd_array"]=max(fam_best.get("demand_supply_pd_array",0),82)
+  fam_tf.setdefault("demand_supply_pd_array",set()).add(str(getattr(demand_supply_ctx,"timeframe","") or "H1").upper())
   # 1:1 collapse: PD-array replaces the overlapping origin-block family.
   # FVG/imbalance stays — it is a separate inefficiency confirmation.
   families.discard("blocks")
- if len(families)<int(getattr(cfg,"KILLER_MIN_FAMILIES",5)):
+ try:
+  fam_marks=_family_marks(families,fam_tf,fam_src,side,structure_ctx,liquidity_ctx,precision_ctx,demand_supply_ctx)
+ except Exception:
+  log.exception("KILLER_FAMILY_MARKS_FAILED pair=%s",pair); fam_marks=[]
+ min_families=int(getattr(cfg,"KILLER_MIN_FAMILIES",5))
+ floor=None
+ if len(families)<min_families:
   # SHADOW is partial diagnostic evidence only. Do NOT promote 4/5 to trade,
   # use this number as a probability, or change the original rejection reason.
   shadow=_shadow_diagnostics(families,fam_best,by_tf,direction,strength or {},pair)
-  return {"eligible":False,"reason":"not_enough_independent_families","families":families,"module_trace":module_trace,"po3_fvg_context":po3_ctx,"precision_entry":precision_ctx,"demand_supply_context":demand_supply_ctx,"trap_review":trap_review,
-          "setup_memory_snapshot":setup_ctx.as_dict() if setup_ctx else None,**shadow}
+  floor={"eligible":False,"reason":"not_enough_independent_families","families":families,"module_trace":module_trace,"po3_fvg_context":po3_ctx,"precision_entry":precision_ctx,"demand_supply_context":demand_supply_ctx,"trap_review":trap_review,
+          "setup_memory_snapshot":setup_ctx.as_dict() if setup_ctx else None,"family_marks":fam_marks,**shadow}
+  # Stage38: a candidate ONE family short runs the remaining (stateless) gates
+  # in shadow, so the daily journal can tell whether a lower threshold would
+  # really have produced a card. The verdict stays not_enough_independent_families.
+  shadow_ok=getattr(cfg,"STAGE38_KILLER_SHADOW_NEXT_GATES",True) and len(families)==min_families-1
+  # Stage39: 3–4 families may become an OBSERVATION card (KILLER-3/4), never a trade.
+  tier_ok=(getattr(cfg,"KILLER_TIERS_ENABLED",True)
+           and len(families)>=int(getattr(cfg,"KILLER_TIER_MIN_FAMILIES",3)))
+  if not (shadow_ok or tier_ok):
+   return floor
+ soft=[]  # gates a full KILLER needs but an observation tier does not (M15/M5 vote, 84)
+ def _out(result):
+  if floor is None: return result
+  nxt=(soft[0] if soft else "eligible") if result.get("eligible") else str(result.get("reason") or "unknown")
+  merged={**floor,"shadow_next_gate":nxt,"shadow_next_score":result.get("score")}
+  if result.get("eligible"):
+   merged.update(_tier_verdict(families,fam_tf,result,by_tf,direction))
+  return merged
  h1=closed_candles(by_tf.get("H1") or [],60)
- if len(h1)<25:return {"eligible":False,"reason":"insufficient_h1","families":families,"trap_review":trap_review,"module_trace":module_trace}
+ if len(h1)<25:return _out({"eligible":False,"reason":"insufficient_h1","families":families,"trap_review":trap_review,"module_trace":module_trace})
  views=_views(by_tf,direction); senior=sum(views[x]==direction for x in ("D1","H4","H1")); junior=sum(views[x]==direction for x in ("H1","M15","M5"))
  ltf=_ltf_confirmation(by_tf,direction,views)
- if not ltf["fresh"]:return {"eligible":False,"reason":"ltf_not_fresh","ltf_confirmation":ltf,"families":families,"trap_review":trap_review,"module_trace":module_trace}
- if not ltf["aligned"]:return {"eligible":False,"reason":"ltf_direction_unconfirmed","ltf_confirmation":ltf,"families":families,"trap_review":trap_review,"module_trace":module_trace}
+ if not ltf["fresh"]:return _out({"eligible":False,"reason":"ltf_not_fresh","ltf_confirmation":ltf,"families":families,"trap_review":trap_review,"module_trace":module_trace})
+ if not ltf["aligned"]:
+  if floor is None:return {"eligible":False,"reason":"ltf_direction_unconfirmed","ltf_confirmation":ltf,"families":families,"trap_review":trap_review,"module_trace":module_trace}
+  soft.append("ltf_direction_unconfirmed")  # Stage39: M15/M5 do not decide a tier card
  try:
   base,quote=pair.split("/"); gap=(float(strength.get(base,0))-float(strength.get(quote,0)))*direction
  except Exception: gap=0.0
  guard=ohlc_movement.guard_event(by_tf,direction,82)
  early=ohlc_movement.early_entry_check(by_tf,direction)
- if not early.get("allow",True):return {"eligible":False,"reason":early.get("reason","late_entry"),"families":families,"trap_review":trap_review,"module_trace":module_trace}
+ if not early.get("allow",True):return _out({"eligible":False,"reason":early.get("reason","late_entry"),"families":families,"trap_review":trap_review,"module_trace":module_trace})
  structural_opposite = bool(structure_ctx and structure_context.alignment(structure_ctx,direction)<0 and structure_ctx.state in ("CONFIRMED","SHIFT_CONFIRMED"))
  if (not guard.get("allow",True)) or (guard.get("weak_reversal") and structural_opposite):
-  return {"eligible":False,"reason":"ohlc_contradiction","families":families,"trap_review":trap_review,"module_trace":module_trace}
+  return _out({"eligible":False,"reason":"ohlc_contradiction","families":families,"trap_review":trap_review,"module_trace":module_trace})
  regime=market_regime.analyze_symbol(pair,by_tf); rname=regime.name if regime else "UNKNOWN"
  price_action_ctx=inside_bar_context.analyze_symbol(pair,by_tf,direction)
  # A KILLER entry cannot be exceptional if its external liquidity target is already consumed.
  if liquidity_ctx and liquidity_ctx.residual_state=="EXHAUSTED":
-  return {"eligible":False,"reason":"erl_residual_exhausted","families":families,"trap_review":trap_review,"module_trace":module_trace,"liquidity_context":liquidity_ctx,"po3_fvg_context":po3_ctx,"structure_context":structure_ctx,"precision_entry":precision_ctx,"market_maker_model":mmm_ctx,"inside_bar_context":price_action_ctx,"demand_supply_context":demand_supply_ctx,"pump_dump_context":pump_dump_ctx,"divergence_context":divergence_ctx,"baskerville_context":baskerville_ctx,"continuation_liquidity_context":continuation_liq_ctx,"auction_context":auction_ctx,"candle_context":candle_ctx,"trading_intelligence_context":trading_ctx,"path_quality_context":path_ctx,"decision_quality_context":decision_quality_ctx,"turtle_breakout_context":turtle_ctx,"pattern_failure_context":pattern_failure_ctx,"multi_tf_narrative":narrative_ctx,"setup_memory":setup_ctx}
+  return _out({"eligible":False,"reason":"erl_residual_exhausted","families":families,"trap_review":trap_review,"module_trace":module_trace,"liquidity_context":liquidity_ctx,"po3_fvg_context":po3_ctx,"structure_context":structure_ctx,"precision_entry":precision_ctx,"market_maker_model":mmm_ctx,"inside_bar_context":price_action_ctx,"demand_supply_context":demand_supply_ctx,"pump_dump_context":pump_dump_ctx,"divergence_context":divergence_ctx,"baskerville_context":baskerville_ctx,"continuation_liquidity_context":continuation_liq_ctx,"auction_context":auction_ctx,"candle_context":candle_ctx,"trading_intelligence_context":trading_ctx,"path_quality_context":path_ctx,"decision_quality_context":decision_quality_ctx,"turtle_breakout_context":turtle_ctx,"pattern_failure_context":pattern_failure_ctx,"multi_tf_narrative":narrative_ctx,"setup_memory":setup_ctx})
  # Hard contradiction only for genuinely poor context; soft disagreements reduce score.
- if senior==0 or junior==0:return {"eligible":False,"reason":"critical_tf_contradiction","families":families,"trap_review":trap_review,"module_trace":module_trace}
+ if senior==0 or junior==0:return _out({"eligible":False,"reason":"critical_tf_contradiction","families":families,"trap_review":trap_review,"module_trace":module_trace})
  family_score=sum(_WEIGHTS[f] for f in families)
  quality=sum(fam_best.values())/max(1,len(fam_best))
  ohlc_score=float(guard.get("score",50) or 50)
@@ -461,7 +621,7 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
   ohlc_score=max(0.0,ohlc_score-8.0)
  # Mature/noisy movement is context, but KILLER also requires useful remaining path.
  if decision_quality_ctx and decision_quality_ctx.trend_age_atr >= float(getattr(cfg,"SIGNAL_MAX_TREND_MATURITY_ATR",3.2)) and path_ctx and path_ctx.score < 70:
-  return {"eligible":False,"reason":"late_mature_trend","families":families,"trap_review":trap_review,"module_trace":module_trace,"decision_quality_context":decision_quality_ctx,"path_quality_context":path_ctx}
+  return _out({"eligible":False,"reason":"late_mature_trend","families":families,"trap_review":trap_review,"module_trace":module_trace,"decision_quality_context":decision_quality_ctx,"path_quality_context":path_ctx})
  score=family_score + min(14,senior*3+junior*1.5) + max(-4,min(6,(quality-70)*.18)) + max(-4,min(5,(ohlc_score-55)*.16)) + max(-3,min(4,gap*18))
  if rname in ("TREND","EXPANSION"):score+=3
  elif rname == "RANGE":score-=3
@@ -492,13 +652,15 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  score += setup_memory.score_delta(setup_ctx)
  score=max(0,min(100,int(round(score))))
  threshold=int(getattr(cfg,"KILLER_SCORE_THRESHOLD",84))
- if score<threshold:return {"eligible":False,"reason":"score_below_threshold","score":score,"families":families,"trap_review":trap_review,"module_trace":module_trace}
+ if score<threshold:
+  if floor is None:return {"eligible":False,"reason":"score_below_threshold","score":score,"families":families,"trap_review":trap_review,"module_trace":module_trace}
+  soft.append("score_below_threshold")  # Stage39: tiers have their own score floor
  av=atr(h1,14); entry=float(h1[-1].close); mult=(1 if direction>0 else -1)
  if not all(map(lambda x: isinstance(x,(int,float)) and math.isfinite(x), (av,entry))) or av<=0 or entry<=0:
-  return {"eligible":False,"reason":"invalid_price_or_atr","families":families,"trap_review":trap_review,"module_trace":module_trace}
+  return _out({"eligible":False,"reason":"invalid_price_or_atr","families":families,"trap_review":trap_review,"module_trace":module_trace})
  targets=[entry+mult*av*x for x in (1.0,1.75,2.5)]
  invalidation=entry-mult*1.2*av
- return {"eligible":True,"score":score,"families":families,"module_trace":module_trace,"quality":round(quality),"ohlc":round(ohlc_score),"senior":senior,"junior":junior,"gap":gap,"regime":rname,"entry":entry,"atr":av,"targets":targets,"invalidation":invalidation,"early":early,"trap_review":trap_review,"liquidity_context":liquidity_ctx,"po3_fvg_context":po3_ctx,"structure_context":structure_ctx,"precision_entry":precision_ctx,"market_maker_model":mmm_ctx,"inside_bar_context":price_action_ctx,"demand_supply_context":demand_supply_ctx,"pump_dump_context":pump_dump_ctx,"divergence_context":divergence_ctx,"baskerville_context":baskerville_ctx,"continuation_liquidity_context":continuation_liq_ctx,"auction_context":auction_ctx,"candle_context":candle_ctx,"trading_intelligence_context":trading_ctx,"path_quality_context":path_ctx,"decision_quality_context":decision_quality_ctx,"turtle_breakout_context":turtle_ctx,"pattern_failure_context":pattern_failure_ctx,"multi_tf_narrative":narrative_ctx,"setup_memory":setup_ctx,"correlated_price_action_score":correlated_pa_meta}
+ return _out({"eligible":True,"score":score,"families":families,"family_marks":fam_marks,"tf_views":views,"ltf_confirmation":ltf,"module_trace":module_trace,"quality":round(quality),"ohlc":round(ohlc_score),"senior":senior,"junior":junior,"gap":gap,"regime":rname,"entry":entry,"atr":av,"targets":targets,"invalidation":invalidation,"early":early,"trap_review":trap_review,"liquidity_context":liquidity_ctx,"po3_fvg_context":po3_ctx,"structure_context":structure_ctx,"precision_entry":precision_ctx,"market_maker_model":mmm_ctx,"inside_bar_context":price_action_ctx,"demand_supply_context":demand_supply_ctx,"pump_dump_context":pump_dump_ctx,"divergence_context":divergence_ctx,"baskerville_context":baskerville_ctx,"continuation_liquidity_context":continuation_liq_ctx,"auction_context":auction_ctx,"candle_context":candle_ctx,"trading_intelligence_context":trading_ctx,"path_quality_context":path_ctx,"decision_quality_context":decision_quality_ctx,"turtle_breakout_context":turtle_ctx,"pattern_failure_context":pattern_failure_ctx,"multi_tf_narrative":narrative_ctx,"setup_memory":setup_ctx,"correlated_price_action_score":correlated_pa_meta})
 
 def process_candidates(alerts, market, strength):
  """Active Hunter + strict Execution gate.
@@ -508,7 +670,8 @@ def process_candidates(alerts, market, strength):
  families, OHLC, late-entry, residual, TF alignment and score threshold.
  """
  global _LAST_HUNTER_SCAN_H1
- _PENDING.clear(); grouped=defaultdict(list)
+ _PENDING.clear(); _TIER_OUT.clear(); grouped=defaultdict(list)
+ tier_found=[]
  calendar_ready=True
  try: events=newsmod.load_events()
  except Exception:
@@ -545,11 +708,15 @@ def process_candidates(alerts, market, strength):
   except Exception:
    log.exception("KILLER_AUDIT_RECORD_FAILED pair=%s side=%s",pair,side)
   fams=sorted(meta.get("families") or [])
+  if meta.get("tier") and calendar_ready:
+   tier_found.append((pair,side,meta))
   if not meta.get("eligible"):
    log.info(
-    "KILLER_REJECT pair=%s side=%s reason=%s score=%s families=%s/%s names=%s",
+    "KILLER_REJECT pair=%s side=%s reason=%s score=%s families=%s/%s names=%s%s",
     pair,side,meta.get("reason"),meta.get("score"),
     len(fams),int(getattr(cfg,"KILLER_MIN_FAMILIES",5)),",".join(fams) or "-",
+    (f" shadow_next={meta.get('shadow_next_gate')} shadow_score={meta.get('shadow_next_score')}"
+     if meta.get("shadow_next_gate") else ""),
    )
    continue
   log.info("KILLER_ELIGIBLE pair=%s side=%s score=%s families=%s names=%s",
@@ -572,6 +739,10 @@ def process_candidates(alerts, market, strength):
   if getattr(cfg,"STAGE31_KILLER_EVENT_TIME",True):
    text=stage27a.stamp(text,stage27a.closed_h1_iso((market or {}).get(pair) or {}))
   out.append(text);_PENDING[text]={"pair":pair,"side":side,"meta":meta,"event_id":event_id,"by_tf":by_tf if (by_tf:=market.get(pair)) else {}}
+ try:
+  _select_tiers(tier_found,{(_pair(t),_side(t)) for t in out},market,now_utc)
+ except Exception:
+  log.exception("KILLER_TIER_SELECT_FAILED")
  # Audit replays are strictly informational: NEVER feed old candidates into
  # the live signal pipeline. Limit work to one bounded batch per new closed H1.
  global _LAST_REVIEW_H1
@@ -594,6 +765,80 @@ def process_candidates(alerts, market, strength):
  _LAST_HUNTER_SCAN_H1=_h1_scan_anchors(market)
  return out
 
+def _h1_no(ts):
+ return int(float(ts)//3600)
+
+def _select_tiers(found, full_keys, market, now_utc):
+ """Stage39: at most KILLER_TIER_MAX_PER_H1 observation cards per H1, the
+ strongest first; none where a full KILLER fired; one per pair/side within
+ the cooldown unless the tier went up (3 -> 4)."""
+ if not found or not getattr(cfg,"KILLER_TIERS_ENABLED",True): return
+ now=now_utc.timestamp(); this_h1=_h1_no(now)
+ cooldown=max(0,int(getattr(cfg,"KILLER_TIER_COOLDOWN_H1",4)))
+ cap=max(0,int(getattr(cfg,"KILLER_TIER_MAX_PER_H1",3)))
+ used=sum(1 for v in _TIER_SENT.values() if _h1_no(v.get("ts",0))==this_h1)
+ for pair,side,meta in sorted(found,key=lambda x:(-int(x[2].get("tier") or 0),-int(x[2].get("tier_score") or 0),x[0],x[1])):
+  if used>=cap: log.info("KILLER_TIER_SKIP pair=%s side=%s reason=hourly_cap",pair,side); continue
+  if (pair,side) in full_keys: continue
+  last=_TIER_SENT.get(f"{pair}|{side}")
+  if last and this_h1-_h1_no(last.get("ts",0))<cooldown and int(meta["tier"])<=int(last.get("tier") or 0):
+   log.info("KILLER_TIER_SKIP pair=%s side=%s reason=cooldown last_tier=%s",pair,side,last.get("tier")); continue
+  text=_tier_card(pair,side,meta,market)
+  if not text: continue
+  tm=meta["tier_meta"]
+  eid=hashlib.sha1(f"TIER|{pair}|{side}|{meta['tier']}|{','.join(meta['tier_htf_families'])}|{stage27a.closed_h1_iso((market or {}).get(pair) or {})}".encode()).hexdigest()[:20]
+  _PENDING[text]={"pair":pair,"side":side,"event_id":eid,"tier":int(meta["tier"]),
+                  "label":f"KILLER-{meta['tier']} · наблюдение",
+                  "meta":{"score":meta.get("tier_score"),"entry":tm["entry"],"targets":tm["targets"],"invalidation":tm["invalidation"],
+                          "atr":tm.get("atr"),"family_marks":meta.get("family_marks") or [],
+                          "ltf_only":meta.get("tier_ltf_only_families") or [],"missing":int(getattr(cfg,"KILLER_MIN_FAMILIES",5))-int(meta["tier"])},
+                  "by_tf":(market or {}).get(pair) or {}}
+  _TIER_OUT.append(text); used+=1
+  log.info("KILLER_TIER_CARD pair=%s side=%s tier=%s score=%s families=%s",pair,side,meta["tier"],
+           meta.get("tier_score"),",".join(meta["tier_htf_families"]))
+
+def _tier_card(pair, side, meta, market):
+ tm=meta.get("tier_meta") or {}
+ if not tm.get("targets") or not tm.get("entry"): return ""
+ def px(v):return f"{v:.3f}" if "JPY" in pair else f"{v:.5f}"
+ views=tm.get("tf_views") or {}; d=1 if side=="LONG" else -1
+ mark=lambda tf:"✅" if int(views.get(tf) or 0)==d else ("❌" if int(views.get(tf) or 0)==-d else "➖")
+ full=int(getattr(cfg,"KILLER_MIN_FAMILIES",5)); n=int(meta["tier"])
+ fams=" · ".join(_LABELS.get(f,f) for f in meta["tier_htf_families"])
+ ltf=tm.get("ltf_confirmation") or {}
+ ltf_text="подтверждают" if ltf.get("aligned") else "не подтверждают"
+ tr=tm["targets"]; entry=float(tm["entry"])
+ rr=abs(tr[0]-entry)/max(1e-12,abs(entry-float(tm["invalidation"])))
+ lines=["━━━━━━━━━━━━━━━━━━",f"🔭 KILLER-{n} · НАБЛЮДЕНИЕ · НЕ ВХОД","━━━━━━━━━━━━━━━━━━","",
+  f"💱 Пара: {pair}",f"Сторона сценария: {side}",
+  f"Сошлись семейства: {n} из {full} · {fams}",
+  f"До полного KILLER не хватает: {full-n}",
+  f"Старшие ТФ: H4 {mark('H4')} · H1 {mark('H1')} · D1 {mark('D1')}",
+  f"M15/M5: {ltf_text} (на решение не влияют)"]
+ if meta.get("tier_ltf_only_families"):
+  lines.append("Не засчитаны (только M15/M5): "+" · ".join(_LABELS.get(f,f) for f in meta["tier_ltf_only_families"]))
+ lines+=[f"Балл модели: {meta.get('tier_score')}/100 · порог KILLER-{n}: {meta.get('tier_score_min')} · полного KILLER: {int(getattr(cfg,'KILLER_SCORE_THRESHOLD',84))}",
+  f"Цена подтверждения: {px(entry)}",
+  f"Ориентир TR1: {px(tr[0])} · TR2: {px(tr[1])}",
+  f"Уровень отмены сценария: {px(float(tm['invalidation']))} · TR1/риск {rr:.2f}",
+  "",
+  "Ловушки, новости, поздний вход и исчерпанный маршрут проверены так же, как у полного KILLER.",
+  "Это наблюдение, а не вход: сигнал к сделке — полный KILLER или подтверждённая карточка модуля."]
+ return stage27a.stamp("\n".join(lines),stage27a.closed_h1_iso((market or {}).get(pair) or {})) if getattr(cfg,"STAGE31_KILLER_EVENT_TIME",True) else "\n".join(lines)
+
+def take_tier_cards():
+ """Stage39: observation cards selected by the last process_candidates()."""
+ return list(_TIER_OUT)
+
+def tier_event_id(text):
+ c=_PENDING.get(text); return f"KILLER_TIER:{c['event_id']}" if c and c.get("tier") else ""
+
+def mark_tier_delivered(text, now=None):
+ c=_PENDING.pop(text,None)
+ if not c or not c.get("tier"): return
+ _TIER_SENT[f"{c['pair']}|{c['side']}"]={"ts":float(now if now is not None else time.time()),"tier":c["tier"]}
+ _save_memory()
+
 def event_id_for_alert(text):
  c=_PENDING.get(text);return f"KILLER:{c['event_id']}" if c else ""
 def mark_delivered(text):_PENDING.pop(text,None)
@@ -603,15 +848,65 @@ def image_for_alert(text):
  from PIL import Image,ImageDraw,ImageFont
  pair=c["pair"];meta=c["meta"]; bars=closed_candles(c["by_tf"].get("H1") or [],60)[-55:]
  if not bars:return None
- W,H=1200,720;im=Image.new("RGB",(W,H),"#10131d");d=ImageDraw.Draw(im,"RGBA")
+ marks=list(meta.get("family_marks") or []) if getattr(cfg,"STAGE40_KILLER_FAMILY_CHART",True) else []
+ ltf_only=set(meta.get("ltf_only") or [])
+ rows=len(marks)+(1 if meta.get("missing") else 0)
+ W=1200; B=610; LEG=B+40; H=max(720,LEG+30+rows*30+10)
+ im=Image.new("RGB",(W,H),"#10131d");d=ImageDraw.Draw(im,"RGBA")
  try:font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',22);small=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',16)
  except OSError:font=small=ImageFont.load_default()
- L,R,T,B=70,1080,70,610; vals=[v for x in bars for v in (x.low,x.high)]+meta["targets"]+[meta["entry"]];lo,hi=min(vals),max(vals);pad=max((hi-lo)*.07,1e-9);lo-=pad;hi+=pad
+ L,R,T=70,1080,70
+ vals=[v for x in bars for v in (x.low,x.high)]+list(meta["targets"])+[meta["entry"],meta["invalidation"]]
+ try: av=float(meta.get("atr") or 0) or atr(bars,14)
+ except Exception: av=0.0
+ near=lambda p: av<=0 or abs(float(p)-float(meta["entry"]))<=4*av  # far zones go to the legend only
+ for m in marks:
+  if m.get("zone") and near(m["zone"][0]) and near(m["zone"][1]): vals+=list(m["zone"])
+  if m.get("level") and near(m["level"]): vals.append(m["level"])
+ lo,hi=min(vals),max(vals);pad=max((hi-lo)*.07,1e-9);lo-=pad;hi+=pad
  X=lambda i:L+i/max(1,len(bars)-1)*(R-L);Y=lambda p:B-(p-lo)/max(1e-12,hi-lo)*(B-T);cw=max(4,int((R-L)/len(bars)*.55))
+ def rgba(hexcol,a): return tuple(int(hexcol[i:i+2],16) for i in (1,3,5))+(a,)
+ # family zones and levels under the candles; captions collected, then de-overlapped
+ captions=[]
+ for n,m in enumerate(marks):
+  col=m.get("color") or "#d8dde8"; dim=m["family"] in ltf_only
+  if m.get("zone") and near(m["zone"][0]) and near(m["zone"][1]):
+   y1,y2=Y(m["zone"][1]),Y(m["zone"][0])
+   d.rectangle((L,y1,R,max(y2,y1+2)),fill=rgba(col,22 if dim else 42),outline=rgba(col,90 if dim else 170))
+   captions.append([y1+2,m["label"],rgba(col,160 if dim else 255)])
+  if m.get("level") and near(m["level"]):
+   y=Y(m["level"])
+   for x0 in range(L,R,18): d.line((x0,y,min(R,x0+10),y),fill=rgba(col,120 if dim else 230),width=2)
+   captions.append([y-19,f"{m['label']}{(' · '+m['level_name']) if m.get('level_name') else ''}",rgba(col,160 if dim else 255)])
  for i,b in enumerate(bars):
   x=X(i);col='#37d67a' if b.close>=b.open else '#ff5c6c';d.line((x,Y(b.high),x,Y(b.low)),fill=col,width=2);d.rectangle((x-cw/2,min(Y(b.open),Y(b.close)),x+cw/2,max(Y(b.open),Y(b.close))+1),fill=col)
+ last_y=-1e9
+ for cap in sorted(captions,key=lambda c:c[0]):
+  cap[0]=max(cap[0],last_y+19); last_y=cap[0]
+  tw=d.textlength(cap[1],font=small) if hasattr(d,"textlength") else 8*len(cap[1])
+  d.rectangle((L+3,cap[0]-1,L+9+tw,cap[0]+18),fill=(16,19,29,200))
+  d.text((L+6,cap[0]),cap[1],fill=cap[2],font=small)
  for label,p in [("ENTRY",meta["entry"]),("TR1",meta["targets"][0]),("TR2",meta["targets"][1]),("TR3",meta["targets"][2]),("CANCEL",meta["invalidation"])]:d.line((L,Y(p),R,Y(p)),fill='#d8dde8',width=2);d.text((R+8,Y(p)-10),label,fill='#f1f5fb',font=small)
- d.text((L,22),f"{pair} · H1 · KILLER {c['side']} · {meta['score']}/100",fill='#f1f5fb',font=font)
+ d.text((L,22),f"{pair} · H1 · {c.get('label') or 'KILLER'} {c['side']} · {meta['score']}/100",fill='#f1f5fb',font=font)
+ # legend: which families matched, from what, on which TF
+ if marks:
+  d.line((L,B+20,R+110,B+20),fill='#2a3142',width=1)
+  d.text((L,LEG-14),f"Совпавшие семейства: {len([m for m in marks if m['family'] not in ltf_only])}",fill='#f1f5fb',font=small)
+  y=LEG+12
+  def px(v): return f"{v:.3f}" if "JPY" in pair else f"{v:.5f}"
+  for m in marks:
+   dim=m["family"] in ltf_only; col=m.get("color") or "#d8dde8"
+   d.rectangle((L,y+3,L+16,y+19),fill=rgba(col,110 if dim else 255))
+   geo=[]
+   if m.get("zone"): geo.append(f"зона {px(m['zone'][0])}–{px(m['zone'][1])}")
+   if m.get("level"): geo.append(f"{m.get('level_name') or 'уровень'} {px(m['level'])}")
+   if (m.get("zone") and not (near(m['zone'][0]) and near(m['zone'][1]))) or (m.get("level") and not near(m["level"])):
+    geo.append("за пределами графика")
+   parts=[m["label"],m.get("tf") or "",m.get("source") or ""]+geo+(["M15/M5 — не засчитано"] if dim else [])
+   d.text((L+26,y+1)," · ".join(x for x in parts if x),fill=(150,156,170) if dim else (241,245,251),font=small)
+   y+=30
+  if meta.get("missing"):
+   d.text((L+26,y+1),f"До полного KILLER не хватает семейств: {meta['missing']}",fill=(255,176,32),font=small)
  out=io.BytesIO();out.name=f"killer_{pair.replace('/','')}.png";im.save(out,format='PNG',optimize=True);out.seek(0);return out
 
 
@@ -632,7 +927,8 @@ def _diag(pair, side, meta):
        "stage":stage,"reason":reason,"eligible":bool(meta.get("eligible")),"score":meta.get("score"),
        "shadow_partial_points":meta.get("shadow_partial_points"),"shadow_complete":meta.get("shadow_complete"),
        "ltf_confirmation":meta.get("ltf_confirmation") or meta.get("shadow_ltf") or {},
-       "families":sorted(meta.get("families") or []),"family_count":len(meta.get("families") or []),"trap_review":meta.get("trap_review") or {}}
+       "families":sorted(meta.get("families") or []),"family_count":len(meta.get("families") or []),"trap_review":meta.get("trap_review") or {},
+       "shadow_next_gate":meta.get("shadow_next_gate")}
   path.parent.mkdir(parents=True,exist_ok=True)
   from journal_storage import append_text
   append_text(path, json.dumps(rec,ensure_ascii=False,separators=(",",":"))+"\n")

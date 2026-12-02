@@ -1872,3 +1872,23 @@ STAGE36_KILLER_OUTCOME_BY_FAMILIES = True  # K4: в дневном журнал�
 STAGE37_CARD_CLOSE_TP_FIRST = True         # отмена по закрытию: касание TR1 в той же H1 = TP (было AMBIGUOUS)
 STAGE37_MASTER_TITLE_FAMILY_FIRST = False  # Master считает семейства как до этапа 36 (True = как в KILLER)
 STAGE37_KILLER_FIB_SMC_DEDUP = True        # FIB + SMC не голосует второй раз, если его снятие/OB уже есть отдельно
+
+# ── ЭТАП 38 (Claude, 02.12.2026) — аудит KILLER. Флаг False = как до этапа 38 ──
+STAGE38_KILLER_SOURCE_FAMILY = True          # Levels «УДЕРЖАНИЕ», «ЛОЖНЫЙ ПРОБОЙ», «СМЕНА РОЛИ» получают семейство по модулю-источнику
+STAGE38_KILLER_EVENT_TIME_FRESHNESS = True   # срок жизни факта от закрытия свечи события, а не от последнего повтора карточки
+STAGE38_KILLER_SHADOW_NEXT_GATES = True      # кандидат без 1 семейства проходит остальные фильтры в тени (только журнал)
+
+# ── ЭТАП 39 (Claude, 02.12.2026) — KILLER-3 / KILLER-4: карточки-наблюдения ──
+# Полный KILLER (5 семейств, балл 84) не изменён. 3–4 семейства дают отдельную
+# карточку «НАБЛЮДЕНИЕ · НЕ ВХОД», если: засчитаны только факты H1 и старше,
+# H1 и H4 оба в сторону сценария, пройдены ловушки/новости/поздний вход/маршрут.
+# M15/M5 показываются, но не решают. False = как до этапа 39.
+KILLER_TIERS_ENABLED = True
+KILLER_TIER_MIN_FAMILIES = 3        # 3 = KILLER-3 и KILLER-4; 4 = только KILLER-4
+KILLER_TIER4_SCORE_MIN = 74         # ≈ 84 минус вес одного семейства
+KILLER_TIER3_SCORE_MIN = 64         # ≈ 84 минус вес двух семейств
+KILLER_TIER_MAX_PER_H1 = 3          # не больше 3 наблюдений за час по всем парам
+KILLER_TIER_COOLDOWN_H1 = 4         # та же пара+сторона не чаще раза в 4 H1 (кроме роста 3 -> 4)
+
+# ── ЭТАП 40 (Claude, 03.12.2026) — на картинке KILLER рисуются совпавшие семейства ──
+STAGE40_KILLER_FAMILY_CHART = True   # зоны/уровни каждого семейства + легенда «какие семейства совпали»

@@ -121,7 +121,12 @@ def record_attempt(pair, side, meta, by_tf, strength, texts, events, now_utc, *,
     if not anchor: return
     family_names = sorted(meta.get("families") or [])
     reason = str(meta.get("reason") or "eligible")
-    signature = "|".join([pair, side, anchor, reason, str(meta.get("score")), ",".join(family_names)])
+    parts = [pair, side, anchor, reason, str(meta.get("score")), ",".join(family_names)]
+    if meta.get("shadow_next_gate"):  # Stage38; ids of ordinary rows unchanged
+        parts.append(str(meta.get("shadow_next_gate")))
+    if meta.get("tier"):  # Stage39
+        parts.append(f"tier{meta.get('tier')}")
+    signature = "|".join(parts)
     key = hashlib.sha256(signature.encode()).hexdigest()[:24]
     h1 = restore({"H1": snap["H1"]})["H1"]
     av = _finite(atr(h1, 14)) if len(h1) >= 25 else None
@@ -164,6 +169,13 @@ def record_attempt(pair, side, meta, by_tf, strength, texts, events, now_utc, *,
                "ltf_confirmation": meta.get("ltf_confirmation") or {},
                "min_score": int(getattr(cfg, "KILLER_SCORE_THRESHOLD", 84)),
                "family_count": len(family_names), "min_families": int(getattr(cfg, "KILLER_MIN_FAMILIES", 5)),
+               # Stage38: for a candidate one family short, the first later gate
+               # it would have failed ("eligible" = it would have passed all).
+               "shadow_next_gate": meta.get("shadow_next_gate"),
+               "shadow_next_score": _finite(meta.get("shadow_next_score")),
+               # Stage39: KILLER-3/4 observation tier (H1+ facts, H1 and H4 aligned).
+               "tier": meta.get("tier"), "tier_reason": meta.get("tier_reason"),
+               "tier_htf_families": meta.get("tier_htf_families"),
                "families": family_names, "trap_review": meta.get("trap_review") or {},
                "module_trace": meta.get("module_trace") or {},
                "projection_observe_only": projection, "snapshot": snap,
@@ -360,17 +372,72 @@ def _family_outcome_line(rows, reviews):
             if math.isfinite(rr) and rr > 0: a["rr"].append(rr)
         except (TypeError, ValueError):
             pass
-    if not agg: return ""
-    parts = []
-    for k, a in sorted(agg.items()):
+    # Stage38: of the candidates one family short, only those that passed every
+    # OTHER filter in shadow are what a lower KILLER_MIN_FAMILIES would publish.
+    passed = {}
+    if getattr(cfg, "STAGE38_KILLER_SHADOW_NEXT_GATES", True):
+        shadow_rows = {}
+        for r in sorted(rows, key=lambda x: str(x.get("recorded_utc") or x.get("utc") or "")):
+            key = (r.get("pair"), r.get("side"), r.get("h1_dt"))
+            if (r.get("reason") == "not_enough_independent_families" and all(key)
+                    and r.get("shadow_next_gate") == "eligible" and key not in shadow_rows):
+                shadow_rows[key] = r
+        for r in shadow_rows.values():
+            o = outcome.get(r.get("id"))
+            if not o or o.get("first_touch_6h1") not in ("TR1", "STOP", "SAME_H1", "NONE"): continue
+            a = passed.setdefault(int(r.get("family_count") or 0),
+                                  {"n": 0, "TR1": 0, "STOP": 0, "SAME_H1": 0, "NONE": 0, "old": 0, "rr": []})
+            a["n"] += 1; a[o["first_touch_6h1"]] += 1
+            try:
+                rr = float(o.get("rr_tr1"))
+                if math.isfinite(rr) and rr > 0: a["rr"].append(rr)
+            except (TypeError, ValueError):
+                pass
+    if not agg and not passed: return ""
+    def _fmt(label, a):
         resolved = a["TR1"] + a["STOP"] + a["SAME_H1"]
         share = f"{a['TR1'] / resolved * 100:.0f}%" if resolved else "—"
         be = (f"{100 / (1 + sum(a['rr']) / len(a['rr'])):.0f}%" if a["rr"] else "—")
-        parts.append(f"{k} сем.: n={a['n']} · первым TR1 {a['TR1']} · первым стоп {a['STOP']} · "
-                     f"одна H1 {a['SAME_H1']} · ничего {a['NONE']} · TR1 {share} при безубытке {be}"
-                     + (f" · старый формат {a['old']}" if a["old"] else ""))
+        return (f"{label}: n={a['n']} · первым TR1 {a['TR1']} · первым стоп {a['STOP']} · "
+                f"одна H1 {a['SAME_H1']} · ничего {a['NONE']} · TR1 {share} при безубытке {be}"
+                + (f" · старый формат {a['old']}" if a["old"] else ""))
+    parts = [_fmt(f"{k} сем.", a) for k, a in sorted(agg.items())]
+    parts += [_fmt(f"{k} сем. и прошли бы ВСЕ остальные фильтры", a) for k, a in sorted(passed.items())]
     return ("Итог 6H1 отказов по семействам (без повторов пара/направление/H1, первое касание): "
             + "; ".join(parts) + "\n")
+
+
+def _tier_outcome_line(rows, reviews):
+    """Stage39: forward 6H1 result of KILLER-3/4 observations, one per pair/side/H1."""
+    outcome = {r.get("candidate_id"): r for r in reviews if r.get("type") == "FORWARD_OUTCOME_6H1"}
+    first_rows = {}
+    for r in sorted(rows, key=lambda x: str(x.get("recorded_utc") or x.get("utc") or "")):
+        key = (r.get("pair"), r.get("side"), r.get("h1_dt"))
+        if r.get("tier") and all(key) and key not in first_rows:
+            first_rows[key] = r
+    if not first_rows: return ""
+    agg = {}
+    for r in first_rows.values():
+        a = agg.setdefault(int(r["tier"]), {"n": 0, "wait": 0, "TR1": 0, "STOP": 0, "SAME_H1": 0, "NONE": 0, "rr": []})
+        a["n"] += 1
+        o = outcome.get(r.get("id"))
+        first = (o or {}).get("first_touch_6h1")
+        if first not in ("TR1", "STOP", "SAME_H1", "NONE"):
+            a["wait"] += 1; continue
+        a[first] += 1
+        try:
+            rr = float(o.get("rr_tr1"))
+            if math.isfinite(rr) and rr > 0: a["rr"].append(rr)
+        except (TypeError, ValueError):
+            pass
+    parts = []
+    for tier, a in sorted(agg.items(), reverse=True):
+        resolved = a["TR1"] + a["STOP"] + a["SAME_H1"]
+        share = f"{a['TR1'] / resolved * 100:.0f}%" if resolved else "—"
+        be = f"{100 / (1 + sum(a['rr']) / len(a['rr'])):.0f}%" if a["rr"] else "—"
+        parts.append(f"KILLER-{tier}: {a['n']} · первым TR1 {a['TR1']} · первым стоп {a['STOP']} · "
+                     f"одна H1 {a['SAME_H1']} · ничего {a['NONE']} · ждут 6H1 {a['wait']} · TR1 {share} при безубытке {be}")
+    return "Наблюдения KILLER-3/4 (H1+H4): " + "; ".join(parts) + "\n"
 
 
 def daily_digest(day):
@@ -418,6 +485,8 @@ def daily_digest(day):
     by_count_line=""
     if getattr(cfg,"STAGE36_KILLER_OUTCOME_BY_FAMILIES",True):
         by_count_line=_family_outcome_line(rows, reviews)
+    if getattr(cfg,"KILLER_TIERS_ENABLED",True):
+        by_count_line+=_tier_outcome_line(rows, reviews)
     gates=[r for r in _tail(_path("killer_final_gates.jsonl"),5000) if local_day(r)==day]
     final_blocks=Counter(r.get("reason") for r in gates if "BLOCKED" in r.get("reason","") or "final_" in r.get("reason",""))
     return ("🏹 KILLER · ОТДЕЛЬНЫЙ ЖУРНАЛ (OBSERVE_ONLY)\n"
