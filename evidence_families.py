@@ -90,8 +90,28 @@ def _first_match(blob: str, rules: tuple[tuple[str, tuple[str, ...]], ...]) -> s
     return ""
 
 
+def _title_line(text: str) -> str:
+    for raw in (text or "").splitlines():
+        line = raw.strip("━ ").strip()
+        if line:
+            return line.upper()
+    return ""
+
+
 def primary_family(text: str) -> str:
     """Return exactly one family for a source card, or '' if unknown."""
+    import config as cfg
+    # Stage36 K1: the card TITLE decides first. «🧬 FIB + SMC» lists
+    # «снятие ликвидности» on line 8 of its header and was counted as Liquidity,
+    # merging with a real Liquidity Sweep instead of being Fib/SMC.
+    if getattr(cfg, "STAGE36_TITLE_FAMILY_FIRST", True):
+        found = _first_match(_title_line(text), _TITLE_RULES)
+        if found:
+            return found
+    return _primary_family_legacy(text)
+
+
+def _primary_family_legacy(text: str) -> str:
     header = _header_block(text)
     found = _first_match(header, _TITLE_RULES)
     if found:

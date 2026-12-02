@@ -57,7 +57,20 @@ _TF_FRESH_SECONDS={"D1":36*3600,"H4":12*3600,"H1":4*3600,"M15":90*60,"M5":30*60}
 
 def _tf_of(t):
  m=re.search(r"(?:TF|Таймфрейм):\s*(D1|H4|H1|M15|M5)\b",t or "",re.I)
- if not m: m=re.search(r"\b(D1|H4|H1|M15|M5)\b",t or "",re.I)
+ if m: return m.group(1).upper()
+ # Stage36 K3: the first TF word anywhere in the card is not the event TF.
+ # A ZigZag H1 card mentioning «D1» kept its fact alive 36 h instead of 4 h.
+ if getattr(cfg,"STAGE36_KILLER_TF_CONTRACT",True):
+  try:
+   import signal_release_guard as _guard
+   source=_guard.infer_source(t or "")
+   if source:
+    tf=signal_contract.source_timeframe(t or "",source)
+    if tf in _TF_FRESH_SECONDS: return tf
+  except Exception:
+   log.exception("KILLER_TF_CONTRACT_FAILED")
+  return "H1"
+ m=re.search(r"\b(D1|H4|H1|M15|M5)\b",t or "",re.I)
  return m.group(1).upper() if m else "H1"
 
 def _fresh_seconds(tf):
@@ -183,7 +196,14 @@ def _quality(t):
  return max(vals) if vals else 70
 def _families(t):
  # One source card is one family. Title beats incidental MSS/FVG/CHOCH words.
- return evidence_families.families_of(t)
+ fams=evidence_families.families_of(t)
+ # Stage36 K2: a confirmed breakout of an accumulation/distribution range had
+ # no family at all, so it never voted in KILLER. It is the same range-breakout
+ # fact as Consolidation Zone -> Levels. (Master keeps its own vote for it.)
+ if (not fams and getattr(cfg,"STAGE36_RANGE_PHASE_FAMILY",True)
+     and "ВЫХОД ИЗ ФАЗЫ" in evidence_families._title_line(t)):
+  return {"levels"}
+ return fams
 def _views(by_tf, direction):
  out={}
  for tf,m in _TF_MIN.items():

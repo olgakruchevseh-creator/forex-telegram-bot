@@ -1861,3 +1861,9 @@ STAGE35_NOISE_PAIR_SIDE_COOLDOWN_MIN = 60   # та же пара+направл�
 STAGE35_NOISE_FLIP_GUARD_MIN = 120          # противоположное направление по той же паре
 STAGE35_NOISE_MAX_CARDS_PER_HOUR = 4        # скользящий час, KILLER не считается (KILLER_BYPASS_HOURLY_CAP)
 STAGE35_NOISE_TEXT_DEDUP_HOURS = 24
+
+# Этап 36 (Claude, 02.12.2026) — подсчёт семейств KILLER / Master. Флаг False = как до этапа 36.
+STAGE36_TITLE_FAMILY_FIRST = True      # K1: семейство по заголовку карточки (FIB + SMC больше не «Liquidity»)
+STAGE36_RANGE_PHASE_FAMILY = True      # K2: в KILLER «ВЫХОД ИЗ ФАЗЫ» (накопление/распределение) = семейство Levels
+STAGE36_KILLER_TF_CONTRACT = True      # K3: срок жизни факта по TF источника, а не по первому слову D1/H4 в тексте
+STAGE36_KILLER_OUTCOME_BY_FAMILIES = True  # K4: в дневном журнале итог 6H1 отклонённых по числу семейств

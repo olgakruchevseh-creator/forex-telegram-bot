@@ -355,6 +355,20 @@ def daily_digest(day):
     replays=Counter(r.get("verdict") for r in reviews if r.get("type")=="FROZEN_REPLAY")
     replay_pending=max(0, status['REJECTED']-len(frozen_ids))
     outcomes=sum(r.get("type")=="FORWARD_OUTCOME_6H1" for r in reviews)
+    by_count_line=""
+    if getattr(cfg,"STAGE36_KILLER_OUTCOME_BY_FAMILIES",True):
+        # Observe only: how rejected candidates with N families moved over 6 H1.
+        count_of={r.get("id"):int(r.get("family_count") or 0) for r in rows}
+        agg={}
+        for r in reviews:
+            if r.get("type")!="FORWARD_OUTCOME_6H1" or r.get("candidate_id") not in count_of: continue
+            a=agg.setdefault(count_of[r["candidate_id"]],{"n":0,"tr1":0,"stop":0})
+            a["n"]+=1
+            a["tr1"]+=bool((r.get("tr_hit_at_h1") or {}).get("tr1"))
+            a["stop"]+=r.get("verdict") in ("STOP_OR_INVALIDATION","AMBIGUOUS_H1")
+        if agg:
+            by_count_line=("Итог 6H1 отклонённых по числу семейств: "+", ".join(
+                f"{k} сем.: n={v['n']} · TR1 {v['tr1']} · стоп {v['stop']}" for k,v in sorted(agg.items()))+"\n")
     gates=[r for r in _tail(_path("killer_final_gates.jsonl"),5000) if local_day(r)==day]
     final_blocks=Counter(r.get("reason") for r in gates if "BLOCKED" in r.get("reason","") or "final_" in r.get("reason",""))
     return ("🏹 KILLER · ОТДЕЛЬНЫЙ ЖУРНАЛ (OBSERVE_ONLY)\n"
@@ -366,5 +380,6 @@ def daily_digest(day):
             + (f" · поле отсутствует {facts_unknown}" if facts_unknown else "") + "\n"
             f"Отказы по семействам: {family_hist} (порог {getattr(cfg, 'KILLER_MIN_FAMILIES', 5)})\n"
             f"Повторный расчёт: совпал {replays['REPRODUCED']} · расхождение {replays['REPLAY_DIFFERENCE']} · ожидание {replay_pending} · итог 6H1 {outcomes}\n"
+            + by_count_line +
             f"Финальные отказы после Killer: {sum(final_blocks.values())} · отдельных записей {len(gates)}\n"
             "Исторически удачная отклонённая сделка НЕ возобновляется автоматически.")
