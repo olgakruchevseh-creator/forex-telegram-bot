@@ -75,6 +75,8 @@ import edge_estimator
 import signal_navigator
 import signal_journal
 import decision_journal
+import notification_guard
+import module_weights
 import replay_calibration
 import robustness_audit
 import daily_calibration_report
@@ -663,6 +665,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/storage — размеры файлов на Railway Volume (только чтение)\n"
         "/storage_archive status — статус архивации 27E (без удаления)\n"
         "/diagnostics — часовая диагностика данных и модулей (наблюдение)\n"
+        "/module_weights — статистика и вес модулей по журналу (наблюдение)\n"
         "/module_replay, /strength_replay — исследовательский replay по OHLC-архиву\n"
         "/disbalance_calibration — проверка Disbalance по реальной сохранённой истории\n"
         "/quality_calibration — распределение качества на реальных журналах (29E)\n"
@@ -913,6 +916,17 @@ async def cmd_diagnostics(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     except Exception:
         log.exception("DIAGNOSTICS_COMMAND_FAILED")
         await update.message.reply_text("Диагностика временно недоступна. Сигналы не затронуты.")
+
+
+async def cmd_module_weights(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Stage35: статистика и байесовский вес модулей (только наблюдение)."""
+    _remember_effective_chat(update)
+    try:
+        text = await asyncio.to_thread(module_weights.format_report)
+        await _send_parts(context.application, int(update.effective_chat.id), text)
+    except Exception:
+        log.exception("MODULE_WEIGHTS_COMMAND_FAILED")
+        await update.message.reply_text("Статистика модулей временно недоступна. Сигналы не затронуты.")
 
 
 _RESEARCH_COMMAND_LOCK = asyncio.Lock()
@@ -3310,6 +3324,25 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                 except Exception:
                     log.exception("FINAL_ROUTE_DECISION_JOURNAL_FAILED")
                 continue
+            # Stage35: anti-noise over all modules (pair+side, LONG↔SHORT flip,
+            # rolling hourly cap, same text). OBSERVE by default: log only.
+            noise_text = bundle.get("primary") or source_text
+            noise_source = signal_context.source_name(source_text)
+            try:
+                noise_verdict = notification_guard.check(state, pair, direct_side, noise_text)
+                notification_guard.log_verdict(noise_verdict, pair, direct_side, noise_source)
+            except Exception:
+                log.exception("NOISE_GUARD_FAILED pair=%s", pair)
+                noise_verdict = None
+            if noise_verdict is not None and not noise_verdict.allowed and notification_guard.enforce():
+                try:
+                    decision_journal.record_stage(
+                        source_text, market, strength, "BLOCKED",
+                        bundle.get("allies") or [], bundle.get("ctx") or {},
+                        "final_noise_guard_" + noise_verdict.reason.lower(), master=matching_master)
+                except Exception:
+                    log.exception("NOISE_GUARD_JOURNAL_FAILED")
+                continue
             source_event_id = _source_event_id(source_text)
             _enqueue_source(state, source_text, source_ids.get(source_text) or signal_release_guard.infer_source(source_text))
             save_state(state)
@@ -3349,6 +3382,11 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             if pair and direct_side:
                 state.setdefault("last_signals", {})[f"{pair}:{direct_side}"] = time.time()
                 state.setdefault("last_setups", {})[f"{pair}:{direct_side}:{signal_context.source_name(source_text).strip().upper()}"] = time.time()
+            try:
+                notification_guard.remember(state, pair, direct_side, noise_source, noise_text)
+            except Exception:
+                log.exception("NOISE_GUARD_REMEMBER_FAILED pair=%s", pair)
+            module_weights.observe_delivery(noise_source)
             save_state(state)
             delivered_sources = list(allied_texts)
             for delivered_source_text in delivered_sources:
@@ -3429,7 +3467,10 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                         log.exception("Фиксация доставленной фазы накопления/распределения")
             if getattr(cfg, "SIGNAL_JOURNAL_ENABLED", True):
                 try:
-                    signal_journal.record_sent(text, market, closed_dt, source_text=source_text)
+                    signal_journal.record_sent(
+                        text, market, closed_dt, source_text=source_text,
+                        route_text=(companion[0] if companion else None),
+                        allies=list(bundle.get("allies") or []))
                 except Exception:
                     log.exception("Запись отправленного сигнала в журнал")
             # Preserve the primary delivered source: ACKs above visit its allies.
@@ -3688,6 +3729,7 @@ def main() -> None:
     app.add_handler(CommandHandler("ohlc_verify", cmd_ohlc_verify))
     app.add_handler(CommandHandler("patterns_formation", _owner_handler(cmd_patterns_formation)))
     app.add_handler(CommandHandler("diagnostics", _owner_handler(cmd_diagnostics)))
+    app.add_handler(CommandHandler("module_weights", _owner_handler(cmd_module_weights)))
     app.add_handler(CommandHandler("module_replay", _owner_handler(cmd_module_replay)))
     app.add_handler(CommandHandler("strength_replay", _owner_handler(cmd_strength_replay)))
     app.add_handler(CommandHandler("disbalance_calibration", _owner_handler(cmd_disbalance_calibration)))

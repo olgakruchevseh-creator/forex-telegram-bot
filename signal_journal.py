@@ -95,7 +95,101 @@ def _local_date(raw: str) -> str:
     return dt.astimezone(ZoneInfo(getattr(cfg, "LOCAL_TZ_NAME", "Europe/Amsterdam"))).date().isoformat()
 
 
-def record_sent(text: str, market: dict, closed_h1_dt: str, *, source_text: str | None = None) -> bool:
+_CARD_STOP_LINE = re.compile(
+    # A price always has a decimal part; «закрытие H1 выше 1.10400» must not read «1» from «H1».
+    r"^[^\w\n]*(?:Уровень отмены|Отмена)[^:\n]*:[^\n]*?(?<![\w.,])(\d+[.,]\d+)", re.M | re.I)
+
+
+def _card_levels(side: str, entry: float, source_text: str | None, route_text: str | None,
+                 allies: list[str] | None) -> dict:
+    """Stage35: frozen TR1 / invalidation exactly as the delivered trade uses them.
+
+    Stop = the boundary Navigator lifecycle uses for this card (closest source
+    zone edge / key level), then the route's «Уровень отмены», then the source's
+    own «Отмена:» line. TR1 = first route target, then the source TR1.
+    Wrong-side levels are never evaluated: status INVALID_TARGETS.
+    """
+    out = {"card_stop": None, "card_tp1": None, "card_levels_status": "NO_LEVELS",
+           "card_status": "NOT_EVALUATED", "card_resolved_dt": "", "card_r": None,
+           "card_rr": None, "card_bars": 0}
+    stop = tp1 = 0.0
+    try:
+        import signal_navigator
+        sources = [x for x in [source_text, *(allies or [])] if x]
+        stop = float(signal_navigator._source_invalidation(sources, side) or 0.0)
+        if route_text:
+            scenario = signal_navigator._scenario_from_card(route_text)
+            tp1 = float(scenario.get("target") or 0.0)
+            stop = stop or float(scenario.get("invalidation") or 0.0)
+    except Exception:
+        log.exception("SIGNAL_JOURNAL_CARD_LEVELS_FAILED")
+    if not stop:
+        for text in (route_text, source_text):
+            match = _CARD_STOP_LINE.search(text or "")
+            if match:
+                stop = float(match.group(1).replace(",", "."))
+                break
+    if not tp1 and source_text:
+        try:
+            import decision_journal
+            tp1 = float(decision_journal._targets(source_text).get("TR1") or 0.0)
+        except Exception:
+            log.exception("SIGNAL_JOURNAL_CARD_TR1_FAILED")
+    out["card_stop"] = stop or None
+    out["card_tp1"] = tp1 or None
+    if not stop or not tp1 or entry <= 0:
+        return out
+    wanted = 1 if side == "LONG" else -1
+    risk, reward = (entry - stop) * wanted, (tp1 - entry) * wanted
+    if risk <= 0 or reward <= 0:
+        out["card_levels_status"] = "INVALID_TARGETS"
+        return out
+    out.update(card_levels_status="OK", card_status="OPEN", card_rr=round(reward / risk, 3))
+    return out
+
+
+def _update_card_outcome(record: dict, bars: list[Candle]) -> None:
+    """TR1 / stop of the real card, longer horizon than the 8H standard test.
+
+    TR1 counts on a wick touch. The stop follows the card wording: an H1 CLOSE
+    beyond the invalidation (STAGE35_CARD_STOP_BASIS="close") or a wick
+    ("wick"). TR1 and stop inside one H1 = AMBIGUOUS, scored as a loss
+    (conservative: the stop is assumed first). No hit within the horizon =
+    TIMEOUT with the realised R at the last close (neutral for win-rate).
+    """
+    if record.get("card_status") != "OPEN" or record.get("card_levels_status") != "OK":
+        return
+    limit = int(getattr(cfg, "STAGE35_CARD_OUTCOME_MAX_H1", 24))
+    future = _future_bars(record, bars, limit)
+    if not future:
+        return
+    wanted = 1 if record["side"] == "LONG" else -1
+    entry, stop, tp1 = float(record["entry"]), float(record["card_stop"]), float(record["card_tp1"])
+    risk = (entry - stop) * wanted
+    by_close = str(getattr(cfg, "STAGE35_CARD_STOP_BASIS", "close")).lower() != "wick"
+    record["card_bars"] = len(future)
+    for bar in future:
+        tp_hit = bar.high >= tp1 if wanted > 0 else bar.low <= tp1
+        probe = bar.close if by_close else (bar.low if wanted > 0 else bar.high)
+        stop_hit = probe <= stop if wanted > 0 else probe >= stop
+        if tp_hit and stop_hit:
+            record.update(card_status="AMBIGUOUS", card_resolved_dt=bar.dt, card_r=-1.0)
+            return
+        if tp_hit:
+            record.update(card_status="TP", card_resolved_dt=bar.dt, card_r=record.get("card_rr"))
+            return
+        if stop_hit:
+            r = (bar.close - entry) * wanted / risk if by_close else -1.0
+            record.update(card_status="SL", card_resolved_dt=bar.dt, card_r=round(min(-1.0, r), 3))
+            return
+    if len(future) >= limit:
+        last = future[-1]
+        record.update(card_status="TIMEOUT", card_resolved_dt=last.dt,
+                      card_r=round((last.close - entry) * wanted / risk, 3))
+
+
+def record_sent(text: str, market: dict, closed_h1_dt: str, *, source_text: str | None = None,
+                route_text: str | None = None, allies: list[str] | None = None) -> bool:
     """Записывает только уже успешно отправленное пользователю сообщение."""
     # Это информационное сообщение об удалении старого уровня, а не новая сделка.
     upper = (text or "").upper()
@@ -151,6 +245,9 @@ def record_sent(text: str, market: dict, closed_h1_dt: str, *, source_text: str 
         "excursion_efficiency": 0.0, "realized_8h_atr": None,
         "market_regime": "", "liquidity_target": "", "exhaustion_score": 0.0,
     }
+    if getattr(cfg, "STAGE35_CARD_OUTCOME_ENABLED", True):
+        records[digest].update(_card_levels(side, float(current.close), source_text or text,
+                                            route_text, allies))
     # Snapshot only: this journal runs after successful Telegram delivery and can
     # never delay, veto or create a signal.  Context is stored for later quality
     # statistics, not counted as another confirmation.
@@ -165,7 +262,7 @@ def record_sent(text: str, market: dict, closed_h1_dt: str, *, source_text: str 
     return True
 
 
-def _future_bars(record: dict, bars: list[Candle]) -> list[Candle]:
+def _future_bars(record: dict, bars: list[Candle], limit: int = 8) -> list[Candle]:
     """Use only a contiguous prefix of full H1 after the frozen entry H1.
 
     If trading hours are missing, we cannot know if targets or invalidation
@@ -187,7 +284,8 @@ def _future_bars(record: dict, bars: list[Candle]) -> list[Candle]:
     skip_weekend = bool(getattr(cfg, "LIVE_DROP_WEEKEND_BARS", True))
     result = []
     hour = entry
-    for _ in range(8 + market_hours.CLOSURE_HOURS + 1):
+    limit = max(1, int(limit))
+    for _ in range(limit + market_hours.CLOSURE_HOURS + 1):
         hour += timedelta(hours=1)
         if skip_weekend and not market_hours.is_trading_h1(hour.isoformat()):
             continue
@@ -195,12 +293,17 @@ def _future_bars(record: dict, bars: list[Candle]) -> list[Candle]:
         if bar is None:
             break
         result.append(bar)
-        if len(result) == 8:
+        if len(result) == limit:
             break
     return result
 
 
 def _update_record(record: dict, bars: list[Candle]) -> None:
+    if getattr(cfg, "STAGE35_CARD_OUTCOME_ENABLED", True):
+        try:
+            _update_card_outcome(record, bars)
+        except Exception:
+            log.exception("SIGNAL_JOURNAL_CARD_OUTCOME_FAILED id=%s", record.get("id"))
     future_all = _future_bars(record, bars)
     if not future_all:
         return
@@ -358,7 +461,14 @@ def pending_reports(now_utc: datetime | None = None) -> list[tuple[str, str]]:
     if now.weekday() == 4 and (now.hour, now.minute) >= (week_h, week_m) and state.get("last_weekly_report") != week_key:
         monday = now.date().fromisocalendar(iso.year, iso.week, 1).isoformat()
         selected = [r for r in records if monday <= r.get("local_date", "") <= day_key]
-        reports.append((f"weekly:{week_key}", _summary(selected, f"📚 НЕДЕЛЬНЫЙ ЖУРНАЛ — {week_key}")))
+        weekly_text = _summary(selected, f"📚 НЕДЕЛЬНЫЙ ЖУРНАЛ — {week_key}")
+        if getattr(cfg, "STAGE35_MODULE_WEIGHTS_IN_WEEKLY", True):
+            try:
+                import module_weights
+                weekly_text += "\n\n" + module_weights.format_report(records)
+            except Exception:
+                log.exception("MODULE_WEIGHTS_WEEKLY_FAILED")
+        reports.append((f"weekly:{week_key}", weekly_text))
     return reports
 
 

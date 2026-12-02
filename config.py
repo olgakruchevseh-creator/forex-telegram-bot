@@ -1839,3 +1839,25 @@ STAGE32_BRIEF_INVALIDATION = True  # B2: строки «Отмена …» в д
 STAGE32_INVALIDATION_BUFFER_ATR = 0.12  # B2: буфер за свингом ZigZag, как *_INVALIDATION_ATR модулей
 STAGE32_FORECAST_VETO_NOTES = True  # B3: прогноз помечает конфликт ZigZag H4 / новости; при конфликте балл ≤ 55
 STAGE32_FORECAST_CONFLICT_MAX = 55
+
+# Этап 35 (Claude, 02.12.2026) — идеи из ZhuLinsen/daily_stock_analysis (MIT).
+# Всё в режиме наблюдения: считает и пишет в лог, сигналы не меняет.
+# A. Исход реальной карточки: TR1 и уровень отмены, которые ушли в Telegram.
+STAGE35_CARD_OUTCOME_ENABLED = True   # False = журнал как до этапа 35 (только стандартный тест ±ATR)
+STAGE35_CARD_OUTCOME_MAX_H1 = 24      # горизонт проверки TR1/отмены, торговые H1
+STAGE35_CARD_STOP_BASIS = "close"     # "close" = отмена по закрытию H1 (как в карточках), "wick" = по тени
+# B. Байесовский вес модулей по журналу (только отчёт: лог, /module_weights, недельный журнал).
+STAGE35_MODULE_WEIGHTS_ENABLED = True
+STAGE35_MODULE_WEIGHTS_IN_WEEKLY = True
+STAGE35_WEIGHT_MIN_SAMPLES = 30       # до 30 завершённых сигналов вес строго 1.00
+STAGE35_WEIGHT_PRIOR_STRENGTH = 30.0  # «фора» в сигналах на уровне безубытка
+STAGE35_WEIGHT_MIN = 0.83
+STAGE35_WEIGHT_MAX = 1.2
+STAGE35_WEIGHT_LOOKBACK_DAYS = 90
+# C. Антиспам поверх event ID и кулдауна семейства.
+STAGE35_NOISE_GUARD_ENABLED = True
+STAGE35_NOISE_GUARD_ENFORCE = False   # True = блокировать; сейчас только лог NOISE_GUARD_OBSERVE
+STAGE35_NOISE_PAIR_SIDE_COOLDOWN_MIN = 60   # та же пара+направление от любого модуля
+STAGE35_NOISE_FLIP_GUARD_MIN = 120          # противоположное направление по той же паре
+STAGE35_NOISE_MAX_CARDS_PER_HOUR = 4        # скользящий час, KILLER не считается (KILLER_BYPASS_HOURLY_CAP)
+STAGE35_NOISE_TEXT_DEDUP_HOURS = 24
