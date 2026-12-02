@@ -1867,3 +1867,8 @@ STAGE36_TITLE_FAMILY_FIRST = True      # K1: семейство по загол�
 STAGE36_RANGE_PHASE_FAMILY = True      # K2: в KILLER «ВЫХОД ИЗ ФАЗЫ» (накопление/распределение) = семейство Levels
 STAGE36_KILLER_TF_CONTRACT = True      # K3: срок жизни факта по TF источника, а не по первому слову D1/H4 в тексте
 STAGE36_KILLER_OUTCOME_BY_FAMILIES = True  # K4: в дневном журнале итог 6H1 отклонённых по числу семейств
+
+# ── ЭТАП 37 (02.12.2026) — исправления по аудиту этапов 35–36 ──
+STAGE37_CARD_CLOSE_TP_FIRST = True         # отмена по закрытию: касание TR1 в той же H1 = TP (было AMBIGUOUS)
+STAGE37_MASTER_TITLE_FAMILY_FIRST = False  # Master считает семейства как до этапа 36 (True = как в KILLER)
+STAGE37_KILLER_FIB_SMC_DEDUP = True        # FIB + SMC не голосует второй раз, если его снятие/OB уже есть отдельно

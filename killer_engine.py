@@ -53,10 +53,11 @@ _LAST_REVIEW_H1 = None
 _LAST_HUNTER_SCAN_H1 = None
 _TF_MIN={"D1":1440,"H4":240,"H1":60,"M15":15,"M5":5}
 
-_TF_FRESH_SECONDS={"D1":36*3600,"H4":12*3600,"H1":4*3600,"M15":90*60,"M5":30*60}
+# Stage37: W1 (Patterns) was read as H1 and lived 4 h; it gets the D1 lifetime.
+_TF_FRESH_SECONDS={"W1":36*3600,"D1":36*3600,"H4":12*3600,"H1":4*3600,"M15":90*60,"M5":30*60}
 
 def _tf_of(t):
- m=re.search(r"(?:TF|Таймфрейм):\s*(D1|H4|H1|M15|M5)\b",t or "",re.I)
+ m=re.search(r"(?:TF|Таймфрейм):\s*(W1|D1|H4|H1|M15|M5)\b",t or "",re.I)
  if m: return m.group(1).upper()
  # Stage36 K3: the first TF word anywhere in the card is not the event TF.
  # A ZigZag H1 card mentioning «D1» kept its fact alive 36 h instead of 4 h.
@@ -204,6 +205,31 @@ def _families(t):
      and "ВЫХОД ИЗ ФАЗЫ" in evidence_families._title_line(t)):
   return {"levels"}
  return fams
+def _fib_smc_components(t):
+ """Families a FIB + SMC card is built on (its «SMC-подтверждение» line)."""
+ if "FIB + SMC" not in evidence_families._title_line(t): return None
+ m=re.search(r"SMC-подтверждение:\s*([^\n]+)",t or "",re.I)
+ line=(m.group(1) if m else "").upper()
+ comp=set()
+ if "СНЯТИЕ ЛИКВИДНОСТИ" in line: comp.add("liquidity")
+ if "ORDER BLOCK" in line: comp.add("blocks")
+ return comp
+
+def _absorb_fib_smc(families,texts):
+ """Stage37: FIB + SMC needs an Order Block OR a liquidity sweep. When that
+ very component is already a separate family (Liquidity Sweep / OB card or
+ the Hunter's reclaimed sweep), the FIB + SMC card is the same market fact
+ and must not add a second vote. Without such a card it stays Fib/SMC."""
+ if "smc_fib" not in families or not getattr(cfg,"STAGE37_KILLER_FIB_SMC_DEDUP",True): return families
+ donors=[t for t in texts if "smc_fib" in _families(t)]
+ for t in donors:
+  comp=_fib_smc_components(t)
+  if comp is None or not comp or not (comp & families):
+   return families  # an independent Fib/SMC source keeps the family
+ out=set(families); out.discard("smc_fib")
+ log.info("KILLER_FIB_SMC_ABSORBED donors=%s",len(donors))
+ return out
+
 def _views(by_tf, direction):
  out={}
  for tf,m in _TF_MIN.items():
@@ -337,6 +363,7 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
   # A reclaimed directional raid is confirmed liquidity evidence. It is still
   # exactly one Liquidity family, never BSL+SSL+sweep as several votes.
   families.add("liquidity"); fam_best["liquidity"]=max(fam_best.get("liquidity",0),84)
+ families=_absorb_fib_smc(families,texts)
  raw_families=set(families)
  families=po3_fvg_context.collapse_families(families,po3_ctx,"session_setup","imbalance")
  if "po3_fvg_scenario" in families:

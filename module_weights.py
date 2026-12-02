@@ -88,7 +88,9 @@ def module_stats(records, now: datetime | None = None) -> dict[str, dict]:
         if not isinstance(r, dict):
             continue
         dt = _entry_dt(r)
-        if since is not None and dt is not None and dt < since:
+        # Stage37: a record without a readable date cannot prove it is inside
+        # the window, so it no longer bypasses the lookback.
+        if since is not None and (dt is None or dt < since):
             continue
         name = str(r.get("source") or "Другой модуль")
         s = out.setdefault(name, {"source": name, "wins": 0, "losses": 0, "neutral": 0, "open": 0,
@@ -135,9 +137,22 @@ def module_stats(records, now: datetime | None = None) -> dict[str, dict]:
     return out
 
 
+_CACHE: dict = {"key": None, "records": {}}
+
+
 def _journal_records() -> dict:
+    """Stage37: re-read the journal only when the file actually changed."""
     import signal_journal
-    return (signal_journal._load().get("records") or {})
+    try:
+        st = signal_journal._path().stat()
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    if key is not None and key == _CACHE["key"]:
+        return _CACHE["records"]
+    records = signal_journal._load().get("records") or {}
+    _CACHE.update(key=key, records=records)
+    return records
 
 
 def weight_for(source: str, records=None) -> dict:
@@ -159,15 +174,6 @@ def observe_delivery(source: str) -> dict | None:
     except Exception:
         log.exception("MODULE_WEIGHT_OBSERVE_FAILED source=%s", source)
         return None
-
-
-def card_line(stats: dict) -> str:
-    n = int(stats.get("n") or 0)
-    min_n = _cfg()[0]
-    if n < min_n:
-        return f"📊 История модуля: {n} завершённых из {min_n} нужных, вес 1.00"
-    return (f"📊 История модуля: n={n}, попаданий {stats['raw_p']*100:.0f}% "
-            f"(безубыток {breakeven_p0()*100:.0f}%), вес {stats['weight']:.2f}")
 
 
 def format_report(records=None) -> str:

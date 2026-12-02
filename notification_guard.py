@@ -13,6 +13,16 @@
 * TEXT_DUP   — тот же текст карточки (без времени и текущей цены) в пределах
                STAGE35_NOISE_TEXT_DEDUP_HOURS часов.
 
+Stage37 (аудит этапа 35):
+* окна PAIR_SIDE / FLIP / HOURLY_CAP считаются в H1-свечах, а не в секундах:
+  карточки уходят в первые ~16 минут после закрытия H1, и секундное окно
+  давало разный ответ для 11:02 и 11:06;
+* обязательные карточки (AMD, обязательный пробой уровня, PDH/PDL) и KILLER
+  не тратят часовой лимит и не получают PAIR_SIDE — как в старом лимите;
+* FLIP срабатывает, только если Навигатор ещё ведёт АКТИВНЫЙ маршрут в
+  противоположную сторону и новая карточка не является разворотной (ATS).
+  Отменённый/завершённый маршрут — это уже не «дёрганье», а новый сценарий.
+
 По умолчанию режим наблюдения: verdict считается и пишется в лог
 NOISE_GUARD_OBSERVE, карточка уходит как раньше. Запрет включается флагом
 STAGE35_NOISE_GUARD_ENFORCE = True.
@@ -67,40 +77,71 @@ def _exempt_from_rate(text: str) -> bool:
     return bool(getattr(cfg, "KILLER_BYPASS_HOURLY_CAP", True)) and "🏹🎯 KILLER" in (text or "")
 
 
-def check(state: dict, pair: str, side: str, text: str, now: float | None = None) -> Verdict:
+_REVERSAL_MARKERS = ("ATS REVERSAL", "НАПРАВЛЕНИЕ СМЕНИЛОСЬ")
+
+
+def _h1(ts: float) -> int:
+    """Номер часа UTC: карточки одного закрытия H1 попадают в один номер."""
+    return int(float(ts) // 3600)
+
+
+def _windows_h1(minutes: float) -> int:
+    """60 мин -> 1 H1 (тот же час), 120 мин -> 2 H1 (этот и предыдущий)."""
+    return max(0, -(-int(round(float(minutes))) // 60))
+
+
+def _opposite_route_active(pair: str, side: str) -> bool:
+    """Ведёт ли Навигатор ещё активный маршрут против этой карточки.
+    При ошибке чтения считаем, что ведёт (флаг только пишется в лог)."""
+    try:
+        import signal_navigator
+        item = (signal_navigator._load().get("active") or {}).get(pair) or {}
+        return item.get("status") == "ACTIVE" and item.get("side") not in ("", None, side)
+    except Exception:
+        log.exception("NOISE_GUARD_NAVIGATOR_READ_FAILED pair=%s", pair)
+        return True
+
+
+def check(state: dict, pair: str, side: str, text: str, now: float | None = None,
+          *, mandatory: bool = False, route_active=None) -> Verdict:
+    """route_active(pair, side) -> bool; по умолчанию читает Навигатор."""
     now = time.time() if now is None else now
     verdict = Verdict()
     if not getattr(cfg, "STAGE35_NOISE_GUARD_ENABLED", True) or not pair or not side:
         return verdict
     sent = _sent(state, now)
-    side_cd = 60 * float(getattr(cfg, "STAGE35_NOISE_PAIR_SIDE_COOLDOWN_MIN", 60))
-    flip_cd = 60 * float(getattr(cfg, "STAGE35_NOISE_FLIP_GUARD_MIN", 120))
+    side_h1 = _windows_h1(getattr(cfg, "STAGE35_NOISE_PAIR_SIDE_COOLDOWN_MIN", 60))
+    flip_h1 = _windows_h1(getattr(cfg, "STAGE35_NOISE_FLIP_GUARD_MIN", 120))
     cap = int(getattr(cfg, "STAGE35_NOISE_MAX_CARDS_PER_HOUR", 4) or 0)
     dup_s = 3600 * float(getattr(cfg, "STAGE35_NOISE_TEXT_DEDUP_HOURS", 24))
     digest = text_hash(text)
-    exempt = _exempt_from_rate(text)
+    exempt = _exempt_from_rate(text) or bool(mandatory)
+    now_h1 = _h1(now)
+
+    def age_h1(item):
+        return now_h1 - int(item.get("h1", _h1(item.get("ts", 0))))
 
     same = [x for x in sent if x.get("pair") == pair and x.get("side") == side]
-    if side_cd > 0 and not exempt:
-        recent = [x for x in same if now - float(x["ts"]) < side_cd]
+    if side_h1 > 0 and not exempt:
+        recent = [x for x in same if age_h1(x) < side_h1]
         if recent:
             last = max(recent, key=lambda x: x["ts"])
             verdict.reasons.append("PAIR_SIDE")
             verdict.details["pair_side_min_ago"] = round((now - float(last["ts"])) / 60, 1)
             verdict.details["pair_side_last_source"] = last.get("source", "")
-    if flip_cd > 0:
+    if flip_h1 > 0 and not any(m in (text or "").upper() for m in _REVERSAL_MARKERS):
         opposite = [x for x in sent if x.get("pair") == pair and x.get("side") not in ("", side)
-                    and now - float(x["ts"]) < flip_cd]
-        if opposite:
+                    and age_h1(x) < flip_h1]
+        if opposite and (route_active or _opposite_route_active)(pair, side):
             last = max(opposite, key=lambda x: x["ts"])
             verdict.reasons.append("FLIP")
             verdict.details["flip_min_ago"] = round((now - float(last["ts"])) / 60, 1)
             verdict.details["flip_last_side"] = last.get("side", "")
     if cap > 0 and not exempt:
-        hour = [x for x in sent if now - float(x["ts"]) < 3600 and not x.get("exempt")]
+        hour = [x for x in sent if age_h1(x) == 0 and not x.get("exempt")]
         if len(hour) >= cap:
             verdict.reasons.append("HOURLY_CAP")
-            verdict.details["cards_last_hour"] = len(hour)
+            verdict.details["cards_this_h1"] = len(hour)
     if dup_s > 0 and any(x.get("hash") == digest and now - float(x["ts"]) < dup_s for x in sent):
         verdict.reasons.append("TEXT_DUP")
     verdict.allowed = not verdict.reasons
@@ -118,10 +159,12 @@ def log_verdict(verdict: Verdict, pair: str, side: str, source: str) -> None:
              "BLOCK" if enforce() else "OBSERVE", pair, side, source, verdict.reason, verdict.details)
 
 
-def remember(state: dict, pair: str, side: str, source: str, text: str, now: float | None = None) -> None:
+def remember(state: dict, pair: str, side: str, source: str, text: str, now: float | None = None,
+             *, mandatory: bool = False) -> None:
     """Вызывать только после успешной доставки карточки в Telegram."""
     if not getattr(cfg, "STAGE35_NOISE_GUARD_ENABLED", True) or not pair:
         return
     now = time.time() if now is None else now
-    _sent(state, now).append({"ts": now, "pair": pair, "side": side or "", "source": source or "",
-                              "hash": text_hash(text), "exempt": _exempt_from_rate(text)})
+    _sent(state, now).append({"ts": now, "h1": _h1(now), "pair": pair, "side": side or "",
+                              "source": source or "", "hash": text_hash(text),
+                              "exempt": _exempt_from_rate(text) or bool(mandatory)})

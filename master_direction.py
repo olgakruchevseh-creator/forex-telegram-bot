@@ -174,7 +174,13 @@ def _module_evidence(symbol: str, side: int, alerts: list[str]) -> tuple[list[st
 
 def _evidence_family(text: str) -> str:
     """Collapse correlated confirmations so one market fact is one vote."""
-    family = evidence_families.primary_family(text)
+    # Stage37: Master is a live delivery gate. The Stage36 title-first rule
+    # stays in KILLER (with FIB+SMC component de-duplication); Master keeps the
+    # pre-Stage36 classification unless explicitly switched on.
+    if getattr(cfg, "STAGE37_MASTER_TITLE_FAMILY_FIRST", False):
+        family = evidence_families.primary_family(text)
+    else:
+        family = evidence_families._primary_family_legacy(text)
     return family or _evidence_name(text)
 
 def _aligned_families(symbol: str, side: int, alerts: list[str]) -> set[str]:

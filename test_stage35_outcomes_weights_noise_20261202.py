@@ -96,10 +96,25 @@ def test_wick_basis_option(monkeypatch):
     assert rec["card_status"] == "SL" and rec["card_r"] == -1.0
 
 
-def test_tp_and_stop_in_one_h1_is_ambiguous_loss():
+def test_tp_touch_before_stop_close_is_tp_stage37():
+    # Stop by CLOSE: the TR1 wick inside the same H1 happened before that close.
     rec = card_record()
     sj._update_card_outcome(rec, [bar(10), bar(11, high=1.1060, low=1.0940, close=1.0945)])
+    assert rec["card_status"] == "TP" and rec["card_r"] == rec["card_rr"]
+
+
+def test_tp_and_stop_wicks_in_one_h1_is_ambiguous_loss(monkeypatch):
+    monkeypatch.setattr(cfg, "STAGE35_CARD_STOP_BASIS", "wick")
+    rec = card_record()
+    sj._update_card_outcome(rec, [bar(10), bar(11, high=1.1060, low=1.0940, close=1.1000)])
     assert rec["card_status"] == "AMBIGUOUS" and rec["card_r"] == -1.0
+
+
+def test_stage37_close_tp_flag_off_restores_stage35(monkeypatch):
+    monkeypatch.setattr(cfg, "STAGE37_CARD_CLOSE_TP_FIRST", False)
+    rec = card_record()
+    sj._update_card_outcome(rec, [bar(10), bar(11, high=1.1060, low=1.0940, close=1.0945)])
+    assert rec["card_status"] == "AMBIGUOUS"
 
 
 def test_timeout_records_realised_r(monkeypatch):
@@ -227,9 +242,31 @@ def test_pair_side_cooldown_across_modules():
 def test_flip_guard():
     state = {}
     ng.remember(state, "EUR/USD", "LONG", "OB", card(), T0)
-    v = ng.check(state, "EUR/USD", "SHORT", card(side="SHORT"), T0 + 90 * 60)
+    active = lambda pair, side: True  # Навигатор ещё ведёт LONG
+    v = ng.check(state, "EUR/USD", "SHORT", card(side="SHORT"), T0 + 90 * 60, route_active=active)
     assert "FLIP" in v.reasons and v.details["flip_last_side"] == "LONG"
-    assert ng.check(state, "EUR/USD", "SHORT", card(side="SHORT"), T0 + 121 * 60).allowed
+    assert ng.check(state, "EUR/USD", "SHORT", card(side="SHORT"), T0 + 121 * 60,
+                    route_active=active).allowed
+
+
+def test_flip_not_flagged_after_route_closed_or_for_reversal_stage37():
+    state = {}
+    ng.remember(state, "EUR/USD", "LONG", "OB", card(), T0)
+    closed = lambda pair, side: False  # маршрут LONG отменён/завершён
+    assert ng.check(state, "EUR/USD", "SHORT", card(side="SHORT"), T0 + 90 * 60,
+                    route_active=closed).allowed
+    ats = card(side="SHORT", extra="🎯 ATS REVERSAL POINT — РАЗВОРОТ ПОДТВЕРЖДЁН")
+    assert ng.check(state, "EUR/USD", "SHORT", ats, T0 + 90 * 60,
+                    route_active=lambda p, s: True).allowed
+
+
+def test_windows_are_h1_buckets_not_seconds_stage37():
+    state = {}
+    ng.remember(state, "EUR/USD", "LONG", "OB", card(extra="A"), T0 + 5 * 60)      # 10:05
+    # следующее закрытие H1: и 11:02, и 11:06 дают одинаковый ответ
+    assert ng.check(state, "EUR/USD", "LONG", card(extra="B"), T0 + 62 * 60).allowed
+    assert ng.check(state, "EUR/USD", "LONG", card(extra="B"), T0 + 66 * 60).allowed
+    assert ng.check(state, "EUR/USD", "LONG", card(extra="B"), T0 + 14 * 60).reasons == ["PAIR_SIDE"]
 
 
 def test_hourly_cap_and_killer_exemption():
@@ -238,8 +275,12 @@ def test_hourly_cap_and_killer_exemption():
         ng.remember(state, pair, "LONG", "M", card(pair), T0 + i)
     ng.remember(state, "NZD/USD", "LONG", "K", card("NZD/USD", extra="🏹🎯 KILLER"), T0 + 5)
     v = ng.check(state, "USD/CAD", "SHORT", card("USD/CAD", "SHORT"), T0 + 10)
-    assert v.reasons == ["HOURLY_CAP"] and v.details["cards_last_hour"] == 4
+    assert v.reasons == ["HOURLY_CAP"] and v.details["cards_this_h1"] == 4
     assert ng.check(state, "USD/CAD", "SHORT", card("USD/CAD", "SHORT", "🏹🎯 KILLER"), T0 + 10).allowed
+    # Stage37: обязательные AMD / пробой / PDH-PDL лимит не тратят и не блокируются им
+    assert ng.check(state, "USD/CAD", "SHORT", card("USD/CAD", "SHORT"), T0 + 10, mandatory=True).allowed
+    ng.remember(state, "EUR/GBP", "LONG", "AMD", card("EUR/GBP"), T0 + 11, mandatory=True)
+    assert ng.check(state, "USD/CAD", "SHORT", card("USD/CAD", "SHORT"), T0 + 12).details["cards_this_h1"] == 4
 
 
 def test_text_dup_ignores_price_and_clock():
@@ -263,11 +304,34 @@ def test_old_entries_pruned():
 def test_bot_wiring_observe_only():
     import bot
     src = inspect.getsource(bot)
-    i_check = src.index("notification_guard.check(state, pair, direct_side, noise_text)")
+    i_check = src.index("notification_guard.check(state, pair, direct_side, noise_text,")
     i_enqueue = src.index("_enqueue_source(state, source_text, source_ids.get(source_text)")
     i_deliver = src.index("await _deliver_trade_card(context.application, int(chat_id), text, source_image)")
-    i_remember = src.index("notification_guard.remember(state, pair, direct_side, noise_source, noise_text)")
+    i_remember = src.index("notification_guard.remember(state, pair, direct_side, noise_source, noise_text,")
     assert i_check < i_enqueue < i_deliver < i_remember
     assert "and notification_guard.enforce():" in src
     assert "route_text=(companion[0] if companion else None)" in src
+    assert "nav_sources=(list(companion[1] or []) if companion else None)" in src
+    assert "mandatory_amd_alerts + mandatory_level_breakouts + mandatory_pdh_pdl" in src
+    assert "asyncio.to_thread(module_weights.observe_delivery" in src
     assert 'CommandHandler("module_weights", _owner_handler(cmd_module_weights))' in src
+
+
+# ---------- Stage37: исправления аудита ----------
+
+def test_record_without_date_is_outside_lookback_stage37():
+    import module_weights as mw
+    recs = [{"source": "OB", "status": "TARGET", "entry_dt": ""},
+            {"source": "OB", "status": "TARGET", "entry_dt": datetime.now(timezone.utc).isoformat()}]
+    assert mw.module_stats(recs)["OB"]["wins"] == 1
+
+
+def test_card_stop_uses_navigator_sources_stage37():
+    nav = ["ORDER BLOCK\nНаправление: LONG\nПара: EUR/USD\nКлючевой уровень: 1.09700\n"]
+    out = sj._card_levels("LONG", 1.1, SOURCE_LONG, ROUTE_LONG, None, nav_sources=nav)
+    assert out["card_stop"] == 1.097
+
+
+def test_weight_log_uses_journal_source_name_stage37():
+    text = "🟢 LONG EUR/USD\nНаправление: LONG\n⚖️ ДИСБАЛАНС ПОДТВЕРЖДЁН\n"
+    assert sj.source_label(text, None) == sj._source(text)

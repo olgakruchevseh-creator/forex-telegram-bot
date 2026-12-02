@@ -3221,6 +3221,8 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
         except Exception:
             log.exception("CPI guard calendar")
             cpi_events = []
+        # Stage37: AMD / обязательный пробой / PDH-PDL не тратят лимит антиспама.
+        mandatory_noise_set = set(mandatory_amd_alerts + mandatory_level_breakouts + mandatory_pdh_pdl)
         for bundle in bundles:
             source_text = bundle.get("source_text") or bundle["primary"]
             allied_texts = [source_text] + list(bundle.get("allies") or [])
@@ -3327,9 +3329,12 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             # Stage35: anti-noise over all modules (pair+side, LONG↔SHORT flip,
             # rolling hourly cap, same text). OBSERVE by default: log only.
             noise_text = bundle.get("primary") or source_text
+            noise_mandatory = False
             noise_source = signal_context.source_name(source_text)
             try:
-                noise_verdict = notification_guard.check(state, pair, direct_side, noise_text)
+                noise_mandatory = any(item in mandatory_noise_set for item in allied_texts)
+                noise_verdict = notification_guard.check(state, pair, direct_side, noise_text,
+                                                         mandatory=noise_mandatory)
                 notification_guard.log_verdict(noise_verdict, pair, direct_side, noise_source)
             except Exception:
                 log.exception("NOISE_GUARD_FAILED pair=%s", pair)
@@ -3383,10 +3388,16 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                 state.setdefault("last_signals", {})[f"{pair}:{direct_side}"] = time.time()
                 state.setdefault("last_setups", {})[f"{pair}:{direct_side}:{signal_context.source_name(source_text).strip().upper()}"] = time.time()
             try:
-                notification_guard.remember(state, pair, direct_side, noise_source, noise_text)
+                notification_guard.remember(state, pair, direct_side, noise_source, noise_text,
+                                            mandatory=noise_mandatory)
             except Exception:
                 log.exception("NOISE_GUARD_REMEMBER_FAILED pair=%s", pair)
-            module_weights.observe_delivery(noise_source)
+            # Stage37: same module name as the journal; file read off the event loop.
+            try:
+                await asyncio.to_thread(module_weights.observe_delivery,
+                                        signal_journal.source_label(text, source_text))
+            except Exception:
+                log.exception("MODULE_WEIGHT_OBSERVE_FAILED")
             save_state(state)
             delivered_sources = list(allied_texts)
             for delivered_source_text in delivered_sources:
@@ -3470,7 +3481,8 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                     signal_journal.record_sent(
                         text, market, closed_dt, source_text=source_text,
                         route_text=(companion[0] if companion else None),
-                        allies=list(bundle.get("allies") or []))
+                        allies=list(bundle.get("allies") or []),
+                        nav_sources=(list(companion[1] or []) if companion else None))
                 except Exception:
                     log.exception("Запись отправленного сигнала в журнал")
             # Preserve the primary delivered source: ACKs above visit its allies.

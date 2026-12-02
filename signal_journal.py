@@ -80,6 +80,23 @@ def _source(text: str) -> str:
     return next((name for marker, name in names if marker in upper), "Другой модуль")
 
 
+def source_label(text: str, source_text: str | None = None) -> str:
+    """Module name exactly as record_sent() stores it (Stage37: one name for
+    the journal and for the module-weight log)."""
+    name = _source(text)
+    if source_text:
+        try:
+            import signal_context
+            if (signal_context.pair_of(source_text) == _pair(text)
+                    and signal_context.side_of(source_text) == _side(text)):
+                detected = signal_context.source_name(source_text)
+                if detected != "Модуль":
+                    name = detected
+        except Exception:
+            log.exception("SIGNAL_JOURNAL_SOURCE_LABEL_FAILED")
+    return name
+
+
 def _parse_dt(raw: str) -> datetime | None:
     try:
         dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
@@ -101,7 +118,7 @@ _CARD_STOP_LINE = re.compile(
 
 
 def _card_levels(side: str, entry: float, source_text: str | None, route_text: str | None,
-                 allies: list[str] | None) -> dict:
+                 allies: list[str] | None, nav_sources: list[str] | None = None) -> dict:
     """Stage35: frozen TR1 / invalidation exactly as the delivered trade uses them.
 
     Stop = the boundary Navigator lifecycle uses for this card (closest source
@@ -115,7 +132,10 @@ def _card_levels(side: str, entry: float, source_text: str | None, route_text: s
     stop = tp1 = 0.0
     try:
         import signal_navigator
-        sources = [x for x in [source_text, *(allies or [])] if x]
+        # Stage37: the very source list Navigator.register_card() used for this
+        # route, so the journal stop equals the lifecycle stop.
+        sources = ([x for x in nav_sources if x] if nav_sources
+                   else [x for x in [source_text, *(allies or [])] if x])
         stop = float(signal_navigator._source_invalidation(sources, side) or 0.0)
         if route_text:
             scenario = signal_navigator._scenario_from_card(route_text)
@@ -153,9 +173,11 @@ def _update_card_outcome(record: dict, bars: list[Candle]) -> None:
 
     TR1 counts on a wick touch. The stop follows the card wording: an H1 CLOSE
     beyond the invalidation (STAGE35_CARD_STOP_BASIS="close") or a wick
-    ("wick"). TR1 and stop inside one H1 = AMBIGUOUS, scored as a loss
-    (conservative: the stop is assumed first). No hit within the horizon =
-    TIMEOUT with the realised R at the last close (neutral for win-rate).
+    ("wick"). With the close basis a TR1 wick touch inside the stop-closing
+    H1 happened BEFORE that close, so it is TP (Stage37 fix; Navigator also
+    reports the target first). Only with the wick basis TR1 and stop inside
+    one H1 are truly AMBIGUOUS, scored as a loss (stop assumed first).
+    No hit within the horizon = TIMEOUT with the realised R at the last close.
     """
     if record.get("card_status") != "OPEN" or record.get("card_levels_status") != "OK":
         return
@@ -172,7 +194,7 @@ def _update_card_outcome(record: dict, bars: list[Candle]) -> None:
         tp_hit = bar.high >= tp1 if wanted > 0 else bar.low <= tp1
         probe = bar.close if by_close else (bar.low if wanted > 0 else bar.high)
         stop_hit = probe <= stop if wanted > 0 else probe >= stop
-        if tp_hit and stop_hit:
+        if tp_hit and stop_hit and not (by_close and getattr(cfg, "STAGE37_CARD_CLOSE_TP_FIRST", True)):
             record.update(card_status="AMBIGUOUS", card_resolved_dt=bar.dt, card_r=-1.0)
             return
         if tp_hit:
@@ -189,7 +211,8 @@ def _update_card_outcome(record: dict, bars: list[Candle]) -> None:
 
 
 def record_sent(text: str, market: dict, closed_h1_dt: str, *, source_text: str | None = None,
-                route_text: str | None = None, allies: list[str] | None = None) -> bool:
+                route_text: str | None = None, allies: list[str] | None = None,
+                nav_sources: list[str] | None = None) -> bool:
     """Записывает только уже успешно отправленное пользователю сообщение."""
     # Это информационное сообщение об удалении старого уровня, а не новая сделка.
     upper = (text or "").upper()
@@ -247,7 +270,7 @@ def record_sent(text: str, market: dict, closed_h1_dt: str, *, source_text: str 
     }
     if getattr(cfg, "STAGE35_CARD_OUTCOME_ENABLED", True):
         records[digest].update(_card_levels(side, float(current.close), source_text or text,
-                                            route_text, allies))
+                                            route_text, allies, nav_sources))
     # Snapshot only: this journal runs after successful Telegram delivery and can
     # never delay, veto or create a signal.  Context is stored for later quality
     # statistics, not counted as another confirmation.

@@ -95,20 +95,64 @@ def test_all_existing_title_rules_still_map_by_title():
 
 
 def test_daily_digest_outcome_by_family_count(tmp_path, monkeypatch):
+    """Stage37: one row per pair/side/H1, only family rejects, exclusive first touch."""
     monkeypatch.setenv("STATE_DIR", str(tmp_path))
     killer_audit._CACHE.clear(); killer_audit._ORDER.clear()
     now = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc).isoformat()
-    rows = [{"id": f"c{i}", "recorded_utc": now, "status": "REJECTED", "pair": "EUR/USD", "side": "LONG",
-             "h1_dt": f"h{i}", "reason": "not_enough_independent_families", "family_count": fc}
-            for i, fc in enumerate([4, 4, 3])]
-    reviews = [{"id": "c0:outcome", "type": "FORWARD_OUTCOME_6H1", "candidate_id": "c0",
-                "verdict": "NO_STOP_IN_WINDOW", "tr_hit_at_h1": {"tr1": 2}},
-               {"id": "c1:outcome", "type": "FORWARD_OUTCOME_6H1", "candidate_id": "c1",
-                "verdict": "STOP_OR_INVALIDATION", "tr_hit_at_h1": {}},
-               {"id": "c2:outcome", "type": "FORWARD_OUTCOME_6H1", "candidate_id": "c2",
-                "verdict": "AMBIGUOUS_H1", "tr_hit_at_h1": {"tr1": 1}}]
+    def row(i, fc, h1, reason="not_enough_independent_families", side="LONG"):
+        return {"id": f"c{i}", "recorded_utc": now, "status": "REJECTED", "pair": "EUR/USD", "side": side,
+                "h1_dt": h1, "reason": reason, "family_count": fc}
+    rows = [row(0, 4, "h0"), row(1, 4, "h0"),            # повтор того же H1 -> 1 случай
+            row(2, 4, "h1"), row(3, 3, "h2"),
+            row(4, 4, "h3", reason="high_impact_news_veto")]  # другая причина -> не считается
+    def out(i, first, rr=1.5):
+        return {"id": f"c{i}:outcome", "type": "FORWARD_OUTCOME_6H1", "candidate_id": f"c{i}",
+                "verdict": "X", "tr_hit_at_h1": {}, "first_touch_6h1": first, "rr_tr1": rr}
+    reviews = [out(0, "TR1"), out(1, "STOP"), out(2, "STOP"), out(3, "SAME_H1"), out(4, "TR1")]
     (tmp_path / "killer_decisions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     (tmp_path / "killer_reviews.jsonl").write_text("".join(json.dumps(r) + "\n" for r in reviews))
     text = killer_audit.daily_digest("2026-12-02")
-    assert "3 сем.: n=1 · TR1 1 · стоп 1" in text
-    assert "4 сем.: n=2 · TR1 1 · стоп 1" in text
+    assert "3 сем.: n=1 · первым TR1 0 · первым стоп 0 · одна H1 1" in text
+    assert "4 сем.: n=2 · первым TR1 1 · первым стоп 1 · одна H1 0 · ничего 0 · TR1 50% при безубытке 40%" in text
+
+
+def test_review_outcome_first_touch_same_window_stage37():
+    # TR1 на 4-й H1 (вне старого окна 2 H1), стопа нет -> первым TR1
+    class B:
+        def __init__(self, dt, h, l): self.dt, self.high, self.low, self.close, self.open = dt, h, l, 1.1, 1.1
+    import killer_audit as ka
+    bars = [B(f"2026-12-01T{h:02d}:00:00+00:00", 1.1005, 1.0995) for h in range(10, 17)]
+    bars[4] = B(bars[4].dt, 1.1035, 1.0995)
+    row = {"id": "z1", "status": "REJECTED", "pair": "EUR/USD", "side": "LONG", "h1_dt": bars[0].dt,
+           "projection_observe_only": {"entry": 1.1, "invalidation": 1.098, "tr1": 1.103, "tr2": 1.106, "tr3": 1.11}}
+    written = []
+    orig_tail, orig_write, orig_seen, orig_cc = ka._tail, ka._write, ka._seen, ka.closed_candles
+    try:
+        ka._tail = lambda *a, **k: [row]
+        ka._seen = lambda *a, **k: set()
+        ka._write = lambda name, d: written.append(d) or True
+        ka.closed_candles = lambda b, m: b
+        assert ka.review_outcomes({"EUR/USD": {"H1": bars}}) == 1
+    finally:
+        ka._tail, ka._write, ka._seen, ka.closed_candles = orig_tail, orig_write, orig_seen, orig_cc
+    d = written[0]
+    assert d["first_touch_6h1"] == "TR1" and d["tr1_h1"] == 4 and d["stop_h1"] is None
+    assert d["tr_hit_at_h1"] == {} and d["rr_tr1"] == 1.5
+
+
+def test_master_keeps_pre_stage36_families_stage37():
+    import master_direction as md
+    assert md._evidence_family(FIB_SMC) == "liquidity"
+    assert ef.families_of(FIB_SMC) == {"smc_fib"}  # KILLER/телеметрия — по заголовку
+
+
+def test_killer_fib_smc_not_second_vote_when_component_present_stage37():
+    assert k._absorb_fib_smc({"smc_fib", "liquidity"}, [FIB_SMC, SWEEP]) == {"liquidity"}
+    assert k._absorb_fib_smc({"smc_fib"}, [FIB_SMC]) == {"smc_fib"}
+    only_ob = FIB_SMC.replace("Order Block + FVG + снятие ликвидности", "Order Block")
+    assert k._absorb_fib_smc({"smc_fib", "liquidity"}, [only_ob, SWEEP]) == {"smc_fib", "liquidity"}
+
+
+def test_w1_pattern_fact_lifetime_stage37():
+    assert k._tf_of("Таймфрейм: W1\n") == "W1"
+    assert k._fresh_seconds("W1") == 36 * 3600

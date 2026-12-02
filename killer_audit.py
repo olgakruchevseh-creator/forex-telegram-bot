@@ -290,9 +290,23 @@ def review_outcomes(market, *, limit=12):
             for name in targets: hit.setdefault(name, n)
             if stop: break
         verdict = "AMBIGUOUS_H1" if ambiguous else ("STOP_OR_INVALIDATION" if stop_first else "NO_STOP_IN_WINDOW")
+        # Stage37: symmetric first-touch over the SAME 6 H1 for TR1 and stop
+        # (tr_hit_at_h1 keeps TR1 only within 2 H1 for backward compatibility).
+        tr1_any = stop_at = None
+        for n, bar in enumerate(future, 1):
+            if tr1_any is None and touched(bar, levels["tr1"], True): tr1_any = n
+            if stop_at is None and touched(bar, levels["invalidation"], False): stop_at = n
+        if tr1_any and (stop_at is None or tr1_any < stop_at): first = "TR1"
+        elif stop_at and (tr1_any is None or stop_at < tr1_any): first = "STOP"
+        elif tr1_any and stop_at: first = "SAME_H1"
+        else: first = "NONE"
+        risk = abs(float(levels["entry"]) - float(levels["invalidation"]))
+        reward = abs(float(levels["tr1"]) - float(levels["entry"]))
         detail = {"id":f"{row_id}:outcome", "utc":datetime.now(timezone.utc).isoformat(timespec="seconds"),
                   "candidate_id":row_id,"pair":pair,"side":side,"type":"FORWARD_OUTCOME_6H1",
                   "verdict":verdict,"tr_hit_at_h1":hit,"stop_touched":stop_first,
+                  "first_touch_6h1":first,"tr1_h1":tr1_any,"stop_h1":stop_at,
+                  "rr_tr1":(round(reward/risk,3) if risk>0 else None),
                   "hypothetical_only":True,"note":"Гипотетическая траектория; не доказывает, что отклонение было ошибкой"}
         if _write("killer_reviews.jsonl",detail): completed+=1
     return completed
@@ -311,6 +325,52 @@ def record_delivery_gate(text, reason, market):
     key = hashlib.sha256((pair+side+anchor+str(reason)).encode()).hexdigest()[:24]
     _write("killer_final_gates.jsonl", {"id":key,"utc":datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                       "pair":pair,"side":side,"h1_dt":anchor,"reason":str(reason)})
+
+
+def _family_outcome_line(rows, reviews):
+    """Stage37: honest K4 line for the KILLER_MIN_FAMILIES decision.
+
+    * only candidates rejected for «not_enough_independent_families»;
+    * one row per pair/side/H1 (repeats and re-journaled verdicts are one case);
+    * first touch of TR1 vs stop in the SAME 6 H1 window (exclusive outcomes);
+    * TR1 share among resolved compared with the break-even share for the
+      average TR1/stop ratio: p0 = 1 / (1 + RR).
+    Old outcome rows without first_touch_6h1 are counted separately.
+    """
+    outcome = {r.get("candidate_id"): r for r in reviews if r.get("type") == "FORWARD_OUTCOME_6H1"}
+    cohorts = {}
+    for r in sorted(rows, key=lambda x: str(x.get("recorded_utc") or x.get("utc") or "")):
+        if r.get("reason") != "not_enough_independent_families": continue
+        key = (r.get("pair"), r.get("side"), r.get("h1_dt"))
+        if not all(key) or key in cohorts: continue
+        cohorts[key] = r
+    agg = {}
+    for r in cohorts.values():
+        o = outcome.get(r.get("id"))
+        if not o: continue
+        a = agg.setdefault(int(r.get("family_count") or 0),
+                           {"n": 0, "TR1": 0, "STOP": 0, "SAME_H1": 0, "NONE": 0, "old": 0, "rr": []})
+        a["n"] += 1
+        first = o.get("first_touch_6h1")
+        if first not in ("TR1", "STOP", "SAME_H1", "NONE"):
+            a["old"] += 1; continue
+        a[first] += 1
+        try:
+            rr = float(o.get("rr_tr1"))
+            if math.isfinite(rr) and rr > 0: a["rr"].append(rr)
+        except (TypeError, ValueError):
+            pass
+    if not agg: return ""
+    parts = []
+    for k, a in sorted(agg.items()):
+        resolved = a["TR1"] + a["STOP"] + a["SAME_H1"]
+        share = f"{a['TR1'] / resolved * 100:.0f}%" if resolved else "—"
+        be = (f"{100 / (1 + sum(a['rr']) / len(a['rr'])):.0f}%" if a["rr"] else "—")
+        parts.append(f"{k} сем.: n={a['n']} · первым TR1 {a['TR1']} · первым стоп {a['STOP']} · "
+                     f"одна H1 {a['SAME_H1']} · ничего {a['NONE']} · TR1 {share} при безубытке {be}"
+                     + (f" · старый формат {a['old']}" if a["old"] else ""))
+    return ("Итог 6H1 отказов по семействам (без повторов пара/направление/H1, первое касание): "
+            + "; ".join(parts) + "\n")
 
 
 def daily_digest(day):
@@ -357,18 +417,7 @@ def daily_digest(day):
     outcomes=sum(r.get("type")=="FORWARD_OUTCOME_6H1" for r in reviews)
     by_count_line=""
     if getattr(cfg,"STAGE36_KILLER_OUTCOME_BY_FAMILIES",True):
-        # Observe only: how rejected candidates with N families moved over 6 H1.
-        count_of={r.get("id"):int(r.get("family_count") or 0) for r in rows}
-        agg={}
-        for r in reviews:
-            if r.get("type")!="FORWARD_OUTCOME_6H1" or r.get("candidate_id") not in count_of: continue
-            a=agg.setdefault(count_of[r["candidate_id"]],{"n":0,"tr1":0,"stop":0})
-            a["n"]+=1
-            a["tr1"]+=bool((r.get("tr_hit_at_h1") or {}).get("tr1"))
-            a["stop"]+=r.get("verdict") in ("STOP_OR_INVALIDATION","AMBIGUOUS_H1")
-        if agg:
-            by_count_line=("Итог 6H1 отклонённых по числу семейств: "+", ".join(
-                f"{k} сем.: n={v['n']} · TR1 {v['tr1']} · стоп {v['stop']}" for k,v in sorted(agg.items()))+"\n")
+        by_count_line=_family_outcome_line(rows, reviews)
     gates=[r for r in _tail(_path("killer_final_gates.jsonl"),5000) if local_day(r)==day]
     final_blocks=Counter(r.get("reason") for r in gates if "BLOCKED" in r.get("reason","") or "final_" in r.get("reason",""))
     return ("🏹 KILLER · ОТДЕЛЬНЫЙ ЖУРНАЛ (OBSERVE_ONLY)\n"
