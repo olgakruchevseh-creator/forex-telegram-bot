@@ -611,6 +611,14 @@ def load_events() -> list[NewsEvent]:
     if _MEM_EVENTS and (time.time() - _MEM_TS) < min_min * 60:
         _CALENDAR_STATUS = _MEM_STATUS
         return list(_MEM_EVENTS)
+    # Stage43 A2: a recent failure is remembered for a few minutes; the status
+    # stays "unavailable", so Master keeps failing closed during the pause.
+    retry_min = float(getattr(cfg, "NEWS_FAIL_RETRY_MINUTES", 3))
+    if (getattr(cfg, "STAGE43_NEWS_FAIL_BACKOFF", True) and not _MEM_EVENTS
+            and _MEM_STATUS == "unavailable" and _MEM_TS
+            and (time.time() - _MEM_TS) < retry_min * 60):
+        _CALENDAR_STATUS = "unavailable"
+        return []
     try:
         events = fetch_ff()
         if events:
@@ -632,7 +640,16 @@ def load_events() -> list[NewsEvent]:
         raise RuntimeError("источник вернул пустой календарь")
     except Exception as e:
         log.warning("Forex Factory календарь: %s", e)
-        cached = _load_cache() or list(_MEM_EVENTS)
+        # Stage43 A1: the in-memory fallback gets the SAME previous-week check
+        # as the disk cache. Before, a process alive over the weekend served
+        # last week's events as status "cache" on Monday (fail-open).
+        memory = list(_MEM_EVENTS)
+        if (memory and getattr(cfg, "STAGE43_MEMORY_CACHE_WEEK_CHECK", True)
+                and getattr(cfg, "STAGE32_CALENDAR_FAIL_CLOSED", True)
+                and _cache_is_previous_week(memory)):
+            log.warning("NEWS_MEMORY_PREVIOUS_WEEK: события в памяти относятся к прошлой неделе")
+            memory = []
+        cached = _load_cache() or memory
         if cached:
             _MEM_EVENTS = list(cached)
             _MEM_TS = time.time()
@@ -642,6 +659,11 @@ def load_events() -> list[NewsEvent]:
             return cached
         _CALENDAR_STATUS = "unavailable"
         _MEM_STATUS = "unavailable"
+        # Stage43 A2: back off after a failed fetch. Without a timestamp every
+        # load_events() call in the same scan hit Forex Factory again (6 calls
+        # = 6 requests), while FF throttles more than 2 requests per 5 minutes.
+        _MEM_EVENTS = []
+        _MEM_TS = time.time()
         return []
 
 

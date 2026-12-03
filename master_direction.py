@@ -183,10 +183,20 @@ def _evidence_family(text: str) -> str:
         family = evidence_families._primary_family_legacy(text)
     return family or _evidence_name(text)
 
+def _is_killer_card(text: str) -> bool:
+    return "🏹🎯 KILLER" in (text or "")
+
+
 def _aligned_families(symbol: str, side: int, alerts: list[str]) -> set[str]:
     out = set()
     for text in alerts:
         if _pair(text) == symbol and _side(text) == side:
+            # Stage43 B1: KILLER is a meta card built from the detector cards
+            # already in `alerts` (release guard family "meta"). Classified by
+            # the words of its family list it became e.g. a phantom
+            # "entry_location_execution" family and added +2 quality.
+            if getattr(cfg, "STAGE43_MASTER_SKIP_KILLER_FAMILY", True) and _is_killer_card(text):
+                continue
             out.add(_evidence_family(text))
     return out
 
@@ -377,8 +387,13 @@ def analyze_symbol(
 
     senior_n = sum(stack.views[k].bias == side for k in ("D1", "H4", "H1") if k in stack.views)
     junior_n = sum(stack.views[k].bias == side for k in ("H1", "M15", "M5") if k in stack.views)
-    quality = 56 + (12 if senior_n == 3 else (8 if senior_n == 2 else 4))
-    quality += 10 if junior_n == 3 else 7
+    if getattr(cfg, "STAGE43_MASTER_GRADED_TF_POINTS", True):
+        # Stage43 B4: 0/3 must not score like 2/3 (junior) or 1/3 (senior).
+        quality = 56 + {3: 12, 2: 8, 1: 4}.get(senior_n, 1)
+        quality += {3: 10, 2: 7, 1: 4}.get(junior_n, 2)
+    else:
+        quality = 56 + (12 if senior_n == 3 else (8 if senior_n == 2 else 4))
+        quality += 10 if junior_n == 3 else 7
     # HH/HL + ZigZag + MSS/BOS are one correlated STRUCTURE family.
     # One bounded adjustment replaces separate ZigZag/MSS stacking.
     quality += structure_context.score_delta(structure_ctx, side)
@@ -422,15 +437,22 @@ def analyze_symbol(
         "🏹🎯 KILLER" in (text or "") and _pair(text) == symbol and _side(text) == side
         for text in (alerts or [])
     )
+    context_deltas = (
+        candle_context.score_delta(candle_ctx, side),
+        trading_intelligence_context.score_delta(trading_ctx, side),
+        path_quality_context.score_delta(path_ctx, side),
+        decision_quality_context.score_delta(decision_quality_ctx, side),
+        turtle_breakout_context.score_delta(turtle_ctx, side),
+        auction_context.score_delta(auction_ctx, side),
+        multi_tf_narrative.score_delta(narrative_ctx, side),
+        setup_memory.score_delta(setup_ctx),
+    )
     if not killer_already:
-        quality += candle_context.score_delta(candle_ctx, side)
-        quality += trading_intelligence_context.score_delta(trading_ctx, side)
-        quality += path_quality_context.score_delta(path_ctx, side)
-        quality += decision_quality_context.score_delta(decision_quality_ctx, side)
-        quality += turtle_breakout_context.score_delta(turtle_ctx, side)
-        quality += auction_context.score_delta(auction_ctx, side)
-        quality += multi_tf_narrative.score_delta(narrative_ctx, side)
-        quality += setup_memory.score_delta(setup_ctx)
+        quality += sum(context_deltas)
+    elif getattr(cfg, "STAGE43_KILLER_KEEPS_CONTEXT_PENALTIES", True):
+        # Stage43 B2: KILLER must not pay the same bonuses twice, but its
+        # presence must not erase the context PENALTIES either.
+        quality += sum(d for d in context_deltas if d < 0)
     regime_weight = market_regime.quality_adjustment(regime_ctx, side, ohlc_ctx)
     quality += int(regime_weight.get("delta", 0))
     if state_ctx and state_ctx.liquidity and state_ctx.liquidity.confidence >= 60:
@@ -448,7 +470,9 @@ def analyze_symbol(
         quality -= 5
     if strength_conflict and not getattr(cfg, "CURRENCY_STRENGTH_ADVISORY_ONLY", True):
         quality -= min(8, 3 + int(max(0.0, minimum_gap-directed_gap) * 30))
-    if ltf and ltf != side:
+    ltf_dedup = getattr(cfg, "STAGE43_MASTER_DEDUP_PENALTIES", True)
+    ltf_consensus_against = bool(ltf and ltf != side)
+    if ltf_consensus_against:
         quality -= 6
     if dxy_conflict:
         quality -= 4
@@ -456,7 +480,8 @@ def analyze_symbol(
         quality -= 4
     if liquidity_ctx and liquidity_context.score_delta(liquidity_ctx) < 0:
         quality += liquidity_context.score_delta(liquidity_ctx)
-    if ltf_ctx and ltf_ctx.alignment < 0:
+    if ltf_ctx and ltf_ctx.alignment < 0 and not (ltf_dedup and ltf_consensus_against):
+        # Stage43 B3: one M15/M5 disagreement = one penalty (the -6 above).
         quality -= int(getattr(cfg, "LTF_CONFIRM_CONFLICT_PENALTY", 5))
     if bpr_ctx and bpr_ctx.alignment < 0:
         quality -= int(getattr(cfg, "BPR_CONFLICT_PENALTY", 4))
@@ -480,7 +505,8 @@ def analyze_symbol(
         quality -= 3
     elif not h4_zz:
         quality -= 2
-    if senior_side == -side:
+    if senior_side == -side and not (ltf_dedup and higher_conflict):
+        # Stage43 B3: senior_side == -side is already inside higher_conflict (-4).
         quality -= 2
     if quality < int(getattr(cfg, "MASTER_MIN_QUALITY", 78)):
         return None

@@ -31,8 +31,7 @@ TIMEFRAMES = [
 # This does NOT relax structural/H1-close/anti-late/news safety checks.
 CURRENCY_STRENGTH_ADVISORY_ONLY = True
 STRENGTH_TF = "H1"
-# Сила = движение за последнюю ЗАКРЫТУЮ часовую свечу.
-# Сила по нескольким закрытым H1, а не по одному шумному бару.
+# Сила = движение за STRENGTH_LOOKBACK закрытых H1 (не по одному шумному бару).
 STRENGTH_LOOKBACK = 4
 # Формула силы валют для торговых модулей. "usd_star": разница баллов двух
 # валют = доходность их пары (точное решение для 7 USD-мажоров).
@@ -643,7 +642,7 @@ FIB_TOL = 0.06
 HARMONIC_RATIOS = {
     "gartley": {"xb": (0.56, 0.66), "ac": (0.382, 0.886), "bd": (1.13, 1.618), "xd": (0.72, 0.85)},
     "bat": {"xb": (0.382, 0.50), "ac": (0.382, 0.886), "bd": (1.618, 2.618), "xd": (0.82, 0.95)},
-    "alt_bat": {"xb": (0.382, 0.382), "ac": (0.382, 0.886), "bd": (2.0, 3.618), "xd": (1.08, 1.18)},
+    "alt_bat": {"xb": (0.30, 0.382), "ac": (0.382, 0.886), "bd": (2.0, 3.618), "xd": (1.08, 1.18)},
     "butterfly": {"xb": (0.76, 0.81), "ac": (0.382, 0.886), "bd": (1.618, 2.24), "xd": (1.20, 1.50)},
     "crab": {"xb": (0.382, 0.618), "ac": (0.382, 0.886), "bd": (2.24, 3.618), "xd": (1.55, 1.68)},
     "deep_crab": {"xb": (0.84, 0.924), "ac": (0.382, 0.886), "bd": (2.0, 3.618), "xd": (1.55, 1.68)},
@@ -1909,3 +1908,12 @@ KILLER_FULL_COOLDOWN_H1 = 4
 STAGE42_OUTCOME_OLDEST_FIRST = True      # журнал: исходы 6H1 сначала для старых кандидатов (не теряются)
 KILLER_OUTCOME_BATCH_PER_H1 = 40         # сколько исходов 6H1 считать за одну H1 (было 20)
 STAGE42_TIER_STATS_COOLDOWN = True       # статистика наблюдений без повторов той же пары в окне 4 H1
+
+# ── Stage43: исправления по аудиту 03.12.2026. False = прежнее поведение. ──
+STAGE43_MEMORY_CACHE_WEEK_CHECK = True     # A1: события прошлой недели в памяти ≠ «календарь готов»
+STAGE43_NEWS_FAIL_BACKOFF = True           # A2: после сбоя FF не долбить его каждым вызовом
+NEWS_FAIL_RETRY_MINUTES = 3                # A2: пауза между повторами (FF режет >2 запросов за 5 мин)
+STAGE43_MASTER_SKIP_KILLER_FAMILY = True   # B1: KILLER не добавляет фантомное семейство в Master
+STAGE43_KILLER_KEEPS_CONTEXT_PENALTIES = True  # B2: при KILLER не платим бонусы дважды, но штрафы остаются
+STAGE43_MASTER_DEDUP_PENALTIES = True      # B3: одно противоречие = один штраф (LTF, старшие ТФ)
+STAGE43_MASTER_GRADED_TF_POINTS = True     # B4: 0/3 ТФ не получает баллы как 2/3

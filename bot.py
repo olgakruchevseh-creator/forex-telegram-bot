@@ -2606,6 +2606,9 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             "SILVER_BULLET_ENABLED", "DAILY_HIGH_LOW_ENABLED", "CHAIN_ENTRIES_ENABLED",
             "RETEST_CONFIRMATION_ENABLED", "FIBONACCI_ENABLED", "ATS_REVERSAL_ENABLED",
             "FIB_SMC_ENABLED", "LEVELS_ENABLED", "ZIGZAG_SCANNER_ENABLED", "EDGE_ESTIMATOR_ENABLED", "PATTERNS_ENABLED",
+            # Stage43 C1: these two report failures too, so they belong to the
+            # denominator of SCAN_FAIL_ABORT_RATIO.
+            "WEEKLY_RHYTHM_ENABLED", "KILLER_ENABLED",
         )
         for flag in enabled_flags:
             if getattr(cfg, flag, True):
