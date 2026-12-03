@@ -335,6 +335,13 @@ def _report(day):
       'OBSERVE_ONLY: отчёт ничего автоматически не меняет в торговой логике, порогах, ЛОНГ/ШОРТ или Navigator.'
     ])
     try:
+        import module_funnel
+        funnel_section = module_funnel.daily_digest(day)
+        if funnel_section:
+            report += '\n\n' + funnel_section
+    except Exception:
+        log.exception('MODULE_FUNNEL_REPORT_SKIPPED')
+    try:
         import killer_audit
         killer_section = killer_audit.daily_digest(day)
         if killer_section:

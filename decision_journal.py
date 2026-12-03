@@ -511,8 +511,22 @@ def _killer_gate_observation(text, reason, market):
  except Exception:
   log.exception('KILLER_FINAL_GATE_DIAGNOSTIC_FAILED')
 
+def _funnel(text,status,reason=''):
+ # Stage49: per-module daily funnel. Unified-guard blocks are noted at the
+ # guard itself; here only the later stages. Never affects a verdict.
+ try:
+  import module_funnel
+  st=str(status or '')
+  if st=='BLOCKED' and str(reason or '').startswith('unified_'): return
+  stage={'BLOCKED':'BLOCKED','SENT':'SENT','MASTER_CONFIRMED':'GATES_PASSED',
+         'DELIVERY_GATES_PASSED':'GATES_PASSED'}.get(st)
+  if stage: module_funnel.note(text,stage,reason)
+ except Exception:
+  log.exception('MODULE_FUNNEL_HOOK_FAILED')
+
 def record_sent(text,market,strength=None,allies=None,ctx=None,master=None):
  """Record delivery while preserving the Signal Context bundle."""
+ _funnel(text,'SENT','telegram_delivered')
  if not getattr(cfg,'DECISION_JOURNAL_ENABLED',True): return
  # Duplicate SENT rows were previously built in full and then discarded
  # by _append; preserve the Killer delivery-gate observation on that path.
@@ -533,6 +547,7 @@ def record_sent(text,market,strength=None,allies=None,ctx=None,master=None):
 
 def record_stage(text,market,strength,status,allies=None,ctx=None,reason='',master=None):
  """Passive funnel marker; never participates in a trading verdict."""
+ _funnel(text,status,reason)
  if not getattr(cfg,'DECISION_JOURNAL_ENABLED',True): return
  if not _already_written_stage(text,market,status,reason):
   _append(_base(text,market,strength or {},status,reason,allies,ctx,master))

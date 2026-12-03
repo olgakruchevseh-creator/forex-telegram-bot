@@ -1962,3 +1962,4 @@ STAGE48_KILLER_DS_SAME_SIDE = True      # Demand/Supply засчитываетс
 STAGE48_TIER_LINE_ALWAYS = True         # в журнале всегда строки KILLER-5/4/3, даже с нулём
 STAGE48_KILLER_ORIGIN_LINE = True       # журнал: какие семейства пришли из карточек модулей, какие только из Hunter
 STAGE48_JOURNAL_REAL_PROGRESS = True    # журнал: «ранний вход/остаток 100%» больше не берётся из маршрута Навигатора, который всегда начинается с 0%
+STAGE49_MODULE_FUNNEL = True            # дневная воронка по каждому модулю: нашёл → H1 → фильтры → отправлено + причина остановки

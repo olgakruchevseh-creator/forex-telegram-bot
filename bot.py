@@ -52,6 +52,7 @@ import imbalance
 import bpr
 import quasimodo_engine
 import killer_engine
+import module_funnel
 import accumulation_distribution
 import consolidation_zone
 import amd_power_of_three
@@ -3038,6 +3039,8 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                       if baseline[raw].allowed else baseline[raw])
             event_id = _source_event_id(raw)
             signal_release_guard.journal(ruling, event_id)
+            # Stage49: per-module daily funnel (telemetry only).
+            module_funnel.note(raw, ruling.status, ruling.reason)
             if ruling.status == "PENDING_H1":
                 pending_h1[event_id] = {"text": raw, "source": ruling.source, "saved_at": now_epoch}
                 log.info("UNIFIED_H1_PENDING source=%s pair=%s", ruling.source, ruling.pair)
@@ -3175,6 +3178,7 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                     source_ids[text] = "killer_engine"
                     ruling = signal_release_guard.review(text, market, raw_alerts + [text], source_ids, cache=trap_cache)
                     signal_release_guard.journal(ruling, _source_event_id(text))
+                    module_funnel.note(text, ruling.status, ruling.reason)
                     if ruling.status != "ALLOW":
                         log.info("UNIFIED_KILLER_BLOCK reason=%s", ruling.reason)
                         continue
