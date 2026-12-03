@@ -39,6 +39,8 @@ class StructureContext:
     minor_timeframe: str = ""
     hierarchy_state: str = "FORMING"
     family: str = "structure_delivery_shift"
+    # Stage42: TF of the MSS that confirmed a SHIFT (CISD TF is cisd_timeframe).
+    mss_timeframe: str = ""
 
 
 _HIGH = ("HH", "LH", "EQH")
@@ -133,13 +135,14 @@ def analyze_symbol(symbol: str, by_tf: dict, candidate_side: int = 0) -> Structu
 
     transition_side = -side if side and state == "THREATENED" else 0
     cisd_ok = mss_ok = ohlc_ok = False
-    cisd_tf = ""
+    cisd_tf = mss_tf = ""
     if transition_side:
         cisd_ctx = cisd.analyze_symbol(symbol, by_tf, transition_side)
         cisd_ok = bool(cisd_ctx and cisd_ctx.side == transition_side)
         cisd_tf = cisd_ctx.timeframe if cisd_ctx else ""
         mss_ctx = mss.analyze_symbol(symbol, by_tf, transition_side) if cisd_ok else None
         mss_ok = bool(mss_ctx and mss_ctx.alignment > 0 and mss_ctx.side == transition_side)
+        mss_tf = str(getattr(mss_ctx, "timeframe", "") or "") if mss_ok else ""
         if cisd_ok and mss_ok:
             guard = ohlc_movement.guard_event(by_tf, transition_side, 75)
             ohlc_ok = bool(guard.get("allow", True) and not guard.get("weak_reversal"))
@@ -148,7 +151,8 @@ def analyze_symbol(symbol: str, by_tf: dict, candidate_side: int = 0) -> Structu
 
     return StructureContext(
         side, state, tf, sequence, raw_side, transition_side, cisd_ok, mss_ok, ohlc_ok, cisd_tf,
-        swing_side, swing_tf, sub_side, sub_tf, minor_side, minor_tf, hierarchy_state
+        swing_side, swing_tf, sub_side, sub_tf, minor_side, minor_tf, hierarchy_state,
+        mss_timeframe=mss_tf,
     )
 
 

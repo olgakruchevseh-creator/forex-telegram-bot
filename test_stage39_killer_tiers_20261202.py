@@ -103,5 +103,5 @@ def test_daily_digest_tier_line(tmp_path, monkeypatch):
     (tmp_path / "killer_decisions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     (tmp_path / "killer_reviews.jsonl").write_text("".join(json.dumps(r) + "\n" for r in reviews))
     text = killer_audit.daily_digest("2026-12-02")
-    assert "Наблюдения KILLER-3/4 (H1+H4): KILLER-4: 1 · первым TR1 1" in text
+    assert "Наблюдения KILLER-3/4/5 (H1+H4, без повторов в окне 4 H1): KILLER-4: 1 · первым TR1 1" in text
     assert "KILLER-3: 1 · первым TR1 0 · первым стоп 0 · одна H1 0 · ничего 0 · ждут 6H1 1" in text

@@ -1899,3 +1899,13 @@ STAGE41_TIER_SCORE_HTF_ONLY = True     # балл наблюдения без в
 STAGE41_TIER_LTF_FRESH_SOFT = True     # запоздавшие M15/M5 не отменяют наблюдение (пока H1 свежая)
 STAGE41_INFO_CARD_IMAGES = True        # карточки «📖 АНАЛИТИКА» (Imbalance «НОВАЯ FVG» и др.) с картинкой
 STAGE41_MODULE_IMAGE_FALLBACK = True   # Imbalance/Disbalance: картинка из сохранённого состояния, если карточка пришла из очереди
+
+# ── ЭТАП 42 (03.12.2026): полный аудит KILLER ─────────────────────────────
+STAGE42_STRUCTURE_SHIFT_TF = True        # смена структуры через CISD/MSS на M15/M5 больше не считается фактом H4
+STAGE42_PRECISION_ZONE_TF = True         # OTE+CE с зоной из карточки M15/M5 — семейство M15/M5, не H1
+STAGE42_TIER_SCORE_NO_LTF_VOTES = True   # балл KILLER-3/4/5 без голосов M15/M5 (+1.5 за каждый)
+STAGE42_KILLER_FULL_COOLDOWN = True      # полный KILLER: та же пара+сторона не чаще раза в 4 H1 (кроме роста семейств)
+KILLER_FULL_COOLDOWN_H1 = 4
+STAGE42_OUTCOME_OLDEST_FIRST = True      # журнал: исходы 6H1 сначала для старых кандидатов (не теряются)
+KILLER_OUTCOME_BATCH_PER_H1 = 40         # сколько исходов 6H1 считать за одну H1 (было 20)
+STAGE42_TIER_STATS_COOLDOWN = True       # статистика наблюдений без повторов той же пары в окне 4 H1

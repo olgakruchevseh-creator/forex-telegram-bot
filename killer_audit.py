@@ -277,7 +277,13 @@ def review_outcomes(market, *, limit=12):
     if not getattr(cfg, "KILLER_AUDIT_ENABLED", True): return 0
     reviewed = _seen(_path("killer_reviews.jsonl"))
     completed = 0
-    for row in reversed(_tail(_path("killer_decisions.jsonl"), 3000)):
+    rows = _tail(_path("killer_decisions.jsonl"), 3000)
+    # Stage42: ~15+ verdicts arrive per H1 and only `limit` are measured per H1.
+    # Newest-first starved the older rows until they left the H1 history and
+    # were never measured; measure the oldest pending rows first.
+    if not getattr(cfg, "STAGE42_OUTCOME_OLDEST_FIRST", True):
+        rows = list(reversed(rows))
+    for row in rows:
         if completed >= limit: break
         row_id = row.get("id")
         if not row_id or f"{row_id}:outcome" in reviewed or row.get("status") != "REJECTED": continue
@@ -408,13 +414,35 @@ def _family_outcome_line(rows, reviews):
 
 
 def _tier_outcome_line(rows, reviews):
-    """Stage39: forward 6H1 result of KILLER-3/4 observations, one per pair/side/H1."""
+    """Stage39: forward 6H1 result of KILLER-3/4/5 observations, one per pair/side/H1.
+
+    Stage42: the same observation repeats every H1 while its facts live; the
+    6H1 windows then overlap and one market move was counted 3–4 times. Keep
+    only what the cooldown would deliver: a new row per pair/side after
+    KILLER_TIER_COOLDOWN_H1, or earlier only when the tier went up."""
     outcome = {r.get("candidate_id"): r for r in reviews if r.get("type") == "FORWARD_OUTCOME_6H1"}
     first_rows = {}
-    for r in sorted(rows, key=lambda x: str(x.get("recorded_utc") or x.get("utc") or "")):
+    last_kept = {}
+    cooldown = max(0, int(getattr(cfg, "KILLER_TIER_COOLDOWN_H1", 4)))
+    dedup = getattr(cfg, "STAGE42_TIER_STATS_COOLDOWN", True)
+    def _h1(r):
+        try:
+            d = datetime.fromisoformat(str(r.get("h1_dt")).replace("Z", "+00:00"))
+            d = d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d
+            return int(d.timestamp() // 3600)
+        except (TypeError, ValueError):
+            return None
+    for r in sorted(rows, key=lambda x: (str(x.get("h1_dt") or ""), str(x.get("recorded_utc") or x.get("utc") or ""))):
         key = (r.get("pair"), r.get("side"), r.get("h1_dt"))
-        if r.get("tier") and all(key) and key not in first_rows:
-            first_rows[key] = r
+        if not (r.get("tier") and all(key)) or key in first_rows: continue
+        if dedup:
+            h, ps = _h1(r), (r.get("pair"), r.get("side"))
+            prev = last_kept.get(ps)
+            if (h is not None and prev and h - prev[0] < cooldown
+                    and int(r.get("tier") or 0) <= prev[1]):
+                continue
+            if h is not None: last_kept[ps] = (h, int(r.get("tier") or 0))
+        first_rows[key] = r
     if not first_rows: return ""
     agg = {}
     for r in first_rows.values():
@@ -437,7 +465,7 @@ def _tier_outcome_line(rows, reviews):
         be = f"{100 / (1 + sum(a['rr']) / len(a['rr'])):.0f}%" if a["rr"] else "—"
         parts.append(f"KILLER-{tier}: {a['n']} · первым TR1 {a['TR1']} · первым стоп {a['STOP']} · "
                      f"одна H1 {a['SAME_H1']} · ничего {a['NONE']} · ждут 6H1 {a['wait']} · TR1 {share} при безубытке {be}")
-    return "Наблюдения KILLER-3/4 (H1+H4): " + "; ".join(parts) + "\n"
+    return "Наблюдения KILLER-3/4/5 (H1+H4, без повторов в окне 4 H1): " + "; ".join(parts) + "\n"
 
 
 def daily_digest(day):

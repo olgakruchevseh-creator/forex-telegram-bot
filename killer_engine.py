@@ -48,6 +48,8 @@ _PENDING: dict[str, dict] = {}
 # Stage39: KILLER-3/4 observation cards of the current run and their send log.
 _TIER_OUT: list[str] = []
 _TIER_SENT: dict[str, dict] = {}
+# Stage42: delivered full KILLER cards (pair|side -> ts, family count).
+_FULL_SENT: dict[str, dict] = {}
 # Fresh confirmed facts survive across scan cycles so KILLER can recognize a real
 # sequence (sweep -> structure -> zone reaction) instead of requiring same-tick alerts.
 _FACT_MEMORY: dict[tuple[str,str,str], dict] = {}
@@ -120,6 +122,12 @@ def _ensure_memory_loaded():
  if isinstance(sent,dict):
   for key,val in sent.items():
    if isinstance(val,dict) and now-float(val.get("ts") or 0) < 48*3600: _TIER_SENT[str(key)]=val
+ sent=raw.get("full_sent") if isinstance(raw,dict) else None
+ if isinstance(sent,dict):
+  for key,val in sent.items():
+   try:
+    if isinstance(val,dict) and now-float(val.get("ts") or 0) < 48*3600: _FULL_SENT[str(key)]=val
+   except (TypeError,ValueError): continue
 
 def _save_memory():
  if not getattr(cfg,"KILLER_PERSIST_MEMORY",True): return
@@ -127,7 +135,7 @@ def _save_memory():
  try:
   dest=_state_path(); dest.parent.mkdir(parents=True,exist_ok=True)
   tmp=dest.with_suffix(".tmp")
-  tmp.write_text(json.dumps({"facts":rows,"tier_sent":_TIER_SENT},ensure_ascii=False))
+  tmp.write_text(json.dumps({"facts":rows,"tier_sent":_TIER_SENT,"full_sent":_FULL_SENT},ensure_ascii=False))
   tmp.replace(dest)
  except OSError:
   log.exception("KILLER_MEMORY_SAVE_FAILED")
@@ -197,7 +205,7 @@ def _memory_texts(pair,side,now=None):
 def reset_memory():
  """Test/maintenance hook; clears RAM and skips reloading a leftover state file."""
  global _MEMORY_LOADED, _LAST_HUNTER_SCAN_H1
- _FACT_MEMORY.clear(); _PENDING.clear(); _TIER_OUT.clear(); _TIER_SENT.clear(); _MEMORY_LOADED=True
+ _FACT_MEMORY.clear(); _PENDING.clear(); _TIER_OUT.clear(); _TIER_SENT.clear(); _FULL_SENT.clear(); _MEMORY_LOADED=True
  _LAST_HUNTER_SCAN_H1=None
 
 # Stage38: the old local _FAMILIES keyword table was never read (classification
@@ -384,6 +392,39 @@ def _news_guard(pair, events=None, now_utc=None):
          "minutes":round(minutes,1),"event_id":getattr(event,"event_id","")}
 
 _HTF=("W1","D1","H4","H1")
+_TF_ORDER=("W1","D1","H4","H1","M15","M5")
+
+def _junior_tf(*tfs):
+ """Stage42: the lowest TF of a chain is the TF it was confirmed on."""
+ known=[str(t).upper() for t in tfs if str(t or "").upper() in _TF_ORDER]
+ return max(known,key=_TF_ORDER.index) if known else ""
+
+def _structure_tf(ctx):
+ """Stage42: a SHIFT_CONFIRMED structure is decided by its CISD -> MSS chain,
+ which may run on M15/M5. It was labelled with the swing TF (H4) and counted
+ as an H1+ family in KILLER-3/4/5."""
+ base=str(getattr(ctx,"timeframe","") or "H4").upper()
+ if getattr(cfg,"STAGE42_STRUCTURE_SHIFT_TF",True) and getattr(ctx,"state","")=="SHIFT_CONFIRMED":
+  return _junior_tf(getattr(ctx,"cisd_timeframe",""),getattr(ctx,"mss_timeframe",""),base) or base
+ return base
+
+def _precision_tf(ctx, texts, side):
+ """Stage42: OTE + CE + IOFED is located on H1, but its zone (and CE) comes
+ from a module card. An M15/M5 zone card made it an H1+ family anyway."""
+ base=str(getattr(ctx,"tf","") or "H1").upper()
+ if not getattr(cfg,"STAGE42_PRECISION_ZONE_TF",True): return base
+ zl,zh=float(getattr(ctx,"zone_low",0) or 0),float(getattr(ctx,"zone_high",0) or 0)
+ if not (zl>0 and zh>zl): return base
+ try:
+  for t in reversed(precision_entry._same_side(texts,side)):
+   if precision_entry._zone_from_texts([t])==(zl,zh):
+    return _junior_tf(base,_tf_of(t)) or base
+ except Exception:
+  log.exception("KILLER_PRECISION_TF_FAILED")
+ return base
+
+def _ltf_votes(views, direction):
+ return sum(int((views or {}).get(tf) or 0)==direction for tf in ("M15","M5"))
 
 # Stage40: what each matched family is drawn as on the KILLER chart.
 _PRICE=r"(\d+[.,]\d{2,6})"
@@ -470,6 +511,9 @@ def _tier_verdict(families, fam_tf, result, by_tf, direction):
  # Stage41: an uncounted M15/M5-only family must not lift the tier score.
  if getattr(cfg,"STAGE41_TIER_SCORE_HTF_ONLY",True):
   score=max(0,score-sum(_WEIGHTS.get(f,0) for f in set(families)-htf))
+ # Stage42: «M15/M5 на решение не влияют» — their TF votes (+1.5 each) left too.
+ if getattr(cfg,"STAGE42_TIER_SCORE_NO_LTF_VOTES",True):
+  score=max(0,int(round(score-1.5*_ltf_votes(views,direction))))
  if score<need:
   out["tier_reason"]="tier_score_below"; out["tier_score_min"]=need; out["tier_score"]=score; return out
  full=int(getattr(cfg,"KILLER_MIN_FAMILIES",5))
@@ -507,7 +551,7 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  continuation_liq_ctx=continuation_liquidity_context.analyze_symbol(pair,by_tf,direction,texts)
  if structure_ctx and structure_ctx.side==direction and structure_ctx.state in ("CONFIRMED","SHIFT_CONFIRMED"):
   families.add("structure"); fam_best["structure"]=max(fam_best.get("structure",0),82 if structure_ctx.state=="CONFIRMED" else 88)
-  fam_tf.setdefault("structure",set()).add(str(getattr(structure_ctx,"timeframe","") or "H4").upper())
+  fam_tf.setdefault("structure",set()).add(_structure_tf(structure_ctx))
  if liquidity_ctx and liquidity_ctx.sweep_reclaimed:
   # A reclaimed directional raid is confirmed liquidity evidence. It is still
   # exactly one Liquidity family, never BSL+SSL+sweep as several votes.
@@ -525,7 +569,7 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  if precision_ctx.ready:
   families.add("entry_location_execution")
   fam_best["entry_location_execution"]=max(fam_best.get("entry_location_execution",0),82)
-  fam_tf.setdefault("entry_location_execution",set()).add(str(getattr(precision_ctx,"tf","") or "H1").upper())
+  fam_tf.setdefault("entry_location_execution",set()).add(_precision_tf(precision_ctx,texts,side))
  demand_supply_ctx=demand_supply_context.analyze_symbol(pair,by_tf,direction)
  pump_dump_ctx=pump_dump_context.analyze_symbol(pair,by_tf,direction)
  divergence_ctx=divergence_context.analyze_symbol(pair,market,direction)
@@ -757,6 +801,15 @@ def process_candidates(alerts, market, strength):
    continue
   log.info("KILLER_ELIGIBLE pair=%s side=%s score=%s families=%s names=%s",
            pair,side,meta.get("score"),len(fams),",".join(fams))
+  # Stage42: the same thesis lives 4 H1 (fact lifetime) and the shared
+  # setup cooldown is only 1.5 h, so one full KILLER could repeat every
+  # second H1. Repeat only after the cooldown or when the families grew.
+  last=_FULL_SENT.get(f"{pair}|{side}")
+  if (last and getattr(cfg,"STAGE42_KILLER_FULL_COOLDOWN",True)
+      and _h1_no(now_utc.timestamp())-_h1_no(last.get("ts",0))<max(0,int(getattr(cfg,"KILLER_FULL_COOLDOWN_H1",4)))
+      and len(fams)<=int(last.get("n") or 0)):
+   log.info("KILLER_FULL_SKIP pair=%s side=%s reason=cooldown last_families=%s",pair,side,last.get("n"))
+   continue
   sig="|".join(sorted(hashlib.sha1(t.encode()).hexdigest()[:10] for t in texts))
   event_id=hashlib.sha1(f"{pair}|{side}|{','.join(fams)}|{sig}".encode()).hexdigest()[:20]
   labels=" · ".join(_LABELS.get(f, f) for f in fams)
@@ -793,7 +846,7 @@ def process_candidates(alerts, market, strength):
   _LAST_REVIEW_H1=anchors
   try:
    killer_audit.review_rejections(market,evaluate,limit=int(getattr(cfg,"KILLER_REPLAY_BATCH_PER_H1",16)))
-   killer_audit.review_outcomes(market,limit=20)
+   killer_audit.review_outcomes(market,limit=int(getattr(cfg,"KILLER_OUTCOME_BATCH_PER_H1",40)))
   except Exception:
    log.exception("KILLER_RECHECK_FAILED")
  # A new market H1 gets one autonomous audit scan. New module alerts still
@@ -816,6 +869,10 @@ def _select_tiers(found, full_keys, market, now_utc):
  for pair,side,meta in sorted(found,key=lambda x:(-int(x[2].get("tier") or 0),-int(x[2].get("tier_score") or 0),x[0],x[1])):
   if used>=cap: log.info("KILLER_TIER_SKIP pair=%s side=%s reason=hourly_cap",pair,side); continue
   if (pair,side) in full_keys: continue
+  # Stage42: a weaker observation right after a delivered full KILLER is noise.
+  full_last=_FULL_SENT.get(f"{pair}|{side}")
+  if full_last and getattr(cfg,"STAGE42_KILLER_FULL_COOLDOWN",True) and this_h1-_h1_no(full_last.get("ts",0))<cooldown:
+   log.info("KILLER_TIER_SKIP pair=%s side=%s reason=after_full_killer",pair,side); continue
   last=_TIER_SENT.get(f"{pair}|{side}")
   if last and this_h1-_h1_no(last.get("ts",0))<cooldown and int(meta["tier"])<=int(last.get("tier") or 0):
    log.info("KILLER_TIER_SKIP pair=%s side=%s reason=cooldown last_tier=%s",pair,side,last.get("tier")); continue
@@ -885,7 +942,13 @@ def mark_tier_delivered(text, now=None):
 
 def event_id_for_alert(text):
  c=_PENDING.get(text);return f"KILLER:{c['event_id']}" if c else ""
-def mark_delivered(text):_PENDING.pop(text,None)
+def mark_delivered(text, now=None):
+ c=_PENDING.pop(text,None)
+ if not c or c.get("tier"): return
+ # Stage42: remember the delivered full KILLER for its own cooldown.
+ _FULL_SENT[f"{c['pair']}|{c['side']}"]={"ts":float(now if now is not None else time.time()),
+                                        "n":len((c.get("meta") or {}).get("families") or [])}
+ _save_memory()
 def image_for_alert(text):
  c=_PENDING.get(text)
  if not c or not getattr(cfg,"KILLER_CHART_IMAGES_ENABLED",True):return None
