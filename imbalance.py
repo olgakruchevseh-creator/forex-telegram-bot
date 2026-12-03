@@ -24,6 +24,7 @@ MAIN_TFS = ("D1", "H4", "H1")
 CONFIRM_TFS = ("M15", "M5")
 TF_RANK = {"D1": 3, "H4": 2, "H1": 1}
 _PENDING_CARDS: dict[str, tuple[FvgZone, str, dict]] = {}
+_LAST_MARKET: dict = {}  # Stage41: last scanned market, only for the image fallback
 
 
 @dataclass
@@ -308,9 +309,28 @@ def render_chart(zone: FvgZone, event: str, by_tf: dict) -> io.BytesIO:
     return out
 
 
+def _card_from_state(text: str):
+    """Stage41: rebuild a card that was not re-emitted in this scan."""
+    for raw in (_load().get("pending_events") or {}).values():
+        try:
+            zone = FvgZone(**raw["zone"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        zone.fvg_class = _fvg_class(zone)
+        if stage27a.stamp(format_message(zone, raw.get("event")), raw.get("saved_h1", "")) == text:
+            return zone, raw.get("event"), freeze_by_tf(_LAST_MARKET.get(zone.symbol) or {})
+    return None
+
+
 def image_for_alert(text: str) -> io.BytesIO | None:
+    if not getattr(cfg, "IMBALANCE_CHART_IMAGES_ENABLED", True):
+        return None
     card = _PENDING_CARDS.get(text)
-    if not card or not getattr(cfg, "IMBALANCE_CHART_IMAGES_ENABLED", True):
+    if not card and getattr(cfg, "STAGE41_MODULE_IMAGE_FALLBACK", True):
+        card = _card_from_state(text)
+        if card:
+            log.info("IMBALANCE_IMAGE_FALLBACK pair=%s", card[0].symbol)
+    if not card:
         return None
     return render_chart(card[0], card[1], card[2])
 
@@ -414,6 +434,7 @@ def _update_zone(zone: FvgZone, bars: list[Candle]) -> str:
 
 def process_market(market: dict, strength: dict[str, float]) -> list[str]:
     _PENDING_CARDS.clear()
+    _LAST_MARKET.clear(); _LAST_MARKET.update(market or {})
     state = _load()
     first = not bool(state.get("bootstrapped"))
     stored = {k: FvgZone(**v) for k, v in (state.get("zones") or {}).items()}

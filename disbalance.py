@@ -24,6 +24,7 @@ MAIN_TFS = ("D1", "H4", "H1")
 CONFIRM_TFS = ("M15", "M5")
 TF_RANK = {"D1": 3, "H4": 2, "H1": 1}
 _PENDING_CARDS: dict[str, tuple[Signal, dict]] = {}
+_LAST_MARKET: dict = {}  # Stage41: last scanned market, only for the image fallback
 
 
 @dataclass
@@ -270,9 +271,28 @@ def render_chart(signal: Signal, by_tf: dict) -> io.BytesIO:
     return out
 
 
+def _card_from_state(text: str):
+    """Stage41: the card was not re-emitted this scan (restored outbox / H1
+    pending queue). Rebuild it from durable state and the last closed bars."""
+    for raw in (_load().get("pending") or {}).values():
+        try:
+            signal = Signal(**raw)
+        except (TypeError, ValueError):
+            continue
+        if stage27a.stamp(format_message(signal), signal.saved_h1) == text:
+            return signal, freeze_by_tf(_LAST_MARKET.get(signal.symbol) or {})
+    return None
+
+
 def image_for_alert(text: str) -> io.BytesIO | None:
+    if not getattr(cfg, "DISBALANCE_CHART_IMAGES_ENABLED", True):
+        return None
     card = _PENDING_CARDS.get(text)
-    if not card or not getattr(cfg, "DISBALANCE_CHART_IMAGES_ENABLED", True):
+    if not card and getattr(cfg, "STAGE41_MODULE_IMAGE_FALLBACK", True):
+        card = _card_from_state(text)
+        if card:
+            log.info("DISBALANCE_IMAGE_FALLBACK pair=%s", card[0].symbol)
+    if not card:
         return None
     return render_chart(card[0], card[1])
 
@@ -293,6 +313,7 @@ def mark_delivered(text: str) -> None:
 
 def process_market(market: dict, strength: dict[str, float]) -> list[str]:
     _PENDING_CARDS.clear()
+    _LAST_MARKET.clear(); _LAST_MARKET.update(market or {})
     state = _load()
     first = not bool(state.get("bootstrapped"))
     seen = state.setdefault("seen", {})

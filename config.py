@@ -1892,3 +1892,10 @@ KILLER_TIER_COOLDOWN_H1 = 4         # та же пара+сторона не ч�
 
 # ── ЭТАП 40 (Claude, 03.12.2026) — на картинке KILLER рисуются совпавшие семейства ──
 STAGE40_KILLER_FAMILY_CHART = True   # зоны/уровни каждого семейства + легенда «какие семейства совпали»
+
+# ── ЭТАП 41 (Claude, 03.12.2026) — аудит KILLER-3/4 и картинки Imbalance/Disbalance ──
+STAGE41_TIER_FOR_FULL_REJECTS = True   # 5+ семейств, не прошедшие только балл 84 или M15/M5, дают наблюдение KILLER-5
+STAGE41_TIER_SCORE_HTF_ONLY = True     # балл наблюдения без веса семейств, найденных только на M15/M5
+STAGE41_TIER_LTF_FRESH_SOFT = True     # запоздавшие M15/M5 не отменяют наблюдение (пока H1 свежая)
+STAGE41_INFO_CARD_IMAGES = True        # карточки «📖 АНАЛИТИКА» (Imbalance «НОВАЯ FVG» и др.) с картинкой
+STAGE41_MODULE_IMAGE_FALLBACK = True   # Imbalance/Disbalance: картинка из сохранённого состояния, если карточка пришла из очереди

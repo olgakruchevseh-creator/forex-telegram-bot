@@ -1882,6 +1882,36 @@ async def _deliver_observation_card(app: Application, chat_id: int, text: str, i
     await _send_parts(app, int(chat_id), display_text)
 
 
+async def _deliver_info_card(app: Application, chat_id: int, text: str, image=None) -> None:
+    """Stage41: analytics card (not an order) with its chart when one exists."""
+    display_text = localize_telegram(text)
+    if image is None:
+        await _send_parts(app, int(chat_id), display_text)
+        return
+    image.seek(0)
+    if briefing_delivery._telegram_len(display_text) <= 1000:
+        await app.bot.send_photo(chat_id=int(chat_id), photo=image, caption=display_text)
+        return
+    await app.bot.send_photo(chat_id=int(chat_id), photo=image,
+                             caption="📖 Аналитика · не торговый сигнал · текст следующим сообщением")
+    await _send_parts(app, int(chat_id), display_text)
+
+
+# Stage41: sources that always have their own chart; a card without one is logged.
+_CHART_SOURCES = {"imbalance", "disbalance", "bpr", "quasimodo_engine", "zigzag_scanner",
+                  "order_block", "breaker_block", "liquidity_sweep", "levels", "patterns",
+                  "crt_candle_range", "fib_smc", "poc_profile", "smart_money_62_26"}
+
+
+def _log_missing_image(text: str, path: str) -> None:
+    try:
+        source = signal_release_guard.infer_source(text) or ""
+    except Exception:
+        source = ""
+    if source in _CHART_SOURCES:
+        log.warning("ALERT_IMAGE_MISSING source=%s path=%s pair=%s", source, path, _alert_pair(text))
+
+
 def _source_event_id(text: str) -> str:
     """Stable routing identity. Module-specific IDs win over mutable message text."""
     if "📦 ВЫХОД ИЗ ЗОНЫ КОНСОЛИДАЦИИ" in (text or ""):
@@ -2927,8 +2957,14 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                     info_id = "INFO:" + event_id
                     if not _event_already_delivered(state, info_id):
                         try:
-                            await _send_parts(context.application, int(chat_id),
-                                              "📖 АНАЛИТИКА · НЕ ТОРГОВЫЙ СИГНАЛ\n" + raw)
+                            info_text = "📖 АНАЛИТИКА · НЕ ТОРГОВЫЙ СИГНАЛ\n" + raw
+                            # Stage41: INFO cards (Imbalance «НОВАЯ FVG», ZigZag
+                            # pullback, CRT low R:R, Levels …) went out as text only.
+                            info_image = (_source_image_for(raw, raw)
+                                          if getattr(cfg, "STAGE41_INFO_CARD_IMAGES", True) else None)
+                            if info_image is None and getattr(cfg, "STAGE41_INFO_CARD_IMAGES", True):
+                                _log_missing_image(raw, "info")
+                            await _deliver_info_card(context.application, int(chat_id), info_text, info_image)
                         except Exception:
                             log.exception("UNIFIED_INFO_SEND_FAILED source=%s", ruling.source)
                         else:
@@ -3394,6 +3430,8 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             except Exception:
                 log.exception("MULTI_TF_STRENGTH_CARD_FAILED pair=%s", pair)
             source_image = _source_image_for(text, source_text)
+            if source_image is None:
+                _log_missing_image(source_text, "trade")
             if (patterns is not None and "🧩 ПАТТЕРН ПОДТВЕРЖДЁН" in source_text
                     and source_image is None):
                 log.warning("PATTERN_ALERT_IMAGE_UNAVAILABLE pair=%s source=original_pattern", pair)

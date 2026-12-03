@@ -327,6 +327,20 @@ def _ltf_confirmation(by_tf, direction, views=None):
  return {"fresh":True,"aligned":aligned,"reason":"confirmed" if aligned else "ltf_direction_unconfirmed","votes":votes,"ltf_end":latest,"h1_end":h1_end.isoformat()}
 
 
+def _h1_fresh(h1, now_utc=None):
+ """Stage41: the last CLOSED H1 is still inside the unified release window."""
+ opened=_utc_open(h1[-1]) if h1 else None
+ if opened is None: return False
+ now=now_utc or datetime.now(timezone.utc)
+ age=(now-(opened+timedelta(hours=1))).total_seconds()
+ return 0<=age<=60*int(getattr(cfg,"UNIFIED_H1_RELEASE_WINDOW_MINUTES",16))
+
+
+_SOFT_RU={"score_below_threshold":"балл ниже порога полного KILLER",
+          "ltf_direction_unconfirmed":"M15/M5 не подтвердили направление",
+          "ltf_not_fresh":"M15/M5 ещё не обновились после закрытия H1"}
+
+
 def _shadow_diagnostics(families, fam_best, by_tf, direction, strength, pair):
  """Partial OBSERVE_ONLY metrics, NOT an execution score/probability."""
  try:
@@ -453,9 +467,13 @@ def _tier_verdict(families, fam_tf, result, by_tf, direction):
   out["tier_reason"]="h1_h4_not_aligned"; return out
  need=int(getattr(cfg,"KILLER_TIER4_SCORE_MIN",74) if n>=4 else getattr(cfg,"KILLER_TIER3_SCORE_MIN",64))
  score=int(result.get("score") or 0)
+ # Stage41: an uncounted M15/M5-only family must not lift the tier score.
+ if getattr(cfg,"STAGE41_TIER_SCORE_HTF_ONLY",True):
+  score=max(0,score-sum(_WEIGHTS.get(f,0) for f in set(families)-htf))
  if score<need:
-  out["tier_reason"]="tier_score_below"; out["tier_score_min"]=need; return out
- out.update(tier=min(n,4),tier_reason="ok",tier_score=score,tier_score_min=need,
+  out["tier_reason"]="tier_score_below"; out["tier_score_min"]=need; out["tier_score"]=score; return out
+ full=int(getattr(cfg,"KILLER_MIN_FAMILIES",5))
+ out.update(tier=min(n,full),tier_reason="ok",tier_score=score,tier_score_min=need,
             tier_meta={k:result.get(k) for k in ("entry","atr","targets","invalidation","senior","junior",
                                                   "regime","quality","ohlc","gap","tf_views","ltf_confirmation")})
  return out
@@ -583,8 +601,20 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
   if not (shadow_ok or tier_ok):
    return floor
  soft=[]  # gates a full KILLER needs but an observation tier does not (M15/M5 vote, 84)
+ # Stage41: 5+ families that fail ONLY a full-KILLER soft gate (M15/M5 vote,
+ # score 84) were silently dropped, while a weaker 3–4 got an observation card.
+ tier_mode=bool(getattr(cfg,"KILLER_TIERS_ENABLED",True)
+                and getattr(cfg,"STAGE41_TIER_FOR_FULL_REJECTS",True)
+                and len(families)>=int(getattr(cfg,"KILLER_TIER_MIN_FAMILIES",3)))
+ soft_ok=floor is not None or tier_mode
  def _out(result):
-  if floor is None: return result
+  if floor is None:
+   if result.get("eligible") and soft:
+    # The full trade verdict stays REJECTED with its original reason.
+    rejected={**result,"eligible":False,"reason":soft[0],"full_soft_gates":list(soft)}
+    rejected.update(_tier_verdict(families,fam_tf,result,by_tf,direction))
+    return rejected
+   return result
   nxt=(soft[0] if soft else "eligible") if result.get("eligible") else str(result.get("reason") or "unknown")
   merged={**floor,"shadow_next_gate":nxt,"shadow_next_score":result.get("score")}
   if result.get("eligible"):
@@ -594,9 +624,15 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  if len(h1)<25:return _out({"eligible":False,"reason":"insufficient_h1","families":families,"trap_review":trap_review,"module_trace":module_trace})
  views=_views(by_tf,direction); senior=sum(views[x]==direction for x in ("D1","H4","H1")); junior=sum(views[x]==direction for x in ("H1","M15","M5"))
  ltf=_ltf_confirmation(by_tf,direction,views)
- if not ltf["fresh"]:return _out({"eligible":False,"reason":"ltf_not_fresh","ltf_confirmation":ltf,"families":families,"trap_review":trap_review,"module_trace":module_trace})
- if not ltf["aligned"]:
-  if floor is None:return {"eligible":False,"reason":"ltf_direction_unconfirmed","ltf_confirmation":ltf,"families":families,"trap_review":trap_review,"module_trace":module_trace}
+ if not ltf["fresh"]:
+  # Stage41: a lagging M15/M5 feed must not decide a tier card either, but
+  # only while the closed H1 itself is still inside its release window.
+  if soft_ok and getattr(cfg,"STAGE41_TIER_LTF_FRESH_SOFT",True) and _h1_fresh(h1,now_utc):
+   soft.append("ltf_not_fresh")
+  else:
+   return _out({"eligible":False,"reason":"ltf_not_fresh","ltf_confirmation":ltf,"families":families,"trap_review":trap_review,"module_trace":module_trace})
+ elif not ltf["aligned"]:
+  if not soft_ok:return {"eligible":False,"reason":"ltf_direction_unconfirmed","ltf_confirmation":ltf,"families":families,"trap_review":trap_review,"module_trace":module_trace}
   soft.append("ltf_direction_unconfirmed")  # Stage39: M15/M5 do not decide a tier card
  try:
   base,quote=pair.split("/"); gap=(float(strength.get(base,0))-float(strength.get(quote,0)))*direction
@@ -653,7 +689,7 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  score=max(0,min(100,int(round(score))))
  threshold=int(getattr(cfg,"KILLER_SCORE_THRESHOLD",84))
  if score<threshold:
-  if floor is None:return {"eligible":False,"reason":"score_below_threshold","score":score,"families":families,"trap_review":trap_review,"module_trace":module_trace}
+  if not soft_ok:return {"eligible":False,"reason":"score_below_threshold","score":score,"families":families,"trap_review":trap_review,"module_trace":module_trace}
   soft.append("score_below_threshold")  # Stage39: tiers have their own score floor
  av=atr(h1,14); entry=float(h1[-1].close); mult=(1 if direction>0 else -1)
  if not all(map(lambda x: isinstance(x,(int,float)) and math.isfinite(x), (av,entry))) or av<=0 or entry<=0:
@@ -791,7 +827,8 @@ def _select_tiers(found, full_keys, market, now_utc):
                   "label":f"KILLER-{meta['tier']} · наблюдение",
                   "meta":{"score":meta.get("tier_score"),"entry":tm["entry"],"targets":tm["targets"],"invalidation":tm["invalidation"],
                           "atr":tm.get("atr"),"family_marks":meta.get("family_marks") or [],
-                          "ltf_only":meta.get("tier_ltf_only_families") or [],"missing":int(getattr(cfg,"KILLER_MIN_FAMILIES",5))-int(meta["tier"])},
+                          "ltf_only":meta.get("tier_ltf_only_families") or [],"missing":max(0,int(getattr(cfg,"KILLER_MIN_FAMILIES",5))-int(meta["tier"])),
+                          "why":"; ".join(_SOFT_RU.get(g,g) for g in (meta.get("full_soft_gates") or []))},
                   "by_tf":(market or {}).get(pair) or {}}
   _TIER_OUT.append(text); used+=1
   log.info("KILLER_TIER_CARD pair=%s side=%s tier=%s score=%s families=%s",pair,side,meta["tier"],
@@ -811,8 +848,15 @@ def _tier_card(pair, side, meta, market):
  rr=abs(tr[0]-entry)/max(1e-12,abs(entry-float(tm["invalidation"])))
  lines=["━━━━━━━━━━━━━━━━━━",f"🔭 KILLER-{n} · НАБЛЮДЕНИЕ · НЕ ВХОД","━━━━━━━━━━━━━━━━━━","",
   f"💱 Пара: {pair}",f"Сторона сценария: {side}",
-  f"Сошлись семейства: {n} из {full} · {fams}",
-  f"До полного KILLER не хватает: {full-n}",
+  f"Сошлись семейства (H1 и старше): {n} из {full} · {fams}"]
+ if n<full:
+  lines.append(f"До полного KILLER не хватает: {full-n}")
+ # Stage41: why a 5-family candidate is an observation, not a full KILLER.
+ why=[_SOFT_RU.get(g,g) for g in (meta.get("full_soft_gates") or [])]
+ if n>=full and not why: why=["не все семейства засчитаны полным KILLER"]
+ if why:
+  lines.append("Полный KILLER не выдан: "+"; ".join(why))
+ lines+=[
   f"Старшие ТФ: H4 {mark('H4')} · H1 {mark('H1')} · D1 {mark('D1')}",
   f"M15/M5: {ltf_text} (на решение не влияют)"]
  if meta.get("tier_ltf_only_families"):
@@ -850,7 +894,7 @@ def image_for_alert(text):
  if not bars:return None
  marks=list(meta.get("family_marks") or []) if getattr(cfg,"STAGE40_KILLER_FAMILY_CHART",True) else []
  ltf_only=set(meta.get("ltf_only") or [])
- rows=len(marks)+(1 if meta.get("missing") else 0)
+ rows=len(marks)+(1 if meta.get("missing") else 0)+(1 if meta.get("why") else 0)
  W=1200; B=610; LEG=B+40; H=max(720,LEG+30+rows*30+10)
  im=Image.new("RGB",(W,H),"#10131d");d=ImageDraw.Draw(im,"RGBA")
  try:font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',22);small=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',16)
@@ -906,7 +950,9 @@ def image_for_alert(text):
    d.text((L+26,y+1)," · ".join(x for x in parts if x),fill=(150,156,170) if dim else (241,245,251),font=small)
    y+=30
   if meta.get("missing"):
-   d.text((L+26,y+1),f"До полного KILLER не хватает семейств: {meta['missing']}",fill=(255,176,32),font=small)
+   d.text((L+26,y+1),f"До полного KILLER не хватает семейств: {meta['missing']}",fill=(255,176,32),font=small); y+=30
+  if meta.get("why"):
+   d.text((L+26,y+1),f"Полный KILLER не выдан: {meta['why']}",fill=(255,176,32),font=small)
  out=io.BytesIO();out.name=f"killer_{pair.replace('/','')}.png";im.save(out,format='PNG',optimize=True);out.seek(0);return out
 
 
