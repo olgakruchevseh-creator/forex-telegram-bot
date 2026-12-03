@@ -88,8 +88,10 @@ def navigator_route_snapshot(text):
  values=_targets(text)
  if not values:return {}
  route={'targets':[{'name':name,'price':values[name]} for name in ('TR1','TR2','TR3') if name in values]}
- for label,key in (('Путь от старта до TR1 пройден','tr1_progress'),('Общий маршрут до TR1 пройден','progress')):
-  m=re.search(rf"^{re.escape(label)}:\s*(\d+(?:\.\d+)?)%",text or '',re.M|re.I)
+ for label,key in (('Путь от старта до TR1 пройден','tr1_progress'),('Общий маршрут до TR\\d пройден','progress')):
+  # Stage48: the overall line names the LAST target («до TR3»); a literal TR1 never matched.
+  pat=re.escape(label) if '\\d' not in label else label
+  m=re.search(rf"^{pat}:\s*(\d+(?:\.\d+)?)%",text or '',re.M|re.I)
   if m:route[key]=float(m.group(1))
  return route
 

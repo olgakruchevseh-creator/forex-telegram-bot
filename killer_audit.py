@@ -159,6 +159,16 @@ def record_attempt(pair, side, meta, by_tf, strength, texts, events, now_utc, *,
     # reading a changed live decision journal during replay.
     setup_context = (meta.get("setup_memory_snapshot") or
                      getattr(meta.get("setup_memory"), "as_dict", lambda: None)())
+    # Stage48: which counted families came from module cards and which only
+    # from KILLER's own Hunter contexts (structure / sweep / D-S / OTE).
+    card_families = set()
+    try:
+        import killer_engine as _ke
+        for t in texts or ():
+            card_families |= set(_ke._families(t))
+    except Exception:
+        log.exception("KILLER_AUDIT_CARD_FAMILIES_FAILED")
+    card_families &= set(family_names)
     payload = {"id": key, "recorded_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "pair": pair, "side": side, "h1_dt": anchor,
                "status": "CANDIDATE" if meta.get("eligible") else "REJECTED",
@@ -176,7 +186,10 @@ def record_attempt(pair, side, meta, by_tf, strength, texts, events, now_utc, *,
                # Stage39: KILLER-3/4 observation tier (H1+ facts, H1 and H4 aligned).
                "tier": meta.get("tier"), "tier_reason": meta.get("tier_reason"),
                "tier_htf_families": meta.get("tier_htf_families"),
-               "families": family_names, "trap_review": meta.get("trap_review") or {},
+               "families": family_names,
+               "card_families": sorted(card_families),
+               "hunter_only_families": sorted(set(family_names) - card_families),
+               "trap_review": meta.get("trap_review") or {},
                "module_trace": meta.get("module_trace") or {},
                "projection_observe_only": projection, "snapshot": snap,
                "smt_peer_h1": peers, "smt_peer_snapshot_version": 1 if market is not None else 0,
@@ -443,8 +456,13 @@ def _tier_outcome_line(rows, reviews):
                 continue
             if h is not None: last_kept[ps] = (h, int(r.get("tier") or 0))
         first_rows[key] = r
-    if not first_rows: return ""
+    if not first_rows and not getattr(cfg, "STAGE48_TIER_LINE_ALWAYS", True): return ""
     agg = {}
+    if getattr(cfg, "STAGE48_TIER_LINE_ALWAYS", True):
+        # Stage48: «KILLER-4: 0» proves the check ran; a missing row looked like a bug.
+        lo = int(getattr(cfg, "KILLER_TIER_MIN_FAMILIES", 3)); hi = int(getattr(cfg, "KILLER_MIN_FAMILIES", 5))
+        for tier in range(lo, hi + 1):
+            agg[tier] = {"n": 0, "wait": 0, "TR1": 0, "STOP": 0, "SAME_H1": 0, "NONE": 0, "rr": []}
     for r in first_rows.values():
         a = agg.setdefault(int(r["tier"]), {"n": 0, "wait": 0, "TR1": 0, "STOP": 0, "SAME_H1": 0, "NONE": 0, "rr": []})
         a["n"] += 1
@@ -515,6 +533,18 @@ def daily_digest(day):
         by_count_line=_family_outcome_line(rows, reviews)
     if getattr(cfg,"KILLER_TIERS_ENABLED",True):
         by_count_line+=_tier_outcome_line(rows, reviews)
+    origin_line = ""
+    if getattr(cfg, "STAGE48_KILLER_ORIGIN_LINE", True):
+        new_rows = [r for r in rows if "card_families" in r]
+        if new_rows:
+            with_card = sum(bool(r.get("card_families")) for r in new_rows)
+            hunter_only = sum(bool(r.get("families")) and not r.get("card_families") for r in new_rows)
+            max_cards = max((len(r.get("card_families") or []) for r in new_rows), default=0)
+            dup = sum(1 for r in new_rows for f in (r.get("card_families") or [])
+                      if f in ("structure", "liquidity"))
+            origin_line = (f"Откуда семейства: с семейством из карточки модуля {with_card} · "
+                           f"только из Hunter {hunter_only} · максимум семейств из карточек у одного кандидата {max_cards} · "
+                           f"карточек, совпавших с Hunter (Structure/Liquidity) {dup}\n")
     gates=[r for r in _tail(_path("killer_final_gates.jsonl"),5000) if local_day(r)==day]
     final_blocks=Counter(r.get("reason") for r in gates if "BLOCKED" in r.get("reason","") or "final_" in r.get("reason",""))
     return ("🏹 KILLER · ОТДЕЛЬНЫЙ ЖУРНАЛ (OBSERVE_ONLY)\n"
@@ -526,6 +556,6 @@ def daily_digest(day):
             + (f" · поле отсутствует {facts_unknown}" if facts_unknown else "") + "\n"
             f"Отказы по семействам: {family_hist} (порог {getattr(cfg, 'KILLER_MIN_FAMILIES', 5)})\n"
             f"Повторный расчёт: совпал {replays['REPRODUCED']} · расхождение {replays['REPLAY_DIFFERENCE']} · ожидание {replay_pending} · итог 6H1 {outcomes}\n"
-            + by_count_line +
+            + origin_line + by_count_line +
             f"Финальные отказы после Killer: {sum(final_blocks.values())} · отдельных записей {len(gates)}\n"
             "Исторически удачная отклонённая сделка НЕ возобновляется автоматически.")

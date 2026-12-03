@@ -1955,3 +1955,10 @@ STAGE46_ONE_THREAD = True
 FINAL_RR_GATE_MODE = "enforce"
 FINAL_RR_ENFORCE_SOURCES = ("ПАТТЕРН ПОДТВЕРЖДЁН",)   # пусто () — блокировать для всех модулей
 FINAL_MIN_RR_TR1 = 1.0
+
+# ── Этап 48 — аудит KILLER по журналу 03.12 ─────────────────────────────
+STAGE48_KILLER_NO_DOUBLE_COUNT = True   # факт Hunter, ставший семейством, не даёт второй бонус (+7 структура, +2 D/S, +4 OTE)
+STAGE48_KILLER_DS_SAME_SIDE = True      # Demand/Supply засчитывается семейством только в сторону кандидата
+STAGE48_TIER_LINE_ALWAYS = True         # в журнале всегда строки KILLER-5/4/3, даже с нулём
+STAGE48_KILLER_ORIGIN_LINE = True       # журнал: какие семейства пришли из карточек модулей, какие только из Hunter
+STAGE48_JOURNAL_REAL_PROGRESS = True    # журнал: «ранний вход/остаток 100%» больше не берётся из маршрута Навигатора, который всегда начинается с 0%

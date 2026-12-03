@@ -3674,8 +3674,17 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                         journal_ctx["route"] = route
                         journal_ctx["route_authoritative"] = True
                         if "tr1_progress" in route:
-                            journal_ctx["progress"] = route["tr1_progress"]
-                            journal_ctx["progress_observed"] = True
+                            if getattr(cfg, "STAGE48_JOURNAL_REAL_PROGRESS", True):
+                                # Stage48: the Navigator trigger route starts AT the
+                                # confirmation price (anchor == current), so its
+                                # «Путь от старта» is 0% by construction. Writing it
+                                # as progress made every SENT row «early, 100% left».
+                                # Keep it separately; progress stays the measured
+                                # movement_progress value from signal_context.
+                                journal_ctx["navigator_tr1_progress"] = route["tr1_progress"]
+                            else:
+                                journal_ctx["progress"] = route["tr1_progress"]
+                                journal_ctx["progress_observed"] = True
                 decision_journal.record_sent(
                     source_text, market, strength, bundle.get("allies") or [],
                     journal_ctx, master=matching_master,

@@ -536,8 +536,10 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  families=set(); fam_best={}
  fam_tf={}  # Stage39: family -> timeframes of the facts behind it
  fam_src={}  # Stage40: family -> source cards (for the chart)
+ fam_origin={}  # Stage48: family -> {"card","hunter"} (journal: who supplied it)
  for t in texts:
   for f in _families(t):
+   fam_origin.setdefault(f,set()).add("card")
    families.add(f); fam_best[f]=max(fam_best.get(f,0),_quality(t))
    fam_tf.setdefault(f,set()).add(_tf_of(t))
    fam_src.setdefault(f,[]).append(t)
@@ -550,12 +552,14 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  liquidity_ctx=liquidity_context.analyze_symbol(pair,by_tf,direction,texts)
  continuation_liq_ctx=continuation_liquidity_context.analyze_symbol(pair,by_tf,direction,texts)
  if structure_ctx and structure_ctx.side==direction and structure_ctx.state in ("CONFIRMED","SHIFT_CONFIRMED"):
-  families.add("structure"); fam_best["structure"]=max(fam_best.get("structure",0),82 if structure_ctx.state=="CONFIRMED" else 88)
+  families.add("structure"); fam_origin.setdefault("structure",set()).add("hunter")
+  fam_best["structure"]=max(fam_best.get("structure",0),82 if structure_ctx.state=="CONFIRMED" else 88)
   fam_tf.setdefault("structure",set()).add(_structure_tf(structure_ctx))
  if liquidity_ctx and liquidity_ctx.sweep_reclaimed:
   # A reclaimed directional raid is confirmed liquidity evidence. It is still
   # exactly one Liquidity family, never BSL+SSL+sweep as several votes.
-  families.add("liquidity"); fam_best["liquidity"]=max(fam_best.get("liquidity",0),84)
+  families.add("liquidity"); fam_origin.setdefault("liquidity",set()).add("hunter")
+  fam_best["liquidity"]=max(fam_best.get("liquidity",0),84)
   fam_tf.setdefault("liquidity",set()).add(str(getattr(liquidity_ctx,"timeframe","") or "H1").upper())
  families=_absorb_fib_smc(families,texts)
  raw_families=set(families)
@@ -567,7 +571,7 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  # OTE + CE + IOFED are exactly ONE correlated execution family. They can
  # contribute one family only when the whole execution chain is READY.
  if precision_ctx.ready:
-  families.add("entry_location_execution")
+  families.add("entry_location_execution"); fam_origin.setdefault("entry_location_execution",set()).add("hunter")
   fam_best["entry_location_execution"]=max(fam_best.get("entry_location_execution",0),82)
   fam_tf.setdefault("entry_location_execution",set()).add(_precision_tf(precision_ctx,texts,side))
  demand_supply_ctx=demand_supply_context.analyze_symbol(pair,by_tf,direction)
@@ -617,7 +621,10 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  # Demand/Supply and overlapping OB/MB/FVG are one correlated PD-array fact.
  # Collapse BEFORE the independent-family floor so a merged PD-array cannot
  # both inflate the count and later drop below the threshold silently.
- if demand_supply_ctx and demand_supply_ctx.confirmed:
+ ds_side_ok=(not getattr(cfg,"STAGE48_KILLER_DS_SAME_SIDE",True)
+            or int(getattr(demand_supply_ctx,"side",direction) or 0)==direction)
+ if demand_supply_ctx and demand_supply_ctx.confirmed and ds_side_ok:
+  fam_origin.setdefault("demand_supply_pd_array",set()).add("hunter")
   families.add("demand_supply_pd_array"); fam_best["demand_supply_pd_array"]=max(fam_best.get("demand_supply_pd_array",0),82)
   fam_tf.setdefault("demand_supply_pd_array",set()).add(str(getattr(demand_supply_ctx,"timeframe","") or "H1").upper())
   # 1:1 collapse: PD-array replaces the overlapping origin-block family.
@@ -712,11 +719,17 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
   score += (-1 if price_action_ctx and price_action_ctx.confirmed and price_action_ctx.direction==direction else -3)
  correlated_pa_delta, correlated_pa_meta = correlated_context_score.score(price_action_ctx,auction_ctx,turtle_ctx,direction,pattern_failure_ctx)
  score += correlated_pa_delta
- score += demand_supply_context.score_delta(demand_supply_ctx,direction)
- score += liquidity_context.score_delta(liquidity_ctx)
+ # Stage48: a Hunter context that ALREADY became a family (its weight 13/9/7
+ # is in family_score) must not add its positive bonus a second time
+ # (+6/7 structure, +2 Demand/Supply, +4 OTE/CE). Penalties always stay.
+ nodup=getattr(cfg,"STAGE48_KILLER_NO_DOUBLE_COUNT",True)
+ def _once(delta, fam):
+  return min(0,delta) if nodup and "hunter" in fam_origin.get(fam,()) and fam in families else delta
+ score += _once(demand_supply_context.score_delta(demand_supply_ctx,direction),"demand_supply_pd_array")
+ score += liquidity_context.score_delta(liquidity_ctx)  # residual target, not the sweep itself
  score += continuation_liquidity_context.score_delta(continuation_liq_ctx,direction)
- score += structure_context.score_delta(structure_ctx,direction)
- score += precision_entry.score_delta(precision_ctx)
+ score += _once(structure_context.score_delta(structure_ctx,direction),"structure")
+ score += _once(precision_entry.score_delta(precision_ctx),"entry_location_execution")
  score += market_maker_model.score_delta(mmm_ctx)
  # Pump/Dump and Divergence are correlated context only: bounded score adjustment, never families.
  score += pump_dump_context.score_delta(pump_dump_ctx,direction)
