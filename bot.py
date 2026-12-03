@@ -1728,13 +1728,9 @@ async def _maybe_send_live_briefing(
                     img.seek(0)
                     caption = ("🔄 H1 · ПЕРЕСМОТР\n"
                                + localize_telegram(bundle["caption"]))
-                    if briefing_delivery._telegram_len(caption) > 1024:
-                        kept = []
-                        for line in caption.splitlines():
-                            if briefing_delivery._telegram_len("\n".join(kept + [line])) > 1000:
-                                break
-                            kept.append(line)
-                        caption = "\n".join(kept)
+                    # Stage47: whole lines, UTF-16, the «не торговый сигнал»
+                    # disclaimer at the END is kept (the old loop cut it off).
+                    caption = card_caption.fit_lines(caption, 1000, keep_first=2)
                     await context.application.bot.send_photo(
                         chat_id=int(chat_id), photo=img, caption=caption)
                     session_projection_reports.mark_delivered(state, bundle["key"])
@@ -1953,7 +1949,7 @@ async def _deliver_observation_card(app: Application, chat_id: int, text: str, i
     display_text = localize_telegram(text)
     if image is not None:
         await _photo_with_text(app, chat_id, image, display_text,
-                               "🔭 KILLER · наблюдение · текст следующим сообщением")
+                               "🔭 KILLER · наблюдение · не вход · разбор ответом на это фото")
         return
     await _send_parts(app, int(chat_id), display_text)
 
@@ -1965,7 +1961,7 @@ async def _deliver_info_card(app: Application, chat_id: int, text: str, image=No
         await _send_parts(app, int(chat_id), display_text)
         return
     await _photo_with_text(app, chat_id, image, display_text,
-                           "📖 Аналитика · не торговый сигнал · текст следующим сообщением")
+                           "📖 Аналитика · не торговый сигнал · разбор ответом на это фото")
 
 
 # Stage41: sources that always have their own chart; a card without one is logged.
@@ -3729,7 +3725,9 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                 for bundle in session_projection_reports.pending_report_bundles(
                         market, session_events, state):
                     try:
-                        caption = localize_telegram(bundle["caption"])
+                        # Stage47: localisation runs AFTER the 1000-char compaction
+                        # and may lengthen it; >1024 UTF-16 made Telegram reject the photo.
+                        caption = card_caption.fit_lines(localize_telegram(bundle["caption"]), 1000)
                         image = bundle.get("image")
                         if image is None:
                             raise ValueError("Unified Echo/Pivot/ZigZag image is missing")

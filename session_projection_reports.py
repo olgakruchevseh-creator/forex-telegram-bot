@@ -159,6 +159,10 @@ def _minimal_echo_ray(symbol: str, by_tf: dict, side: str) -> io.BytesIO:
     image.save(out,format="PNG"); out.seek(0); return out
 
 
+def briefing_delivery_len(text: str) -> int:
+    return len((text or "").encode("utf-16-le")) // 2
+
+
 def compact_photo_caption(report: dict, kind: str, limit: int = 1000) -> str:
     """Keep Echo/Next Pivot attached to its chart even when the full report is long.
 
@@ -168,7 +172,7 @@ def compact_photo_caption(report: dict, kind: str, limit: int = 1000) -> str:
     logs/tests; delivery uses this compact caption.
     """
     text = str((report or {}).get("text") or "")
-    if len(text) <= limit:
+    if briefing_delivery_len(text) <= limit:
         return text
     lines = [line.strip() for line in text.splitlines() if line.strip() and line.strip("━")]
     wanted = (
@@ -186,12 +190,13 @@ def compact_photo_caption(report: dict, kind: str, limit: int = 1000) -> str:
         if any(line.startswith(prefix) for prefix in wanted):
             picked.append(line)
     caption = "\n".join(dict.fromkeys(picked))
-    if len(caption) <= limit:
+    import card_caption
+    if briefing_delivery_len(caption) <= limit:
         return caption
-    # Last-resort safe trim: never create a detached text continuation merely
-    # because optional explanatory lines exceeded the caption budget.
-    suffix = "\n⚠️ Информационный сценарий, не торговый сигнал."
-    return caption[: max(0, limit-len(suffix)-1)].rstrip() + suffix
+    # Stage47: the old trim cut the LAST LINE IN THE MIDDLE (torn number/text).
+    # Drop whole optional lines instead; the disclaimer always stays.
+    suffix = "⚠️ Информационный сценарий, не торговый сигнал."
+    return card_caption.fit_lines(caption + "\n" + suffix, limit)
 
 
 def _echo_report(symbol: str, by_tf: dict, events: list[newsmod.NewsEvent], hours: int,
@@ -662,14 +667,9 @@ def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
     lines.append("Единый график: Adaptive ZigZag + Echo + Next Pivot + зоны Levels")
     lines.append("Информационный вероятностный сценарий, не торговый сигнал.")
     text = "\n".join(lines)
-    if len(text) <= limit:
-        return text
-    kept: list[str] = []
-    for line in lines:
-        if len("\n".join(kept + [line])) > limit:
-            continue
-        kept.append(line)
-    return "\n".join(kept)
+    # Stage47: Telegram counts UTF-16 units (🟢/🔴/⚪ = 2), not len().
+    import card_caption
+    return card_caption.fit_lines(text, limit)
 
 
 

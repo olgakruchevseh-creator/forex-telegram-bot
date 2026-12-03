@@ -172,6 +172,107 @@ def _nav_section(nav: str, caption: set[str]) -> list[str]:
     return _squeeze(out)
 
 
+# Stage47: cards WITHOUT the «⚡ РЕШЕНИЕ» header (INFO «📖 АНАЛИТИКА», ZigZag,
+# Imbalance FVG, CRT context, Weekly rhythm, KILLER-3/4 observation …).
+# Before: the caption kept only «Пара / Направление / Время», the module banner
+# went to the reply and the FIRST banner («📖 АНАЛИТИКА · НЕ ТОРГОВЫЙ СИГНАЛ»)
+# was silently dropped — the photo looked like a bare «ШОРТ» trade signal.
+OBS_TAIL = "⤵️ Полный разбор — ответом на это фото"
+_OBS_PRIORITY = _BUNDLE_PRIORITY + (
+    "Основное направление:", "Сторона сценария:", "Таймфрейм:", "Таймфреймы:",
+    "📊 Рабочий диапазон:", "Старшие ТФ:", "Сошлись семейства", "Фаза:", "Роль:",
+    "Зона FVG:", "📦 CRT Range:", "Ориентир TR1:", "Уровень отмены", "Последний максимум:",
+    "Последний минимум:", "Вероятное окно", "Качество:", "Факт:", "⚠️",
+)
+_SAFETY_WORDS = ("НЕ ТОРГОВЫЙ СИГНАЛ", "НЕ ВХОД", "НАБЛЮДЕНИЕ", "АНАЛИТИКА", "КОНТЕКСТ")
+
+
+def _banner_lines(body: list[str]) -> list[str]:
+    """Leading title lines of a card (no «ключ: значение»), separators skipped."""
+    out: list[str] = []
+    for line in body:
+        s = line.strip()
+        if not s or _is_sep(s):
+            continue
+        head = s.split(":", 1)[0]
+        if ":" in s and len(head) <= 45:
+            break
+        out.append(s)
+        if len(out) >= 3:
+            break
+    return out
+
+
+def _fit(lines: list[str], tail: str, limit: int, must: int = 0) -> list[str]:
+    """Whole lines only. The first ``must`` lines are kept unconditionally."""
+    size = briefing_delivery._telegram_len
+    out: list[str] = []
+    for i, line in enumerate(lines):
+        candidate = "\n".join(out + [line, "", tail])
+        if i >= must and size(candidate) > limit:
+            continue
+        out.append(line)
+    return _squeeze(out)
+
+
+def fit_lines(text: str, limit: int = CAPTION_LIMIT, keep_first: int = 1) -> str:
+    """Stage47: generic caption fitter for any photo caption (UTF-16, whole
+    lines, never a line cut in the middle). Keeps the first ``keep_first``
+    lines and every safety disclaimer; drops optional middle lines first."""
+    size = briefing_delivery._telegram_len
+    text = text or ""
+    if size(text) <= limit:
+        return text
+    lines = text.splitlines()
+    must = set(range(min(keep_first, len(lines))))
+    must |= {i for i, l in enumerate(lines) if any(w in l.upper() for w in ("НЕ ТОРГОВЫЙ СИГНАЛ", "НЕ ВХОД"))}
+    kept = sorted(must)
+    for i, line in enumerate(lines):
+        if i in must:
+            continue
+        trial = sorted(kept + [i])
+        if size("\n".join(lines[j] for j in trial)) <= limit:
+            kept = trial
+    out = "\n".join(lines[i] for i in kept)
+    if size(out) > limit:  # pathological: one huge mandatory line
+        acc = ""
+        for ch in out:
+            if size(acc + ch) > limit - 1:
+                break
+            acc += ch
+        out = acc.rstrip() + "…"
+    return out
+
+
+def _build_observation(body: list[str], nav_text: str | None,
+                       limit: int) -> tuple[str, str] | None:
+    banner = _banner_lines(body)
+    picked: list[str] = []
+    for line in body:
+        s = line.strip()
+        if not s or _is_sep(s) or s in banner or s in picked:
+            continue
+        if s.startswith(_HEADER_FACTS[:3]) or s.startswith(_OBS_PRIORITY):
+            picked.append(s)
+    if not banner and len(picked) < 2:
+        return None
+    tail = THREAD_TAIL if nav_text else OBS_TAIL
+    out = _fit(banner + [""] + picked, tail, limit, must=len(banner))
+    if not out:
+        return None
+    caption = "\n".join(out + ["", tail])
+    if briefing_delivery._telegram_len(caption) > limit:
+        return None
+    in_caption = {l.strip() for l in out if l.strip()}
+    details = [l for l in body if not _is_sep(l) and l.strip() not in in_caption]
+    pair = next((_value(l.strip()) for l in body if l.strip().startswith(("Пара:", "💱 Пара:"))), "")
+    reply = ["📋 РАЗБОР" + (f" · {pair}" if pair else "")]
+    reply += _squeeze(details) or ["(все факты карточки — в подписи к фото)"]
+    if nav_text:
+        reply += ["", "━━━━━━━━━━━━━━━━━━"] + _nav_section(nav_text, in_caption)
+    return caption, "\n".join(_squeeze(reply))
+
+
 def build_thread(display_text: str, nav_text: str | None = None,
                  limit: int = CAPTION_LIMIT) -> tuple[str, str] | None:
     """(photo caption ≤ limit, reply text) for one signal, or None when the
@@ -180,6 +281,8 @@ def build_thread(display_text: str, nav_text: str | None = None,
         return None
     size = briefing_delivery._telegram_len
     header, body = _split_header(display_text)
+    if not header:
+        return _build_observation(body, nav_text, limit)
     nav_lines = (nav_text or "").splitlines()
     header_blob = "\n".join(header)
 
