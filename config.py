@@ -1813,6 +1813,29 @@ PATTERN_COUNTER_SENIOR_PENALTY = 8  # П2: минус к уверенности 
 STAGE30B_PATTERN_BREAK_AS_INFO = True  # П2: «ВОЗМОЖНЫЙ СЛОМ» идёт как наблюдение, не сделка.
 STAGE30B_NAVIGATOR_PULLBACK_CAP = True  # П3: Навигатор не ставит цели за предел отката.
 STAGE30B_PATTERN_TF_PRIORITY = True  # П4: на пару сначала роль и старший TF, потом качество.
+# Stage44: длинная карточка — фото с компактной подписью (решение, уровни, отмена),
+# полный текст идёт ОТВЕТОМ на это фото. False = прежняя заглушка + отдельный текст.
+STAGE44_COMPACT_PHOTO_CAPTION = True
+STAGE44_DETAILS_AS_REPLY = True
+# Stage45: связка H4 (контекст) → H1 (карточка паттерна) → M15 (точка входа).
+# После отправки карточки H1/H4 бот ждёт ретест зоны уровня и закрытую M15-свечу
+# разворота в сторону карточки. M15 сам направление не выбирает.
+# "off" — выключено; "observe" — только логи PATTERN_M15_* и журнал; "send" — сообщения.
+PATTERN_M15_ENTRY_MODE = "observe"
+PATTERN_M15_ENTRY_TFS = ("H4", "H1")      # от каких карточек ищем вход по M15
+PATTERN_M15_ALL_SOURCES = True            # 45b: и для карточек ВСЕХ модулей (Killer, OB, уровни, QM…)
+PATTERN_M15_INCLUDE_CANDLES = False       # одиночные японские свечи не уточняем
+PATTERN_M15_ZONE_ATR = 0.25               # зона ретеста = уровень ± 0.25 ATR ТФ фигуры
+PATTERN_M15_MAX_DIST_ATR = 1.0            # дальше 1 ATR от уровня — не догоняем
+PATTERN_M15_MIN_BODY_ATR = 0.30           # тело M15-триггера ≥ 0.30 ATR(M15)
+PATTERN_M15_STOP_BUFFER_ATR = 0.10        # стоп за экстремумом ретеста + 0.1 ATR(M15)
+PATTERN_M15_FRESH_MINUTES = 20            # триггер только на свежей закрытой M15
+PATTERN_M15_MAX_HOURS = {"H1": 6, "H4": 16}  # сколько часов ждём ретест
+PATTERN_M15_REQUIRE_H4 = True             # структура H4 против — входа нет
+PATTERN_M15_COOLDOWN_MINUTES = 120        # антиспам: пара+сторона
+PATTERN_M15_NOTIFY_CANCEL = True          # в режиме send: «сценарий снят»
+PATTERN_M15_NOTIFY_EXPIRY = False         # в режиме send: «вход не состоялся»
+PATTERN_M15_HISTORY_MAX = 300
 # Этап 30C (Claude, 30.11.2026) — аудит брифинга 30.11 09:00. Только отображение.
 # Каждый флаг False = поведение как до 30C.
 STAGE30C_LEVEL_MAP_FREEZE = True  # C1: первый снимок уровней на (пара, H1) не перезаписывается.

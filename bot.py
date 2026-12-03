@@ -40,6 +40,7 @@ from analysis import (
 )
 import briefing
 import briefing_delivery
+import card_caption
 import live_briefing
 import multi_tf_currency_strength
 import news as newsmod
@@ -1851,20 +1852,53 @@ def _source_image_for(text: str, source_text: str):
     return None
 
 
+async def _send_parts_reply(app: Application, chat_id: int, text: str, reply_to: int) -> None:
+    """Stage44: full card as a reply to its photo, so text and chart stay linked."""
+    from telegram import ReplyParameters
+    text = localize_telegram(text)
+    for part in briefing.split_telegram(text):
+        try:
+            msg = await app.bot.send_message(
+                chat_id=int(chat_id), text=part,
+                reply_parameters=ReplyParameters(message_id=int(reply_to),
+                                                 allow_sending_without_reply=True))
+            log.info("telegram_message_id=%s reply_to=%s pid=%s",
+                     getattr(msg, "message_id", None), reply_to, briefing.instance_id())
+        except TypeError:
+            # Test doubles / older clients without reply_parameters.
+            await send(app, int(chat_id), part)
+
+
+async def _photo_with_text(app: Application, chat_id: int, image, display_text: str, stub: str) -> None:
+    """One photo + its card. ≤1000 UTF-16: full caption. Longer: compact caption
+    with the decision lines, and the complete card as a reply to the photo."""
+    image.seek(0)
+    # Telegram counts UTF-16 units, not Python codepoints (emoji = 2 units).
+    if briefing_delivery._telegram_len(display_text) <= 1000:
+        await app.bot.send_photo(chat_id=int(chat_id), photo=image, caption=display_text)
+        return
+    compact = None
+    if getattr(cfg, "STAGE44_COMPACT_PHOTO_CAPTION", True):
+        try:
+            compact = card_caption.compact_caption(display_text)
+        except Exception:
+            log.exception("STAGE44_COMPACT_CAPTION_FAILED")
+    message = await app.bot.send_photo(chat_id=int(chat_id), photo=image, caption=compact or stub)
+    mid = getattr(message, "message_id", None)
+    log.info("CARD_PHOTO_SPLIT len=%d compact=%s reply_to=%s",
+             briefing_delivery._telegram_len(display_text), bool(compact), mid)
+    if mid is not None and getattr(cfg, "STAGE44_DETAILS_AS_REPLY", True):
+        await _send_parts_reply(app, int(chat_id), display_text, int(mid))
+    else:
+        await _send_parts(app, int(chat_id), display_text)
+
+
 async def _deliver_trade_card(app: Application, chat_id: int, text: str, image=None) -> None:
     """Единственный выход торговой карточки в Telegram."""
     display_text = format_trade_card(localize_telegram(text))
     if image is not None:
-        image.seek(0)
-        # Telegram counts UTF-16 units, not Python codepoints (emoji = 2 units).
-        if briefing_delivery._telegram_len(display_text) <= 1000:
-            await app.bot.send_photo(chat_id=int(chat_id), photo=image, caption=display_text)
-        else:
-            await app.bot.send_photo(
-                chat_id=int(chat_id), photo=image,
-                caption="📊 Сценарий подтверждён · полный разбор следующим сообщением",
-            )
-            await _send_parts(app, int(chat_id), display_text)
+        await _photo_with_text(app, chat_id, image, display_text,
+                               "📊 Сценарий подтверждён · полный разбор следующим сообщением")
         return
     await _send_parts(app, int(chat_id), display_text)
 
@@ -1873,12 +1907,9 @@ async def _deliver_observation_card(app: Application, chat_id: int, text: str, i
     """Stage39: observation card as is — no «⚡ РЕШЕНИЕ» trade header."""
     display_text = localize_telegram(text)
     if image is not None:
-        image.seek(0)
-        if briefing_delivery._telegram_len(display_text) <= 1000:
-            await app.bot.send_photo(chat_id=int(chat_id), photo=image, caption=display_text)
-            return
-        await app.bot.send_photo(chat_id=int(chat_id), photo=image,
-                                 caption="🔭 KILLER · наблюдение · текст следующим сообщением")
+        await _photo_with_text(app, chat_id, image, display_text,
+                               "🔭 KILLER · наблюдение · текст следующим сообщением")
+        return
     await _send_parts(app, int(chat_id), display_text)
 
 
@@ -1888,13 +1919,8 @@ async def _deliver_info_card(app: Application, chat_id: int, text: str, image=No
     if image is None:
         await _send_parts(app, int(chat_id), display_text)
         return
-    image.seek(0)
-    if briefing_delivery._telegram_len(display_text) <= 1000:
-        await app.bot.send_photo(chat_id=int(chat_id), photo=image, caption=display_text)
-        return
-    await app.bot.send_photo(chat_id=int(chat_id), photo=image,
-                             caption="📖 Аналитика · не торговый сигнал · текст следующим сообщением")
-    await _send_parts(app, int(chat_id), display_text)
+    await _photo_with_text(app, chat_id, image, display_text,
+                           "📖 Аналитика · не торговый сигнал · текст следующим сообщением")
 
 
 # Stage41: sources that always have their own chart; a card without one is logged.
@@ -2877,6 +2903,14 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                     module_alerts.append((1 if structural else 3, text))
             except Exception:
                 scan_stats.note_fail("patterns"); log.exception("Ошибка сканера паттернов")
+            # Stage45: M15 entry refinement of ALREADY delivered H1/H4 pattern
+            # cards. Not a new source: it bypasses admission and never votes.
+            try:
+                import pattern_entry_m15
+                for text in pattern_entry_m15.process(market):
+                    await _send_parts(context.application, int(chat_id), text)
+            except Exception:
+                log.exception("PATTERN_M15_PROCESS_FAILED")
 
         memory_scan_stage8.mark("patterns")
         # One admission route for ALL 26 detector sources, including mandatory
@@ -3439,6 +3473,13 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                     and source_image is None):
                 log.warning("PATTERN_ALERT_IMAGE_UNAVAILABLE pair=%s source=original_pattern", pair)
             await _deliver_trade_card(context.application, int(chat_id), text, source_image)
+            # Stage45b: every delivered trade card (Killer, OB, Levels, QM …) gets
+            # the same H4 → card → M15 entry watch. Patterns register themselves.
+            try:
+                import pattern_entry_m15
+                pattern_entry_m15.register_from_card(source_text, market)
+            except Exception:
+                log.exception("PATTERN_M15_REGISTER_CARD_FAILED pair=%s", pair)
             if patterns is not None and "🧩 ПАТТЕРН ПОДТВЕРЖДЁН" in source_text:
                 # Pattern state/cache is keyed by the original detector text. The
                 # displayed primary may be enriched/combined by signal_context/CPI.

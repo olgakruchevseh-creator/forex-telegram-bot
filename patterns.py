@@ -2041,6 +2041,15 @@ def image_for_alert(text: str) -> io.BytesIO | None:
 def mark_card_delivered(text: str) -> None:
     """Commit a pattern event only after successful Telegram delivery."""
     state = _load(); digest = hashlib.sha256((text or "").encode()).hexdigest()[:20]
+    # Stage45: the delivered H1/H4 card starts an M15 entry watch. Context only:
+    # a failure here can never block the acknowledgement below.
+    card = _PENDING_CARDS.get(text)
+    if card and getattr(cfg, "PATTERN_M15_ENTRY_MODE", "observe") != "off":
+        try:
+            import pattern_entry_m15
+            pattern_entry_m15.register(card[0], card[1], card[2])
+        except Exception:
+            log.exception("PATTERN_M15_REGISTER_FAILED")
     item = (state.get("pending") or {}).pop(digest, None)
     if item:
         state.setdefault("sent", {})[item["key"]] = item.get("dt") or item["key"]
