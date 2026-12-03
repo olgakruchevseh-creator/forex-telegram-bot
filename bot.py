@@ -1852,10 +1852,14 @@ def _source_image_for(text: str, source_text: str):
     return None
 
 
-async def _send_parts_reply(app: Application, chat_id: int, text: str, reply_to: int) -> None:
-    """Stage44: full card as a reply to its photo, so text and chart stay linked."""
+async def _send_parts_reply(app: Application, chat_id: int, text: str, reply_to: int) -> bool:
+    """Stage44/46: full card as a reply to its photo, so text and chart stay linked.
+
+    Returns True when every part reached Telegram (as a reply, or — when the
+    reply itself is refused — as a plain message right after the photo)."""
     from telegram import ReplyParameters
     text = localize_telegram(text)
+    ok = True
     for part in briefing.split_telegram(text):
         try:
             msg = await app.bot.send_message(
@@ -1867,40 +1871,81 @@ async def _send_parts_reply(app: Application, chat_id: int, text: str, reply_to:
         except TypeError:
             # Test doubles / older clients without reply_parameters.
             await send(app, int(chat_id), part)
+        except Exception:
+            # The photo is already in the chat: never let a failed reply make
+            # the whole card look undelivered (that would resend the photo).
+            log.exception("CARD_REPLY_FAILED reply_to=%s", reply_to)
+            try:
+                await send(app, int(chat_id), part)
+            except Exception:
+                log.exception("CARD_REPLY_FALLBACK_FAILED reply_to=%s", reply_to)
+                ok = False
+    return ok
 
 
-async def _photo_with_text(app: Application, chat_id: int, image, display_text: str, stub: str) -> None:
-    """One photo + its card. ≤1000 UTF-16: full caption. Longer: compact caption
-    with the decision lines, and the complete card as a reply to the photo."""
+def _thread_enabled() -> bool:
+    return bool(getattr(cfg, "STAGE46_ONE_THREAD", True))
+
+
+async def _photo_with_text(app: Application, chat_id: int, image, display_text: str, stub: str,
+                           companion_text: str | None = None) -> bool:
+    """One photo + its card.
+
+    Stage46 (one signal = one thread): photo with a short decision caption and
+    ONE reply carrying the details not already in the caption plus the
+    Navigator escort. Returns True when ``companion_text`` was delivered inside
+    that reply (the caller then skips the separate Navigator message)."""
     image.seek(0)
+    nav_display = localize_telegram(companion_text) if companion_text else None
     # Telegram counts UTF-16 units, not Python codepoints (emoji = 2 units).
-    if briefing_delivery._telegram_len(display_text) <= 1000:
+    if nav_display is None and briefing_delivery._telegram_len(display_text) <= 1000:
         await app.bot.send_photo(chat_id=int(chat_id), photo=image, caption=display_text)
-        return
-    compact = None
-    if getattr(cfg, "STAGE44_COMPACT_PHOTO_CAPTION", True):
+        return False
+    caption = reply = None
+    if _thread_enabled():
         try:
-            compact = card_caption.compact_caption(display_text)
+            built = card_caption.build_thread(display_text, nav_display)
+            if built:
+                caption, reply = built
+        except Exception:
+            log.exception("STAGE46_THREAD_BUILD_FAILED")
+    if caption is None and getattr(cfg, "STAGE44_COMPACT_PHOTO_CAPTION", True):
+        try:
+            caption = card_caption.compact_caption(display_text)
         except Exception:
             log.exception("STAGE44_COMPACT_CAPTION_FAILED")
-    message = await app.bot.send_photo(chat_id=int(chat_id), photo=image, caption=compact or stub)
+    if reply is None:
+        reply = display_text + (("\n\n" + nav_display) if nav_display else "")
+    message = await app.bot.send_photo(chat_id=int(chat_id), photo=image, caption=caption or stub)
     mid = getattr(message, "message_id", None)
-    log.info("CARD_PHOTO_SPLIT len=%d compact=%s reply_to=%s",
-             briefing_delivery._telegram_len(display_text), bool(compact), mid)
+    log.info("CARD_PHOTO_SPLIT len=%d compact=%s thread=%s navigator_inline=%s reply_to=%s",
+             briefing_delivery._telegram_len(display_text), bool(caption), _thread_enabled(),
+             bool(nav_display), mid)
     if mid is not None and getattr(cfg, "STAGE44_DETAILS_AS_REPLY", True):
-        await _send_parts_reply(app, int(chat_id), display_text, int(mid))
+        delivered = await _send_parts_reply(app, int(chat_id), reply, int(mid))
     else:
-        await _send_parts(app, int(chat_id), display_text)
+        await _send_parts(app, int(chat_id), reply)
+        delivered = True
+    return bool(nav_display) and delivered
 
 
-async def _deliver_trade_card(app: Application, chat_id: int, text: str, image=None) -> None:
-    """Единственный выход торговой карточки в Telegram."""
+async def _deliver_trade_card(app: Application, chat_id: int, text: str, image=None,
+                              companion_text: str | None = None) -> bool:
+    """Единственный выход торговой карточки в Telegram.
+
+    Stage46: when ``companion_text`` (the frozen Navigator card) is given, it is
+    delivered in the same thread. Returns True in that case."""
     display_text = format_trade_card(localize_telegram(text))
     if image is not None:
-        await _photo_with_text(app, chat_id, image, display_text,
-                               "📊 Сценарий подтверждён · полный разбор следующим сообщением")
-        return
+        return await _photo_with_text(app, chat_id, image, display_text,
+                                      "📊 Сценарий подтверждён · полный разбор ответом на это фото",
+                                      companion_text=companion_text)
+    if companion_text:
+        await _send_parts(app, int(chat_id), display_text.rstrip() + "\n\n"
+                          + localize_telegram(companion_text))
+        return True
     await _send_parts(app, int(chat_id), display_text)
+    return False
 
 
 async def _deliver_observation_card(app: Application, chat_id: int, text: str, image=None) -> None:
@@ -2003,11 +2048,25 @@ async def _flush_source_outbox(app: Application, chat_id: int, state: dict) -> N
     log.warning("UNIFIED_OUTBOX_DIRECT_FLUSH_BLOCKED")
 
 
+def _navigator_key(text: str, event_id: str = "") -> str:
+    return f"NAV:{event_id}" if event_id else hashlib.sha256(text.encode()).hexdigest()[:24]
+
+
+def _mark_navigator_inline_delivered(state: dict, text: str, event_id: str = "") -> None:
+    """Stage46: Navigator went out inside the signal thread — same bookkeeping
+    as _flush_navigator_outbox after a successful send, without a 2nd message."""
+    signal_navigator.mark_delivered(text)
+    registry = state.setdefault("navigator_event_ids", {})
+    registry[_navigator_key(text, event_id)] = time.time()
+    if len(registry) > 1200:
+        state["navigator_event_ids"] = dict(sorted(registry.items(), key=lambda kv: kv[1])[-900:])
+
+
 def _enqueue_navigator(state: dict, text: str, event_id: str = "") -> None:
     """One Navigator launch per source market event, with durable retry semantics."""
     if not text:
         return
-    nav_key = f"NAV:{event_id}" if event_id else hashlib.sha256(text.encode()).hexdigest()[:24]
+    nav_key = _navigator_key(text, event_id)
     if nav_key in (state.get("navigator_event_ids") or {}):
         return
     outbox = state.setdefault("navigator_outbox", [])
@@ -2903,14 +2962,15 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                     module_alerts.append((1 if structural else 3, text))
             except Exception:
                 scan_stats.note_fail("patterns"); log.exception("Ошибка сканера паттернов")
-            # Stage45: M15 entry refinement of ALREADY delivered H1/H4 pattern
-            # cards. Not a new source: it bypasses admission and never votes.
-            try:
-                import pattern_entry_m15
-                for text in pattern_entry_m15.process(market):
-                    await _send_parts(context.application, int(chat_id), text)
-            except Exception:
-                log.exception("PATTERN_M15_PROCESS_FAILED")
+        # Stage45: M15 entry refinement of ALREADY delivered H1/H4 cards. Not a
+        # new source: it bypasses admission and never votes. Stage46: runs even
+        # when the Patterns scanner is off, because 45b watches cards of ALL modules.
+        try:
+            import pattern_entry_m15
+            for text in pattern_entry_m15.process(market):
+                await _send_parts(context.application, int(chat_id), text)
+        except Exception:
+            log.exception("PATTERN_M15_PROCESS_FAILED")
 
         memory_scan_stage8.mark("patterns")
         # One admission route for ALL 26 detector sources, including mandatory
@@ -3472,7 +3532,8 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             if (patterns is not None and "🧩 ПАТТЕРН ПОДТВЕРЖДЁН" in source_text
                     and source_image is None):
                 log.warning("PATTERN_ALERT_IMAGE_UNAVAILABLE pair=%s source=original_pattern", pair)
-            await _deliver_trade_card(context.application, int(chat_id), text, source_image)
+            navigator_inline = await _deliver_trade_card(context.application, int(chat_id), text, source_image,
+                                                         companion_text=(companion[0] if companion and _thread_enabled() else None))
             # Stage45b: every delivered trade card (Killer, OB, Levels, QM …) gets
             # the same H4 → card → M15 entry watch. Patterns register themselves.
             try:
@@ -3630,9 +3691,14 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                 # Регистрируем маршрут ДО Telegram: lifecycle не зависит от сетевой
                 # отправки карточки и сможет сообщить TR1/TR2/TR3/отмену позже.
                 signal_navigator.register_card(nav_text, nav_sources, closed_dt)
-                _enqueue_navigator(state, nav_text, source_event_id)
-                save_state(state)
-                await _flush_navigator_outbox(context.application, int(chat_id), state, market)
+                if navigator_inline:
+                    # Stage46: already delivered inside the signal thread.
+                    _mark_navigator_inline_delivered(state, nav_text, source_event_id)
+                    save_state(state)
+                else:
+                    _enqueue_navigator(state, nav_text, source_event_id)
+                    save_state(state)
+                    await _flush_navigator_outbox(context.application, int(chat_id), state, market)
                 if pair and direct_side:
                     state.setdefault("last_signals", {})[f"{pair}:{direct_side}"] = time.time()
                 state.setdefault("last_setups", {})[f"{pair}:{direct_side}:{signal_context.source_name(source_text).strip().upper()}"] = time.time()

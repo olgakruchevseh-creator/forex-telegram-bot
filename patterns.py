@@ -1609,6 +1609,11 @@ def _fmt(symbol: str, p: Pattern, context_side: str = "", news_note: str = "", b
         *([f"Цена закрытия: {close_price}"] if close_price else []),
         *figure_line,
         f"Ключевой уровень: {price}",
+        # Stage46b: a candle figure is broken by a close beyond its own extreme;
+        # Navigator lifecycle already cancels there (Ключевой уровень), now the
+        # card says it explicitly.
+        *([f"Отмена: закрытие {p.tf} {'ниже' if p.side == 'LONG' else 'выше'} {price} (экстремум свечной фигуры)"]
+          if p.name in CANDLE_PATTERN_NAMES else []),
         *([geometry_line] if geometry_line else []),
         *( [f"Новости: {news_note}"] if news_note else [] ),
         "", f"Факт: {p.fact}", f"Что означает: {meaning}.",

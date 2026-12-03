@@ -194,7 +194,7 @@ def test_29d_emoji_caption_length_uses_utf16_units(monkeypatch):
     async def async_record(sink,*args):
         sink.append(('text',args[-1]))
     asyncio.run(bot._deliver_trade_card(FakeApp(), 123, '🧩'*510, BytesIO(b'png')))
-    assert rendered and rendered[0] == '📊 Сценарий подтверждён · полный разбор следующим сообщением'
+    assert rendered and rendered[0] == '📊 Сценарий подтверждён · полный разбор ответом на это фото'
 
 
 def test_29d_fallback_reason_survives_telegram_caption_compression():

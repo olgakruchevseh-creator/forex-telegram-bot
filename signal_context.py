@@ -307,11 +307,11 @@ def _mode_line(ctx: dict, reason: str) -> str:
     if ctx["mode"] == "IMPULSE":
         return (
             "📈 Режим: ИМПУЛЬС по H4\n"
-            f"H4 ZigZag: {zz} · младшие ТФ: {ctx['junior_n']}/3 · сила: {ctx['directed_gap']:+.2f}"
+            f"H4 ZigZag: {zz} · младшие ТФ{(' за ' + str(ctx.get('side'))) if ctx.get('side') else ''}: {ctx['junior_n']}/3 · сила{(' в сторону ' + str(ctx.get('side'))) if ctx.get('side') else ' в сторону сигнала'}: {ctx['directed_gap']:+.2f}"
         )
     return (
         f"↕ Режим: ЛОКАЛЬНОЕ движение\n"
-        f"H4 ZigZag: {zz} · младшие ТФ: {ctx['junior_n']}/3 · сила: {ctx['directed_gap']:+.2f}"
+        f"H4 ZigZag: {zz} · младшие ТФ{(' за ' + str(ctx.get('side'))) if ctx.get('side') else ''}: {ctx['junior_n']}/3 · сила{(' в сторону ' + str(ctx.get('side'))) if ctx.get('side') else ' в сторону сигнала'}: {ctx['directed_gap']:+.2f}"
     )
 
 

@@ -25,7 +25,16 @@ def _clean_side(side: str) -> str:
     return "ЛОНГ" if side.upper() in ("LONG", "ЛОНГ") else "ШОРТ"
 
 
+_PATTERN_NAME_RE = re.compile(r"(?:^|\n)\s*Паттерн:\s*([^\n]+)")
+
+
 def _title(text: str) -> str:
+    # Stage46: a pattern card is named by its figure, not by the generic
+    # «🧩 ПАТТЕРН ПОДТВЕРЖДЁН» banner that every pattern card shares.
+    if "ПАТТЕРН ПОДТВЕРЖДЁН" in text:
+        name = _PATTERN_NAME_RE.search(text)
+        if name and name.group(1).strip():
+            return f"🧩 {name.group(1).strip()}"
     for raw in text.splitlines():
         line = raw.strip()
         if not line or set(line) <= {"━", "─", "-"}:

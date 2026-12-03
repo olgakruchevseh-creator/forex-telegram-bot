@@ -66,6 +66,6 @@ def test_trade_card_photo_then_full_text_as_reply(monkeypatch):
     monkeypatch.setattr(bot, "localize_telegram", lambda x: x)
     card = _long_pattern_card()
     asyncio.run(bot._deliver_trade_card(FakeApp(), 1, card, BytesIO(b"png")))
-    assert sent[0][0] == "photo" and "Паттерн: Двойное дно" in sent[0][1]
+    assert sent[0][0] == "photo" and "Двойное дно" in sent[0][1]  # stage46: in «Основание»
     assert sent[1][0] == "reply" and sent[1][1] == 777
     assert "Факт:" in "".join(item[2] for item in sent[1:])

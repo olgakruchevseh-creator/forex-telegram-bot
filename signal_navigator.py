@@ -937,10 +937,54 @@ def _time_horizon(symbol: str, side: str, by_tf: dict, route: dict, master: dict
     return {"low": low, "high": high, "samples": samples, "end_low": end_low, "end_high": end_high, "label": label}
 
 
+
+_SOURCE_LEVEL_LABELS = (("Отмена / SL", "отмены"), ("Отмена (H1)", "отмены"), ("Отмена (H4)", "отмены"),
+                        ("Уровень отмены", "отмены"), ("Отмена:", "отмены"), ("Ключевой уровень:", "ключевым"))
+
+
+def _ote_beyond_source_level(pe_ctx, side: str, sources) -> tuple[str, float] | None:
+    """(label, level) when the whole OTE zone is past the source invalidation /
+    key level in the losing direction (SHORT: above it, LONG: below it)."""
+    try:
+        lo, hi = float(pe_ctx.ote_low), float(pe_ctx.ote_high)
+    except (TypeError, ValueError, AttributeError):
+        return None
+    if not (lo > 0 and hi > 0):
+        return None
+    for label, word in _SOURCE_LEVEL_LABELS:
+        for text in sources or []:
+            for raw in str(text or "").splitlines():
+                line = re.sub(r"^[^\wА-Яа-яЁё]+", "", raw.strip())
+                if not line.startswith(label) or "гипотез" in line or "ранее подтверждённого" in line:
+                    continue
+                nums = re.findall(r"(?<![\d.])(\d{1,4}\.\d{2,6})(?![\d.])", line.split(":", 1)[-1])
+                if not nums:
+                    continue
+                level = float(nums[0])
+                if (side == "SHORT" and lo > level) or (side == "LONG" and hi < level):
+                    return word, level
+                return None
+    return None
+
+
+def _picture_line(side: str, macro_lines: list[str], zz_h4: str, display_mode: str) -> str:
+    m = re.search(r"(?:совпадают|Согласование) W1/D1/H4/H1:\s*(\d)/4", "\n".join(macro_lines or []))
+    if not m:
+        return ""
+    aligned = int(m.group(1))
+    older = (f"старшее движение {side} ({aligned}/4 ТФ за)" if aligned >= 2 else
+             f"старшие ТФ {side} не подтверждают ({aligned}/4)")
+    wave = {"RANGE": "волна H4 без направления", side: f"волна H4 тоже {side}"}.get(
+        zz_h4, f"волна H4 против ({zz_h4})")
+    return f"📌 Картина: {older} · {wave} · сигнал: {str(display_mode or '').lower()}"
+
 def _time_horizon_lines(h: dict) -> list[str]:
-    lines = [f"⏱ Вероятное окно {h['label']}: ещё {h['low']}–{h['high']} закрытых H1 ({h['low']}–{h['high']} ч)"]
+    # Stage46: a degenerate range («3–3», «18:00–18:00») is printed as one value.
+    span = (f"около {h['low']}" if h['low'] == h['high'] else f"{h['low']}–{h['high']}")
+    lines = [f"⏱ Вероятное окно {h['label']}: ещё {span} закрытых H1 ({span} ч)"]
     if h.get("end_low") and h.get("end_high"):
-        lines.append(f"• Ориентир по времени: {h['end_low']}–{h['end_high']} · Europe/Amsterdam")
+        when = (f"около {h['end_low']}" if h['end_low'] == h['end_high'] else f"{h['end_low']}–{h['end_high']}")
+        lines.append(f"• Ориентир по времени: {when} · Europe/Amsterdam")
     if h.get("samples"):
         lines.append(f"• Статистическая база: {h['samples']} завершённых ZigZag-волн")
     lines.append("• После каждой закрытой H1 окно пересчитывается; истечение окна само по себе не отменяет сценарий")
@@ -1004,7 +1048,7 @@ def _macro_horizon_lines(side: str, by_tf: dict, symbol: str = "") -> list[str]:
         return f"{int(days)} дн." if days.is_integer() else f"{days:.1f} дн."
     stage = dq.state if dq else ("СИЛЬНОЕ HTF-СОГЛАСОВАНИЕ" if aligned >= 3 else "ПЕРЕХОДНЫЙ HTF-КОНТЕКСТ")
     lines = [f"🧭 Горизонт основного направления {side}: ориентировочно {human(low)}–{human(high)}",
-             f"• Стадия: {stage} · согласование W1/D1/H4/H1: {aligned}/4"]
+             f"• Стадия старшего движения {side}: {stage} · совпадают W1/D1/H4/H1: {aligned}/4"]
     if dq:
         lines.append(f"• Эффективность движения: {dq.efficiency:.2f} · зрелость: {dq.trend_age_atr:.2f} ATR")
     if notes:
@@ -1081,7 +1125,8 @@ def format_confirmed(master: dict, route: dict, sources: list[str], reversal: bo
     if character.get("ready"):
         character = dict(character); character["strength_gap"] = round(raw_gap, 4); character["strength_known"] = True
         character = pair_character_matrix.attach_interaction(character, master.get("regime"), (master.get("market") or {}).get(symbol) or master.get("by_tf") or {})
-    character_line = (f"• Характер пары: {character.get('label')} · тренд {character.get('trend_persistence', 0):.0f}/100 · "
+    # Stage46b: this is HOW the pair usually trades (history), not the current trend.
+    character_line = (f"• Характер пары по истории: {character.get('label')} · склонность к тренду {character.get('trend_persistence', 0):.0f}/100 · "
                       f"шум {character.get('noise', 0):.0f}/100" if character.get("ready") else "• Характер пары: статистика накапливается")
     mx = character.get('interaction_matrix') or {}
     if mx.get('ready'):
@@ -1181,7 +1226,7 @@ def format_confirmed(master: dict, route: dict, sources: list[str], reversal: bo
               ("🔄 НАПРАВЛЕНИЕ СМЕНИЛОСЬ" if reversal else ("🧭 НАВИГАТОР · ЧАСТИЧНОЕ СОГЛАСОВАНИЕ" if partial_h1 else "🧭 ПОДТВЕРЖДЁННЫЙ НАВИГАТОР"))))
     zz_h4 = master.get("zigzag_h4", side)
     zz_line = ("• Старший тренд ещё не подтверждён полностью" if local_early else
-               ("• ZigZag H4: нейтрален" if zz_h4 == "RANGE" else
+               ("• Текущая волна H4 (ZigZag): без направления" if zz_h4 == "RANGE" else
                 (f"• ZigZag H4: {side}" if zz_h4 == side else
                  (f"• ZigZag H4: {zz_h4} · текущее {side} — локальный уклон внутри боковика, не направленный откат"
                   if nondirectional_regime else
@@ -1215,7 +1260,15 @@ def format_confirmed(master: dict, route: dict, sources: list[str], reversal: bo
     try:
         pe_ctx = precision_entry.analyze(master.get("symbol", ""), side, master.get("by_tf") or {}, sources)
         if pe_ctx.available:
-            lines.append(f"• {precision_entry.describe(pe_ctx)}")
+            pe_line = f"• {precision_entry.describe(pe_ctx)}"
+            beyond = _ote_beyond_source_level(pe_ctx, side, sources)
+            if beyond:
+                # Stage46: an OTE retrace that lies past the card's own
+                # invalidation/key level is not an entry for THIS signal.
+                pe_line += (f" · ⚠️ зона за уровнем {beyond[0]} сигнала "
+                            f"({movement_progress._price(master.get('symbol', ''), beyond[1])}) — "
+                            "для этой карточки не вход")
+            lines.append(pe_line)
     except Exception:
         log.exception("PRECISION_ENTRY_NAVIGATOR_SKIPPED symbol=%s", master.get("symbol", ""))
     try:
@@ -1253,7 +1306,15 @@ def format_confirmed(master: dict, route: dict, sources: list[str], reversal: bo
         if route.get("pivot_inside"):
             lines.append("• 📍 Цена уже находится внутри ожидаемой Pivot-зоны; потенциал текущего движения ограничен")
     horizon = _time_horizon(master["symbol"], side, master.get("by_tf") or {}, route, master)
-    lines.extend(["", *_time_horizon_lines(horizon), *_macro_horizon_lines(side, master.get("by_tf") or {}, master.get("symbol") or "")])
+    macro_lines = _macro_horizon_lines(side, master.get("by_tf") or {}, master.get("symbol") or "")
+    lines.extend(["", *_time_horizon_lines(horizon), *macro_lines])
+    # Stage46b: one plain sentence that reconciles the different «trend» words
+    # (older-TF move, current H4 wave, this signal) before the detail lines.
+    summary = _picture_line(side, macro_lines, zz_h4, display_mode)
+    if summary:
+        at = next((i for i, l in enumerate(lines) if l.startswith("Режим:")), None)
+        if at is not None:
+            lines.insert(at + 1, summary)
     targets = route.get("targets") or [{"price": route["target"], "tf": route["target_tf"]}]
     final_fact = ("Факт: подтверждённое событие исходного модуля принято Навигатором; таймфреймы, сила валют и ZigZag показаны как контекст сопровождения, а не как повторный запрет."
                   if source_accepted else
@@ -1283,7 +1344,8 @@ def format_confirmed(master: dict, route: dict, sources: list[str], reversal: bo
     lines.extend([
         f"Общий маршрут до {route.get('final_target_name', 'TR1')} пройден: {route['progress']}%",
         f"Путь от старта до TR1 пройден: {route.get('tr1_progress', route['progress'])}%",
-        f"Осталось до TR1: {route['remaining']}%", "",
+        f"Осталось до TR1: {route['remaining']}%",
+        *_rr_card_lines(master.get("symbol", ""), side, route, targets, sources), "",
         f"Оценка: {assessment}",
         final_fact,
         "Цели Навигатора рассчитаны отдельно от целей исходного модуля (в том числе Killer); TR1 этих двух карточек может различаться.",
@@ -1293,6 +1355,53 @@ def format_confirmed(master: dict, route: dict, sources: list[str], reversal: bo
     return "\n".join(lines)
 
 
+
+
+def _risk_reward(symbol: str, side: str, entry: float, tr1: float, sources) -> dict | None:
+    """Stage46b: distance to the source invalidation vs distance to Navigator TR1.
+
+    The invalidation is the SAME level the lifecycle cancels at
+    (_source_invalidation: zone far edge / key level). None when unknown."""
+    try:
+        inval = float(_source_invalidation(list(sources or []), side) or 0.0)
+        entry, tr1 = float(entry), float(tr1)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not (inval > 0 and entry > 0 and tr1 > 0):
+        return None
+    direction = 1 if side == "LONG" else -1
+    risk = (entry - inval) * direction
+    reward = (tr1 - entry) * direction
+    pip = 0.01 if "JPY" in (symbol or "") else 0.0001
+    return {"invalidation": inval, "risk": risk, "reward": reward,
+            "risk_pips": risk / pip, "reward_pips": reward / pip,
+            "rr": (reward / risk) if risk > 0 else 0.0, "beyond": risk <= 0}
+
+
+def _rr_gate_mode(source_text: str) -> str:
+    """enforce / observe / off for this source (config FINAL_RR_GATE_*)."""
+    mode = str(getattr(cfg, "FINAL_RR_GATE_MODE", "enforce") or "off").lower()
+    if mode not in ("enforce", "observe", "off"):
+        return "off"
+    enforced = tuple(getattr(cfg, "FINAL_RR_ENFORCE_SOURCES", ("ПАТТЕРН ПОДТВЕРЖДЁН",)))
+    if mode == "enforce" and enforced and not any(tag in (source_text or "") for tag in enforced):
+        return "observe"
+    return mode
+
+
+def _rr_card_lines(symbol: str, side: str, route: dict, targets: list, sources) -> list[str]:
+    try:
+        rr = _risk_reward(symbol, side, route.get("current"), targets[0]["price"], sources)
+    except (KeyError, IndexError, TypeError):
+        rr = None
+    if not rr:
+        return []
+    px = movement_progress._price(symbol, rr["invalidation"])
+    if rr["beyond"]:
+        return [f"⚖️ Цена уже за уровнем отмены {px} — вход не актуален"]
+    mark = "" if rr["rr"] >= float(getattr(cfg, "FINAL_MIN_RR_TR1", 1.0)) else " ⚠️ цель ближе отмены"
+    return [f"⚖️ До отмены {px}: {rr['risk_pips']:.1f} п. · до TR1: {rr['reward_pips']:.1f} п. · "
+            f"RR {rr['rr']:.2f}{mark}"]
 
 def validate_final_trade_route(source_text: str, market: dict, companion) -> dict:
     """Mandatory last-mile execution check on the EXACT Navigator card.
@@ -1355,6 +1464,22 @@ def validate_final_trade_route(source_text: str, market: dict, companion) -> dic
                 "h1_open_dt": str(h1[-1].dt)}
     if effective > limit:
         return verdict(False, "final_tr1_progress_late", **evidence)
+    # Stage46b: a target closer than the invalidation is not a trade.
+    rr_mode = _rr_gate_mode(source_text)
+    if rr_mode != "off":
+        rr = _risk_reward(pair, side, current, prices[0], [source_text])
+        if rr:
+            evidence.update({"rr_tr1": round(rr["rr"], 3), "invalidation": rr["invalidation"],
+                             "risk_pips": round(rr["risk_pips"], 1), "reward_pips": round(rr["reward_pips"], 1)})
+            minimum = float(getattr(cfg, "FINAL_MIN_RR_TR1", 1.0))
+            reason = ("final_beyond_invalidation" if rr["beyond"] else
+                      ("final_rr_too_low" if rr["rr"] < minimum else ""))
+            if reason:
+                log.info("FINAL_RR_%s pair=%s side=%s rr=%.2f risk=%.1f reward=%.1f mode=%s",
+                         "BLOCK" if rr_mode == "enforce" else "OBSERVE", pair, side, rr["rr"],
+                         rr["risk_pips"], rr["reward_pips"], rr_mode)
+                if rr_mode == "enforce":
+                    return verdict(False, reason, **evidence)
     # Two source events for the same still-active route are one trading idea,
     # not two fresh Telegram entries. Lifecycle updates remain independent.
     active = (_load().get("active") or {}).get(pair) or {}

@@ -65,3 +65,193 @@ def compact_caption(text: str, limit: int = CAPTION_LIMIT) -> str | None:
         return None
     caption = "\n".join(out + ["", TAIL])
     return caption if size(caption) <= limit else None
+
+
+# ───────────── Stage46: one signal = one Telegram thread ─────────────
+#
+# Before: photo (compact caption) → reply with the WHOLE card, repeating every
+# caption line → a separate, unlinked Navigator message. Three pieces, half of
+# the facts printed twice, the Navigator floating on its own.
+# Now: photo with a short decision caption (incl. Navigator quality, status and
+# targets) and ONE reply with what the caption does not already say: the
+# detector facts, neighbour context and the Navigator escort. Presentation only:
+# the original texts (journal, Navigator lifecycle, hashes) are not changed.
+
+THREAD_TAIL = "⤵️ Разбор и сопровождение — ответом на это фото"
+
+_BUNDLE_PRIORITY = (
+    "Killer Score:", "🕐 Время закрытия:", "Время закрытия:", "Цена закрытия:",
+    "Цена подтверждения:", "Вход:", "Вход CE", "Ключевой уровень:", "Опоры фигуры:",
+    "Старшая фигура:", "Роль:", "Предел отката:", "Отмена", "TR1:", "TR2:", "TR3:",
+    "RR до TR1", "Новости:", "⚠️ Конфликт",
+)
+# Already said by the «⚡ РЕШЕНИЕ» header.
+_HEADER_FACTS = ("Пара:", "💱 Пара:", "Направление", "Паттерн:", "Таймфрейм:", "TF:")
+_NAV_TO_CAPTION = ("💪 Качество:", "📈 Уверенность модели:", "Статус Навигатора:")
+_NAV_DROP = ("💱 Пара:", "Направление:") + _NAV_TO_CAPTION
+_NAV_DISCLAIMERS = ("Цели Навигатора рассчитаны отдельно", "Процент показывает долю пути")
+_NAV_NOTE = "ℹ️ Цели Навигатора считаются отдельно от целей модуля; это ориентир, не гарантия движения."
+
+
+def _is_sep(line: str) -> bool:
+    s = line.strip()
+    return bool(s) and set(s) <= {"━", "─", "-"}
+
+
+def _squeeze(lines: list[str]) -> list[str]:
+    """No leading/trailing blanks, never two blanks in a row."""
+    out: list[str] = []
+    for line in lines:
+        if not line.strip():
+            if out and out[-1] != "":
+                out.append("")
+            continue
+        out.append(line.rstrip())
+    while out and out[-1] == "":
+        out.pop()
+    return out
+
+
+def _split_header(text: str) -> tuple[list[str], list[str]]:
+    lines = (text or "").splitlines()
+    if "ДЕТАЛИ" in lines:
+        cut = lines.index("ДЕТАЛИ")
+        return [l.strip() for l in lines[:cut] if l.strip() and not _is_sep(l)], lines[cut + 1:]
+    return [], lines
+
+
+def _value(line: str) -> str:
+    return line.split(":", 1)[1].strip() if ":" in line else ""
+
+
+def _nav_targets(nav_lines: list[str]) -> list[str]:
+    import re
+    out = []
+    for line in nav_lines:
+        s = line.strip().lstrip("• ").strip()
+        if re.match(r"TR\d", s):
+            out.append("🎯 " + re.sub(r"\s*·\s*на \d+% общего маршрута", "", s))
+    return out
+
+
+def _nav_section(nav: str, caption: set[str]) -> list[str]:
+    import re
+    raw = [l for l in (nav or "").splitlines()]
+    body = [l for l in raw if not _is_sep(l)]
+    title = next((l.strip() for l in body if l.strip()), "")
+    out: list[str] = [title] if title else []
+    values = {}
+    for line in body:
+        s = line.strip()
+        m = re.match(r"(Общий маршрут до TR1 пройден|Путь от старта до TR1 пройден|Начало маршрута H1|Текущая цена):\s*(.+)", s)
+        if m:
+            values[m.group(1)] = m.group(2).strip()
+    targets = _nav_targets(body)
+    single_target = len(targets) <= 1
+    seen_title = False
+    for line in body:
+        s = line.strip()
+        if not seen_title and s == title:
+            seen_title = True
+            continue
+        if s.startswith(_NAV_DROP) or s.startswith(_NAV_DISCLAIMERS) or s in caption:
+            continue
+        # The targets are in the caption; keep the ladder only when it has stages.
+        if single_target and (s == "🎯 Цели маршрута:" or re.match(r"•\s*TR\d", s)):
+            continue
+        if s.startswith("Путь от старта до TR1 пройден") and \
+                values.get("Путь от старта до TR1 пройден") == values.get("Общий маршрут до TR1 пройден"):
+            continue
+        if s.startswith("Текущая цена:") and values.get("Текущая цена") == values.get("Начало маршрута H1"):
+            continue
+        if s.startswith("Начало маршрута H1:") and values.get("Текущая цена") == values.get("Начало маршрута H1"):
+            line = f"{s} (это и текущая цена)"
+        out.append(line)
+    if any(s.strip().startswith(_NAV_DISCLAIMERS) for s in body):
+        out.extend(["", _NAV_NOTE])
+    return _squeeze(out)
+
+
+def build_thread(display_text: str, nav_text: str | None = None,
+                 limit: int = CAPTION_LIMIT) -> tuple[str, str] | None:
+    """(photo caption ≤ limit, reply text) for one signal, or None when the
+    card has no recognisable structure (the caller then uses the old path)."""
+    if not display_text:
+        return None
+    size = briefing_delivery._telegram_len
+    header, body = _split_header(display_text)
+    nav_lines = (nav_text or "").splitlines()
+    header_blob = "\n".join(header)
+
+    picked: list[str] = []
+    if not header:
+        # No decision header: pair and side must still be on the photo.
+        picked += [l.strip() for l in body if l.strip().startswith(_HEADER_FACTS[:3])][:2]
+    for line in body:
+        s = line.strip()
+        if not s or _is_sep(s):
+            continue
+        if s.startswith(_BUNDLE_PRIORITY) and s not in picked:
+            picked.append(s)
+    if not header and len(picked) < 2:
+        return None
+
+    quality = [l.strip() for l in nav_lines if l.strip().startswith(_NAV_TO_CAPTION)]
+    qline = ""
+    q = next((_value(l) for l in quality if l.startswith("💪 Качество:")), "")
+    c = next((_value(l) for l in quality if l.startswith("📈 Уверенность модели:")), "")
+    if q or c:
+        qline = "💪 " + " · ".join(x for x in (f"Качество {q}" if q else "", f"уверенность модели {c}" if c else "") if x)
+    status = next((l for l in quality if l.startswith("Статус Навигатора:")), "")
+    targets = [] if any(p.startswith("TR1:") for p in picked) else _nav_targets(nav_lines)
+    # Stage46b: risk/reward line of the Navigator belongs on the photo.
+    targets += [l.strip() for l in nav_lines if l.strip().startswith("⚖️")][:1]
+
+    blocks = [header, [qline, status], picked + targets]
+    out: list[str] = []
+    for block in blocks:
+        block = [l for l in block if l]
+        if not block:
+            continue
+        if out:
+            out.append("")
+        for line in block:
+            candidate = "\n".join(out + [line, "", THREAD_TAIL])
+            if size(candidate) > limit:
+                continue  # whole facts only, never a cut line
+            out.append(line)
+    out = _squeeze(out)
+    if not out:
+        return None
+    caption = "\n".join(out + ["", THREAD_TAIL])
+    if size(caption) > limit:
+        return None
+    in_caption = {l.strip() for l in out if l.strip()}
+
+    # Reply: the card body minus what the caption already says, then Navigator.
+    # The module banner («🧩 ПАТТЕРН ПОДТВЕРЖДЁН», «🧱 РЕТЕСТ ORDER BLOCK» …) is
+    # already the «Основание» of the header: skip its first occurrence.
+    banner = next((l.strip() for l in body if l.strip() and not _is_sep(l)), "")
+    if ":" in banner:
+        banner = ""
+    details: list[str] = []
+    banner_skipped = False
+    for line in body:
+        s = line.strip()
+        if _is_sep(s):
+            continue
+        if banner and not banner_skipped and s == banner:
+            banner_skipped = True
+            continue
+        if s in in_caption:
+            continue
+        if s.startswith(_HEADER_FACTS) and (s.startswith(("Пара:", "💱 Пара:", "Направление"))
+                                            or (_value(s) and _value(s) in header_blob)):
+            continue
+        details.append(line)
+    side_pair = header[0].split(":", 1)[1].strip() if header and ":" in header[0] else ""
+    reply = ["📋 РАЗБОР" + (f" · {side_pair}" if side_pair else "")]
+    reply += _squeeze(details) or ["(все факты карточки — в подписи к фото)"]
+    if nav_text:
+        reply += ["", "━━━━━━━━━━━━━━━━━━"] + _nav_section(nav_text, in_caption)
+    return caption, "\n".join(_squeeze(reply))

@@ -306,7 +306,7 @@ def test_bot_wiring_observe_only():
     src = inspect.getsource(bot)
     i_check = src.index("notification_guard.check(state, pair, direct_side, noise_text,")
     i_enqueue = src.index("_enqueue_source(state, source_text, source_ids.get(source_text)")
-    i_deliver = src.index("await _deliver_trade_card(context.application, int(chat_id), text, source_image)")
+    i_deliver = src.index("await _deliver_trade_card(context.application, int(chat_id), text, source_image")
     i_remember = src.index("notification_guard.remember(state, pair, direct_side, noise_source, noise_text,")
     assert i_check < i_enqueue < i_deliver < i_remember
     assert "and notification_guard.enforce():" in src
