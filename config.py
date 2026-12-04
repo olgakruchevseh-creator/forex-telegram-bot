@@ -1094,7 +1094,7 @@ KILLER_SCORE_THRESHOLD = 84
 # the pair are checked for HIGH-impact events.
 KILLER_NEWS_GUARD_ENABLED = True
 KILLER_NEWS_BLOCK_BEFORE_MINUTES = 120
-KILLER_NEWS_BLOCK_AFTER_MINUTES = 30
+KILLER_NEWS_BLOCK_AFTER_MINUTES = 90  # Stage49: после NFP/ФРС рынок дёргается 1–2 часа (было 30)
 KILLER_MIN_FAMILIES = 5
 KILLER_CHART_IMAGES_ENABLED = True
 # Memory of confirmed families survives Railway restarts when STATE_DIR is set.
@@ -1963,3 +1963,16 @@ STAGE48_TIER_LINE_ALWAYS = True         # в журнале всегда стр�
 STAGE48_KILLER_ORIGIN_LINE = True       # журнал: какие семейства пришли из карточек модулей, какие только из Hunter
 STAGE48_JOURNAL_REAL_PROGRESS = True    # журнал: «ранний вход/остаток 100%» больше не берётся из маршрута Навигатора, который всегда начинается с 0%
 STAGE49_MODULE_FUNNEL = True            # дневная воронка по каждому модулю: нашёл → H1 → фильтры → отправлено + причина остановки
+
+
+# ── ЭТАП 49 (Claude, 04.12.2026) — разбор KILLER-3 AUD/USD SHORT 12:00 ────────
+# Карточка вышла в 12:00 (Amsterdam), а в 14:30 был NFP — внутри окна оценки 6H1.
+# Уровень отмены 0.65746 стоял ВНУТРИ своей же зоны Levels/POC 0.65700–0.65815:
+# обычный ретест зоны, давшей сценарий, отменял его. Пара НЕ перевёрнута.
+STAGE49_NEWS_HORIZON = True
+KILLER_TIER_NEWS_HORIZON_MINUTES = 360   # KILLER-3/4/5: HIGH-новость в ближайшие 6 H1 -> нет карточки
+KILLER_FULL_NEWS_HORIZON_MINUTES = 240   # полный KILLER: HIGH-новость в ближайшие 4 H1 -> отказ
+STAGE49_TIER_GEOMETRY = True
+STAGE49_TIER_MAX_ZONE_DISTANCE_ATR = 1.0 # цена ушла от зоны семейств дальше 1 ATR -> ждать ретест, не карточка
+STAGE49_TIER_STOP_BUFFER_ATR = 0.25      # отмена переносится за зону семейств + 0.25 ATR
+STAGE49_TIER_MIN_RR_TR1 = 0.6            # после переноса TR1/риск ниже 0.6 -> карточки нет

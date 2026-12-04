@@ -369,15 +369,16 @@ def _shadow_diagnostics(families, fam_best, by_tf, direction, strength, pair):
   return {"shadow_complete":False,"shadow_error":"unavailable"}
 
 
-def _news_guard(pair, events=None, now_utc=None):
- """Hard veto for NEW KILLER entries around HIGH-impact news on either pair currency."""
+def _news_guard(pair, events=None, now_utc=None, before_minutes=None):
+ """Hard veto for NEW KILLER entries around HIGH-impact news on either pair currency.
+ Stage49: before_minutes widens the forward window to the scenario horizon."""
  if not getattr(cfg,"KILLER_NEWS_GUARD_ENABLED",True):
   return {"blocked":False}
  try: base,quote=pair.split("/")
  except ValueError: return {"blocked":False}
  now=now_utc or datetime.now(timezone.utc)
- before=int(getattr(cfg,"KILLER_NEWS_BLOCK_BEFORE_MINUTES",120))
- after=int(getattr(cfg,"KILLER_NEWS_BLOCK_AFTER_MINUTES",30))
+ before=int(before_minutes if before_minutes is not None else getattr(cfg,"KILLER_NEWS_BLOCK_BEFORE_MINUTES",120))
+ after=int(getattr(cfg,"KILLER_NEWS_BLOCK_AFTER_MINUTES",90))
  relevant=[]
  for event in events or []:
   if str(getattr(event,"impact","")).upper() != "HIGH": continue
@@ -495,7 +496,53 @@ def _family_marks(families, fam_tf, fam_src, side, structure_ctx, liquidity_ctx,
   marks.append(row)
  return marks
 
-def _tier_verdict(families, fam_tf, result, by_tf, direction):
+def _stop_side_zones(marks, direction, entry):
+ """Stage49: HTF zones/levels of counted families lying on the STOP side
+ (above price for a SHORT, below for a LONG) — where the thesis was born."""
+ out=[]
+ for m in marks or []:
+  if not m.get("htf"): continue
+  z=m.get("zone"); lv=m.get("level")
+  lo,hi=(float(z[0]),float(z[1])) if z else ((float(lv),float(lv)) if lv else (None,None))
+  if lo is None or not (math.isfinite(lo) and math.isfinite(hi)) or lo<=0: continue
+  near=entry if lo<=entry<=hi else (lo if direction<0 else hi)  # edge closest to price
+  if (direction<0 and hi>entry) or (direction>0 and lo<entry):
+   out.append({"family":m.get("family"),"low":lo,"high":hi,"near":near})
+ return out
+
+def _tier_geometry(result, direction):
+ """Stage49 (AUD/USD 04.12.2026 12:00): KILLER-3 SHORT at 0.65611 printed a
+ cancel level 0.65746 INSIDE its own Levels/POC zone 0.65700–0.65815, and the
+ entry sat at the bottom of the sell-off, far below the zones that formed the
+ thesis. A normal retest of the very zone cancelled the scenario.
+ 1) price farther than STAGE49_TIER_MAX_ZONE_DISTANCE_ATR from the nearest
+    stop-side zone -> no card (convergence is AT the zone, not at the low);
+ 2) the cancel level is moved beyond the zone(s) touching the stop corridor
+    (+ buffer) and TR1/risk is recomputed honestly."""
+ entry=float(result.get("entry") or 0); av=float(result.get("atr") or 0)
+ inv=float(result.get("invalidation") or 0); tr=list(result.get("targets") or [])
+ if entry<=0 or av<=0 or not tr: return {"ok":True}
+ zones=_stop_side_zones(result.get("family_marks"),direction,entry)
+ info={"ok":True,"zones":len(zones)}
+ if not zones: return info
+ dist=min(abs(z["near"]-entry) for z in zones)/av
+ info["zone_distance_atr"]=round(dist,2)
+ if dist>float(getattr(cfg,"STAGE49_TIER_MAX_ZONE_DISTANCE_ATR",1.0)):
+  info.update(ok=False,reason="tier_far_from_zone"); return info
+ buf=float(getattr(cfg,"STAGE49_TIER_STOP_BUFFER_ATR",0.25))*av
+ new_inv=inv
+ for z in sorted(zones,key=lambda z:abs(z["near"]-entry)):
+  if direction<0 and z["low"]<=new_inv:   new_inv=max(new_inv,z["high"]+buf)
+  if direction>0 and z["high"]>=new_inv:  new_inv=min(new_inv,z["low"]-buf)
+ if new_inv!=inv:
+  info["invalidation_moved_from"]=inv; info["invalidation"]=new_inv
+ risk=abs(entry-new_inv); rr=abs(tr[0]-entry)/max(1e-12,risk)
+ info["rr_tr1"]=round(rr,2)
+ if rr<float(getattr(cfg,"STAGE49_TIER_MIN_RR_TR1",0.6)):
+  info.update(ok=False,reason="tier_rr_below_min")
+ return info
+
+def _tier_verdict(families, fam_tf, result, by_tf, direction, news_fwd=None):
  """Stage39: KILLER-3/4 observation tier. Only H1-and-higher facts count, and
  H1 AND H4 must both point the same way. M15/M5 inform but never decide."""
  views=result.get("tf_views") or _views(by_tf,direction)
@@ -516,10 +563,25 @@ def _tier_verdict(families, fam_tf, result, by_tf, direction):
   score=max(0,int(round(score-1.5*_ltf_votes(views,direction))))
  if score<need:
   out["tier_reason"]="tier_score_below"; out["tier_score_min"]=need; out["tier_score"]=score; return out
+ # Stage49: an observation is judged on a 6H1 window. HIGH-impact news on
+ # either currency inside that window (NFP 14:30 after a 12:00 card) makes
+ # the TR1/cancel race a news coin-flip, not a test of the convergence.
+ if news_fwd and news_fwd.get("blocked"):
+  out.update(tier_reason="tier_news_in_horizon",tier_news=news_fwd,tier_score=score,tier_score_min=need); return out
+ geo={"ok":True}
+ if getattr(cfg,"STAGE49_TIER_GEOMETRY",True):
+  try: geo=_tier_geometry(result,direction)
+  except Exception:
+   log.exception("KILLER_TIER_GEOMETRY_FAILED"); geo={"ok":True}
+  if not geo.get("ok"):
+   out.update(tier_reason=geo.get("reason"),tier_geometry=geo,tier_score=score,tier_score_min=need); return out
  full=int(getattr(cfg,"KILLER_MIN_FAMILIES",5))
- out.update(tier=min(n,full),tier_reason="ok",tier_score=score,tier_score_min=need,
-            tier_meta={k:result.get(k) for k in ("entry","atr","targets","invalidation","senior","junior",
-                                                  "regime","quality","ohlc","gap","tf_views","ltf_confirmation")})
+ meta={k:result.get(k) for k in ("entry","atr","targets","invalidation","senior","junior",
+                                  "regime","quality","ohlc","gap","tf_views","ltf_confirmation")}
+ if geo.get("invalidation") is not None:
+  meta["invalidation"]=geo["invalidation"]; meta["invalidation_moved_from"]=geo.get("invalidation_moved_from")
+ meta["zone_distance_atr"]=geo.get("zone_distance_atr")
+ out.update(tier=min(n,full),tier_reason="ok",tier_score=score,tier_score_min=need,tier_meta=meta,tier_geometry=geo)
  return out
 
 def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
@@ -543,6 +605,10 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
    families.add(f); fam_best[f]=max(fam_best.get(f,0),_quality(t))
    fam_tf.setdefault(f,set()).add(_tf_of(t))
    fam_src.setdefault(f,[]).append(t)
+ # Stage49: HIGH news inside the scenario horizon (tiers 6H1, full 4H1).
+ news_fwd=None
+ if getattr(cfg,"STAGE49_NEWS_HORIZON",True):
+  news_fwd=_news_guard(pair,events,now_utc,before_minutes=int(getattr(cfg,"KILLER_TIER_NEWS_HORIZON_MINUTES",360)))
  po3_ctx=po3_fvg_context.analyze(pair,side,by_tf,texts)
  # HUNTER scans live market context even when no detector emitted a card this tick.
  # Only already-confirmed shared contexts may become a family; forming/threatened
@@ -660,16 +726,20 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  soft_ok=floor is not None or tier_mode
  def _out(result):
   if floor is None:
+   if result.get("eligible") and not soft and getattr(cfg,"STAGE49_NEWS_HORIZON",True):
+    full_news=_news_guard(pair,events,now_utc,before_minutes=int(getattr(cfg,"KILLER_FULL_NEWS_HORIZON_MINUTES",240)))
+    if full_news.get("blocked"):
+     return {**result,"eligible":False,"reason":"high_impact_news_in_horizon","news_guard":full_news}
    if result.get("eligible") and soft:
     # The full trade verdict stays REJECTED with its original reason.
     rejected={**result,"eligible":False,"reason":soft[0],"full_soft_gates":list(soft)}
-    rejected.update(_tier_verdict(families,fam_tf,result,by_tf,direction))
+    rejected.update(_tier_verdict(families,fam_tf,result,by_tf,direction,news_fwd))
     return rejected
    return result
   nxt=(soft[0] if soft else "eligible") if result.get("eligible") else str(result.get("reason") or "unknown")
   merged={**floor,"shadow_next_gate":nxt,"shadow_next_score":result.get("score")}
   if result.get("eligible"):
-   merged.update(_tier_verdict(families,fam_tf,result,by_tf,direction))
+   merged.update(_tier_verdict(families,fam_tf,result,by_tf,direction,news_fwd))
   return merged
  h1=closed_candles(by_tf.get("H1") or [],60)
  if len(h1)<25:return _out({"eligible":False,"reason":"insufficient_h1","families":families,"trap_review":trap_review,"module_trace":module_trace})
@@ -934,7 +1004,8 @@ def _tier_card(pair, side, meta, market):
  lines+=[f"Балл модели: {meta.get('tier_score')}/100 · порог KILLER-{n}: {meta.get('tier_score_min')} · полного KILLER: {int(getattr(cfg,'KILLER_SCORE_THRESHOLD',84))}",
   f"Цена подтверждения: {px(entry)}",
   f"Ориентир TR1: {px(tr[0])} · TR2: {px(tr[1])}",
-  f"Уровень отмены сценария: {px(float(tm['invalidation']))} · TR1/риск {rr:.2f}",
+  f"Уровень отмены сценария: {px(float(tm['invalidation']))} · TR1/риск {rr:.2f}"
+  +(" · за зоной семейств" if tm.get("invalidation_moved_from") else ""),
   "",
   "Ловушки, новости, поздний вход и исчерпанный маршрут проверены так же, как у полного KILLER.",
   "Это наблюдение, а не вход: сигнал к сделке — полный KILLER или подтверждённая карточка модуля."]

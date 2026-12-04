@@ -36,13 +36,15 @@ def test_killer_news_guard_blocks_high_impact_on_quote_currency():
  assert g["blocked"] and g["currency"]=="CHF"
 
 
-def test_killer_news_guard_respects_120_before_30_after_window():
+def test_killer_news_guard_respects_120_before_90_after_window():  # Stage49: 30 -> 90
  from datetime import datetime, timezone, timedelta
  class E: pass
  now=datetime.now(timezone.utc)
  e=E(); e.impact="HIGH"; e.currency="NZD"; e.title="RBNZ"; e.event_id="nzd"; e.dt_utc=now+timedelta(minutes=121)
  assert not killer_engine._news_guard("NZD/USD",[e],now)["blocked"]
- e.dt_utc=now-timedelta(minutes=31)
+ e.dt_utc=now-timedelta(minutes=89)
+ assert killer_engine._news_guard("NZD/USD",[e],now)["blocked"]
+ e.dt_utc=now-timedelta(minutes=91)
  assert not killer_engine._news_guard("NZD/USD",[e],now)["blocked"]
 
 
