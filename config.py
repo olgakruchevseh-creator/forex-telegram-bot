@@ -945,6 +945,11 @@ MSS_DISPLACEMENT_ATR = 0.85
 MSS_CLOSE_BUFFER_ATR = 0.08
 MSS_MIN_BODY_RATIO = 0.55
 MSS_ALIGN_BONUS = 6
+# Структура: память цепочки CISD -> MSS (в закрытых барах ТФ события) и
+# насколько раньше MSS может стоять CISD. Смена держится, пока цена не вернула
+# уровень MSS; одной свечи (5 минут на M5) больше не хватает и не требуется.
+STRUCTURE_SHIFT_MEMORY_BARS = {"H1": 8, "M15": 16, "M5": 24}
+STRUCTURE_SHIFT_CISD_LEAD_BARS = 6
 MSS_CONFLICT_PENALTY = 7
 
 # Market Regime Controller — weights context, never direction by itself.

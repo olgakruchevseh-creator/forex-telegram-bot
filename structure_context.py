@@ -14,6 +14,10 @@ import mss
 import cisd
 import ohlc_movement
 import zigzag_scanner
+from analysis import closed_candles
+
+_TF_MINUTES = {"D1": 1440, "H4": 240, "H1": 60, "M15": 15, "M5": 5}
+_SHIFT_CACHE: dict = {}
 
 
 @dataclass(frozen=True)
@@ -73,11 +77,17 @@ def _previous_complete_side(labels: list[str]) -> int:
 
 
 
-def _tf_side(sequences: dict, tf: str) -> int:
-    return _pair_side(_labels(sequences.get(tf) or ""))
+def _tf_side(sequences: dict, tf: str, directions: dict | None = None) -> int:
+    side = _pair_side(_labels(sequences.get(tf) or ""))
+    # The base-scale HH/HL pair counts only when the ZigZag scanner's own
+    # 2-of-3 scale ensemble agrees. Otherwise this layer said CONFIRMED LONG
+    # while the scanner (and Master Direction) correctly held RANGE.
+    if side and directions is not None and tf in directions and int(directions[tf] or 0) != side:
+        return 0
+    return side
 
 
-def _hierarchy(sequences: dict) -> tuple[int, str, int, str, int, str, str]:
+def _hierarchy(sequences: dict, directions: dict | None = None) -> tuple[int, str, int, str, int, str, str]:
     """Classify Swing / Substructure / Minor without creating a new vote.
 
     Swing uses the highest readable structural TF (D1 -> H4 -> H1). An
@@ -86,7 +96,7 @@ def _hierarchy(sequences: dict) -> tuple[int, str, int, str, int, str, str]:
     lower structure is deliberately neutral: one failed leg cannot invent a
     reversal.
     """
-    sides = {tf: _tf_side(sequences, tf) for tf in ("D1", "H4", "H1", "M15")}
+    sides = {tf: _tf_side(sequences, tf, directions) for tf in ("D1", "H4", "H1", "M15")}
     swing_tf = next((tf for tf in ("D1", "H4", "H1") if sides[tf]), "")
     swing = sides.get(swing_tf, 0) if swing_tf else 0
     if not swing:
@@ -101,14 +111,87 @@ def _hierarchy(sequences: dict) -> tuple[int, str, int, str, int, str, str]:
     state = "SUBSTRUCTURE" if sub else "MINOR" if minor else "SWING_ONLY"
     return swing, swing_tf, sub, sub_tf, minor, minor_tf, state
 
+def _htf_protected_break(zz: dict, labels: list[str], ref_tf: str, transition: int, by_tf: dict) -> bool | None:
+    """Has price really left the protected swing of the structure being flipped?
+
+    An M5/M15/H1 MSS breaks the protected swing of ITS OWN timeframe. Calling
+    that a shift of the H4/D1 structure was geometrically wrong: the H4/D1
+    protected low/high could still be intact (an internal pullback). The shift
+    of ``ref_tf`` therefore also needs either an already confirmed opposite
+    pivot on ``ref_tf`` (LL in a bullish / HH in a bearish structure) or the
+    last CLOSED H1 beyond the ``ref_tf`` protected swing.  ``None`` = no data.
+    """
+    latest_hi = next((x for x in reversed(labels) if x in _HIGH), "")
+    latest_lo = next((x for x in reversed(labels) if x in _LOW), "")
+    if transition < 0 and latest_lo == "LL":
+        return True
+    if transition > 0 and latest_hi == "HH":
+        return True
+    ext = ((zz.get("last_extremes") or {}).get(ref_tf) or {})
+    level = float(ext.get("low" if transition < 0 else "high") or 0.0)
+    h1 = closed_candles((by_tf or {}).get("H1") or [], 60)
+    if level <= 0 or not h1:
+        return None
+    close = float(h1[-1].close)
+    return close < level if transition < 0 else close > level
+
+
+def _recent_delivery_shift(symbol: str, by_tf: dict, transition: int) -> tuple[str, str] | None:
+    """CISD -> MSS chain that happened recently and is still valid.
+
+    CISD is by design EARLIER than MSS, but both detectors only look at the
+    newest closed bar, so requiring them on the same scan missed ~28% of real
+    CISD->MSS chains and kept SHIFT_CONFIRMED alive for one bar only (5 min on
+    M5), after which the old side came back as THREATENED for days.  Here an
+    MSS within the last few bars of its TF still counts while no later close
+    has reclaimed its level, provided a CISD on the same TF closed on the MSS
+    bar or up to CISD_LEAD bars before it.  Only closed bars, past-only cuts.
+    """
+    tfs = tuple(tf for tf in getattr(cfg, "MSS_TIMEFRAMES", ("H1", "M15", "M5")) if tf in _TF_MINUTES)
+    key = (symbol, transition, tuple((tf, len((by_tf or {}).get(tf) or []),
+                                      str(getattr(((by_tf or {}).get(tf) or [None])[-1], "dt", "")))
+                                     for tf in tfs))
+    if key in _SHIFT_CACHE:
+        return _SHIFT_CACHE[key]
+    memory = dict(getattr(cfg, "STRUCTURE_SHIFT_MEMORY_BARS", {"H1": 8, "M15": 16, "M5": 24}))
+    lead = int(getattr(cfg, "STRUCTURE_SHIFT_CISD_LEAD_BARS", 6))
+    found = None
+    for tf in tfs:
+        bars = closed_candles((by_tf or {}).get(tf) or [], _TF_MINUTES[tf])
+        for k in range(0, int(memory.get(tf, 0)) + 1):
+            cut = len(bars) - k
+            if cut < 30:
+                break
+            m = mss._confirmed_mss({tf: bars[:cut]}, tf, transition)
+            if not m or m.side != transition:
+                continue
+            after = bars[cut:]
+            if any((c.close > m.level) if transition < 0 else (c.close < m.level) for c in after):
+                continue
+            if any((c := cisd._detect({tf: bars[:cut - j]}, tf, transition)) and c.side == transition
+                   for j in range(0, lead + 1) if cut - j >= 24):
+                found = (tf, tf)
+                break
+        if found:
+            break
+    if len(_SHIFT_CACHE) > 512:
+        _SHIFT_CACHE.clear()
+    _SHIFT_CACHE[key] = found
+    return found
+
+
 def analyze_symbol(symbol: str, by_tf: dict, candidate_side: int = 0) -> StructureContext:
     zz = zigzag_scanner.analyze_symbol(symbol, by_tf)
     sequences = zz.get("sequences") or {}
+    directions = zz.get("zigzag_directions")
+    directions = directions if isinstance(directions, dict) else None
     tf = next((x for x in ("H4", "D1", "H1", "M15") if sequences.get(x)), zz.get("tf") or "H4")
     sequence = sequences.get(tf) or zz.get("sequence") or ""
     labels = _labels(sequence)
-    swing_side, swing_tf, sub_side, sub_tf, minor_side, minor_tf, hierarchy_state = _hierarchy(sequences)
+    swing_side, swing_tf, sub_side, sub_tf, minor_side, minor_tf, hierarchy_state = _hierarchy(sequences, directions)
     raw_side = _pair_side(labels)
+    if raw_side and directions is not None and tf in directions and int(directions[tf] or 0) != raw_side:
+        raw_side = 0
     previous = _previous_complete_side(labels)
 
     if raw_side:
@@ -117,13 +200,18 @@ def analyze_symbol(symbol: str, by_tf: dict, candidate_side: int = 0) -> Structu
         side, state = previous, "THREATENED"
     else:
         side, state = 0, "FORMING"
+    ref_tf, ref_labels = tf, labels
 
     # If a higher confirmed swing and an opposite lower structure coexist, the
     # lower move is a SUBSTRUCTURE correction, not an automatic market flip.
     # Keep the controlling swing side until the existing CISD -> MSS/BOS ->
     # OHLC transition chain confirms an actual structural shift.
-    if hierarchy_state == "SUBSTRUCTURE" and swing_side:
+    # A counter-trend H1 leg while the main TF itself is CONFIRMED in the swing
+    # direction (D1 up, H4 up, H1 down) is an ordinary pullback of the main
+    # structure: it stays CONFIRMED and is shown as Substructure only.
+    if hierarchy_state == "SUBSTRUCTURE" and swing_side and not (raw_side == swing_side and sub_tf != tf):
         side, state = swing_side, "THREATENED"
+        ref_tf, ref_labels = swing_tf, _labels(sequences.get(swing_tf) or "")
 
     # A mixed latest HH/LL or LH/HL pair means the old structure is threatened,
     # not that the opposite trade direction is already confirmed.
@@ -137,12 +225,23 @@ def analyze_symbol(symbol: str, by_tf: dict, candidate_side: int = 0) -> Structu
     cisd_ok = mss_ok = ohlc_ok = False
     cisd_tf = mss_tf = ""
     if transition_side:
+        htf_break = _htf_protected_break(zz, ref_labels, ref_tf, transition_side, by_tf)
         cisd_ctx = cisd.analyze_symbol(symbol, by_tf, transition_side)
         cisd_ok = bool(cisd_ctx and cisd_ctx.side == transition_side)
         cisd_tf = cisd_ctx.timeframe if cisd_ctx else ""
         mss_ctx = mss.analyze_symbol(symbol, by_tf, transition_side) if cisd_ok else None
         mss_ok = bool(mss_ctx and mss_ctx.alignment > 0 and mss_ctx.side == transition_side)
         mss_tf = str(getattr(mss_ctx, "timeframe", "") or "") if mss_ok else ""
+        if not (cisd_ok and mss_ok) and htf_break is not False:
+            recent = _recent_delivery_shift(symbol, by_tf, transition_side)
+            if recent:
+                cisd_ok = mss_ok = True
+                cisd_tf, mss_tf = recent
+        if cisd_ok and mss_ok and htf_break is False:
+            # Lower-TF delivery shift inside an intact HTF protected swing:
+            # internal pullback, the structure stays THREATENED.
+            mss_ok = False
+            mss_tf = ""
         if cisd_ok and mss_ok:
             guard = ohlc_movement.guard_event(by_tf, transition_side, 75)
             ohlc_ok = bool(guard.get("allow", True) and not guard.get("weak_reversal"))

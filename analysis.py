@@ -274,11 +274,45 @@ def zigzag(candles: list[Candle], pct: float, min_bars: int, scale: float = 1.0)
         # -> 4), i.e. history is repainted. A quiet window honestly has fewer
         # swings; bias_of() then uses the EMA/ADX phase.
         swings = normalize(0.65)
+    swings = _snap_to_leg_extremes(candles, swings, len(candles) - pivot_bars)
     swings = swings[-12:]
     if swings:
         last = swings[-1]
         swings[-1] = Swing(last.index, last.price, last.kind, final=False)
     return swings
+
+
+def _snap_to_leg_extremes(candles: list[Candle], swings: list[Swing], confirmed_end: int) -> list[Swing]:
+    """Each swing must be the true extreme of its own leg.
+
+    A ±N pivot test can mask the real top/bottom of a leg: when an outside bar
+    or a fast V reversal within N bars carries a higher high (lower low) that
+    belongs to the NEIGHBOUR swing, the real extreme of this leg is not a
+    pivot and a lower point was kept instead (seen: a swing high 12 pips below
+    the actual high between its two lows).  HH/LH labels, protected swings and
+    MSS levels then used a wrong price.
+
+    The search is strictly between the two neighbour swings (never their own
+    bars, whose in-bar order is unknown) and, for the newest swing, only over
+    bars already confirmed by ``pivot_bars`` closed bars to the right - the
+    same causal horizon as the pivot candidates, so no future bar is read.
+    Moving a swing only makes it more extreme, so alternation and the
+    minimum-move threshold to both neighbours still hold.
+    """
+    if len(swings) < 2:
+        return swings
+    out = list(swings)
+    for k, point in enumerate(out):
+        left = out[k - 1].index if k > 0 else point.index - 1
+        right = out[k + 1].index if k + 1 < len(out) else confirmed_end
+        best_i, best_p = point.index, point.price
+        for j in range(left + 1, min(right, len(candles))):
+            value = candles[j].high if point.kind == "high" else candles[j].low
+            if (value > best_p) if point.kind == "high" else (value < best_p):
+                best_i, best_p = j, value
+        if best_i != point.index:
+            out[k] = Swing(best_i, best_p, point.kind, point.final)
+    return out
 
 
 def structure_from_swings(swings: list[Swing]) -> str:
