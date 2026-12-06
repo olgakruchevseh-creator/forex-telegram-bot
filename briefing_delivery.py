@@ -28,6 +28,36 @@ def _stage30_caption_enabled() -> bool:
         return True
 
 
+# Stage56: rows that describe ONE value for the pair. The pair text and the
+# chart caption are built from separate snapshots (the chart uses frozen final
+# OHLC); when both carry e.g. «Текущая зона:» with different statuses, the
+# caption showed one zone with two statuses. Keep the first row only.
+_SINGLE_VALUE_PREFIXES = ("Текущая зона:", "Поддержка:", "Сопротивление:", "Отмена (H1):",
+                          "Состояние:", "Сила:", "Текущее положение:")
+
+
+def _single_value_dedupe(lines: list[str]) -> list[str]:
+    try:
+        import config as cfg
+        if not getattr(cfg, "STAGE56_CAPTION_SINGLE_VALUE_ROWS", True):
+            return lines
+    except Exception:
+        pass
+    seen: dict[str, str] = {}
+    out: list[str] = []
+    for line in lines:
+        key = next((p for p in _SINGLE_VALUE_PREFIXES if line.startswith(p)), None)
+        if key is not None:
+            if key in seen:
+                if seen[key] != line:
+                    log.warning("BRIEFING_CAPTION_VALUE_CONFLICT key=%s kept=%s dropped=%s",
+                                key, seen[key][:60], line[:60])
+                continue
+            seen[key] = line
+        out.append(line)
+    return out
+
+
 CAPTION_LIMIT = 1000  # UTF-16 units; leave margin below Telegram's 1024.
 
 
@@ -181,6 +211,7 @@ def compact_pair_caption(pair_text: str, visual: str = "", *, limit: int = CAPTI
         if _telegram_len("\n".join(pieces + [line])) > limit - 56:
             continue
         pieces.append(line)
+    pieces = _single_value_dedupe(pieces)
     note = "ℹ️ Полный анализ: /briefing_full"
     # Even when all selected highlights fit, the full analysis contains other
     # paragraphs; make that explicitly discoverable.

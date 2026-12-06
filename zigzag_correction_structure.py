@@ -34,7 +34,17 @@ def _decorate(swings: list, tolerance: float) -> list[dict]:
     historical swings. Fail closed for the entire diagnostic readout instead.
     """
     out, previous_high, previous_low = [], None, None
+    try:
+        import config as cfg
+        final_only = bool(getattr(cfg, "STAGE56_ZZ_CORRECTION_FINAL_PIVOTS_ONLY", True))
+    except Exception:
+        final_only = True
     for point in swings or []:
+        # Stage56: the newest ZigZag swing is extendable (final=False). It is
+        # not «confirmed/immutable»; it becomes the right-edge candidate below.
+        final = point.get("final", True) if isinstance(point, dict) else getattr(point, "final", True)
+        if final_only and final is False:
+            break
         kind = getattr(point, "kind", None) if not isinstance(point, dict) else point.get("kind")
         price = _num(getattr(point, "price", None) if not isinstance(point, dict) else point.get("price"))
         index = getattr(point, "index", None) if not isinstance(point, dict) else point.get("index")

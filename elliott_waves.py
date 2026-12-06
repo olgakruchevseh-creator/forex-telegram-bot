@@ -22,10 +22,31 @@ def _number(v):
     return f if math.isfinite(f) and f > 0 else None
 
 
+def _final_only() -> bool:
+    try:
+        import config as cfg
+        return bool(getattr(cfg, "STAGE56_ELLIOTT_FINAL_PIVOTS_ONLY", True))
+    except Exception:
+        return True
+
+
+def _is_final(obj) -> bool:
+    value = obj.get("final", True) if isinstance(obj, dict) else getattr(obj, "final", True)
+    return value is not False
+
+
 def _swings(confirmed: Sequence) -> list[dict]:
-    """Fail closed on malformed geometry; never repair by inventing pivots."""
+    """Fail closed on malformed geometry; never repair by inventing pivots.
+
+    Stage56: the newest ZigZag swing is still extendable (final=False). It is
+    the wave that is *forming now*, not a completed wave end; counting it as a
+    confirmed pivot labelled an extending wave 3 as «wave 4 forming».
+    """
     result = []
+    final_only = _final_only()
     for obj in confirmed or []:
+        if final_only and not _is_final(obj):
+            break
         try:
             kind = obj.get("kind") if isinstance(obj, dict) else obj.kind
             price = _number(obj.get("price") if isinstance(obj, dict) else obj.price)
@@ -293,7 +314,9 @@ def compact_lines(waves: dict | None, *, tf: str = "H1") -> list[str]:
              f"импульс {direction} (предварительная разметка)"]
     inv = s.get("invalidation")
     if inv is not None:
-        lines.append(f"Граница отмены волновой гипотезы: {inv:.5f} · НЕ торговый стоп")
+        # JPY crosses quote with 3 decimals; other majors with 5.
+        digits = 3 if abs(float(inv)) >= 20 else 5
+        lines.append(f"Граница отмены волновой гипотезы: {inv:.{digits}f} · НЕ торговый стоп")
     abc = s.get("abc") or {}
     if abc:
         b_ratio = abc.get("b_retrace")

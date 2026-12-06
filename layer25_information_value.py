@@ -38,7 +38,13 @@ def assess(pair: str, side, structured: dict|None, mathematical_core: dict|None,
     if not getattr(cfg,'LAYER25_INFORMATION_VALUE_ENABLED',True):
         return {'layer':25,'observe_only':True,'state':'DISABLED','trade_effect':False}
     st=structured if isinstance(structured,dict) else {}; facts=st.get('facts') if isinstance(st.get('facts'),list) else []
-    candidate=_side(side); fam={}; tf={}; aligned=opposed=0.0
+    # Stage56: information value is measured FOR the candidate. Since Stage55
+    # the evidence bus carries both sides; counting opposing facts into the
+    # mass/diversity made 100% opposing evidence look «INFORMATIVE» (90.3),
+    # exactly like 100% supporting evidence. Opposing mass now only feeds the
+    # contradiction / opposition readout. Rollback: STAGE56_L25_ALIGNED_INFORMATION.
+    aligned_only=bool(getattr(cfg,'STAGE56_L25_ALIGNED_INFORMATION',True))
+    candidate=_side(side); fam={}; tf={}; opp_fam={}; aligned=opposed=0.0
     for f in facts:
         if not isinstance(f,dict): continue
         s=_side(f.get('side'))
@@ -46,7 +52,10 @@ def assess(pair: str, side, structured: dict|None, mathematical_core: dict|None,
         w=_tf_weight(f.get('timeframe')); name=str(f.get('family') or 'UNKNOWN'); t=str(f.get('timeframe') or '').upper()
         signed=1 if candidate and s==candidate else -1 if candidate and s==-candidate else 0
         if not signed: continue
-        fam[name]=fam.get(name,0.0)+w; tf[t]=tf.get(t,0.0)+w
+        if signed>0 or not aligned_only:
+            fam[name]=fam.get(name,0.0)+w; tf[t]=tf.get(t,0.0)+w
+        if signed<0:
+            opp_fam[name]=opp_fam.get(name,0.0)+w
         if signed>0: aligned+=w
         else: opposed+=w
 
@@ -69,16 +78,20 @@ def assess(pair: str, side, structured: dict|None, mathematical_core: dict|None,
     confidence=_clip(float(conf.get('mathematical_confidence') or 0)/100.0)
     resilience=_clip(float(res.get('mathematical_resilience') or 0)/100.0)
 
+    # 1−contradiction = |2s−1| is symmetric: support 0% scored like 100%.
+    # Signed form: only a majority FOR the candidate earns this term.
+    directional=_clip(2.0*support-1.0) if aligned_only else 1.0-contradiction
     information_value=_clip(0.24*information_sufficiency + 0.18*family_diversity + 0.10*tf_diversity +
-                            0.16*(1.0-contradiction) + 0.10*reliability + 0.10*stability +
+                            0.16*directional + 0.10*reliability + 0.10*stability +
                             0.06*confidence + 0.06*resilience)
     if not facts or total <= 0: state='NO_FACTS'
+    elif aligned_only and support<0.5 and contradiction<0.70: state='OPPOSED_INFORMATION'
     elif len(fam)<2 or information_sufficiency<0.40: state='LOW_INFORMATION'
     elif information_value>=0.72 and family_diversity>=0.60 and contradiction<=0.35: state='INFORMATIVE'
     elif contradiction>=0.70: state='CONFLICTED_INFORMATION'
     else: state='MODERATE_INFORMATION'
     return {'layer':25,'observe_only':True,'state':state,'pair':pair,'candidate_side':candidate,
-            'family_count':len(fam),'timeframe_count':len(tf),'family_diversity':round(family_diversity*100,2),
+            'family_count':len(fam),'opposed_family_count':len(opp_fam),'timeframe_count':len(tf),'family_diversity':round(family_diversity*100,2),
             'timeframe_diversity':round(tf_diversity*100,2),'information_mass':round(info_mass,4),
             'information_sufficiency':round(information_sufficiency*100,2),'directional_support':round(support*100,2),
             'contradiction_index':round(contradiction*100,2),'information_value':round(information_value*100,2),

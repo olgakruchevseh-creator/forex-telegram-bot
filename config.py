@@ -2008,3 +2008,11 @@ STAGE55_L16_BUS_BOTH_SIDES = True               # L16: шина модулей �
 STAGE55_L21_TF_WEIGHTED_CONFLICT = True         # L21: конфликт и энтропия с весами ТФ (как в L22–24), M5 ≠ H4
 STAGE55_L21_BRIER_SKILL_BASE_RATE = True        # L21: навык Brier против базовой частоты попаданий, а не против 0.25
 STAGE55_L24_SIGNED_MARGIN = True                # L24: запас доказательств со знаком (перевес ПРОТИВ кандидата = 0, а не «запас»)
+
+# Stage56 — помодульный аудит, раунд 2 (завершение). Откат любого пункта: False.
+STAGE56_ELLIOTT_FINAL_PIVOTS_ONLY = True        # Эллиотт: растущий последний свинг ZigZag (final=False) не считается концом волны
+STAGE56_ZZ_CORRECTION_FINAL_PIVOTS_ONLY = True  # A-B-C/HH-HL H1: растущий свинг = кандидат, а не «подтверждённая опора»
+STAGE56_L25_ALIGNED_INFORMATION = True          # L25: масса/разнообразие только по фактам ЗА кандидата; перевес против = OPPOSED_INFORMATION
+STAGE56_NEWS_PCT_SURPRISE_PP = True             # Новости: сюрприз для значений в % — в п.п. (как CPI), а не относительный 4%
+NEWS_PCT_MIN_SURPRISE_PP = 0.05                 # п.п.: минимальный сюрприз для %-релизов (безработица 4.1 vs 4.0 = 0.1 → направленный)
+STAGE56_CAPTION_SINGLE_VALUE_ROWS = True        # Подпись брифинга: одна строка «Текущая зона/Поддержка/Сопротивление/…», без двух разных статусов

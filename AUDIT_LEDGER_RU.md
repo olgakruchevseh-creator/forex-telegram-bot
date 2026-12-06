@@ -21,11 +21,16 @@
 | F54-3 | Stage54 | hmm_calibration._pairs | переход только H1 → следующий торговый H1 | hmm_adaptive_context (через файл калибровки) | ЗАКРЫТО |
 | F54-4 | Stage54 | hmm_adaptive_context.build | 0.0 ECE/Brier = значение; HALF_LIFE из config; длительность ≤ 10000 | pair_character_matrix | ОТКРЫТО (раунд 7) |
 | F54-5 | Stage54 | decision_journal + numerical_parameter_registry.snapshot_ref | в строке журнала parameter_snapshot_ref {id} вместо parameter_snapshot; полный снимок — parameter_snapshots.jsonl | killer_audit, daily_calibration_report, replay_calibration, historical_module_replay (если начнут читать снимок) | ОТКРЫТО (раунды 14, 19) |
-| F55-1 | Stage55 | layer16_structured_intelligence (P/D, маршрут ERL) | факт P/D несёт сторону модуля: премиум для LONG = −1, равновесие = 0, ТФ H1; маршрут ERL с остатком LOW/EXHAUSTED = 0. Раньше оба всегда «за» кандидата | layer17–20 (меньше бесплатных семей → реже DIVERSE/MATURE), layer21–25 | ЗАКРЫТО для 17–24 (раунд 2); 25 — раунд 3 |
-| F55-2 | Stage55 | layer16 → module_evidence_bus.snapshot(pair, 0) | в факты попадают события модулей обеих сторон (раньше только стороны кандидата) | layer17 (INTERNAL_SIDE_CONFLICT в семье → L18 CONFLICTED), layer18–25 | ЗАКРЫТО для 17–24; 25 — раунд 3 |
+| F55-1 | Stage55 | layer16_structured_intelligence (P/D, маршрут ERL) | факт P/D несёт сторону модуля: премиум для LONG = −1, равновесие = 0, ТФ H1; маршрут ERL с остатком LOW/EXHAUSTED = 0. Раньше оба всегда «за» кандидата | layer17–20 (меньше бесплатных семей → реже DIVERSE/MATURE), layer21–25 | ЗАКРЫТО для 17–25 (раунд 2, Stage56) |
+| F55-2 | Stage55 | layer16 → module_evidence_bus.snapshot(pair, 0) | в факты попадают события модулей обеих сторон (раньше только стороны кандидата) | layer17 (INTERNAL_SIDE_CONFLICT в семье → L18 CONFLICTED), layer18–25 | ЗАКРЫТО для 17–25 (Stage56: L25 считает массу только по фактам «за») |
 | F55-3 | Stage55 | layer21.assess | conflict_ratio и directional_entropy с весами ТФ (как в L22–24); навык Brier против базовой частоты (coverage из L14) | layer25–45 (читают uncertainty / reliability / shadow_probability) | ОТКРЫТО (раунды 3–4) |
 | F55-4 | Stage55 | layer22.assess | uncertainty 0.0 больше не читается как 100 (`x or 100`) | layer23–45 через shadow_interval | ОТКРЫТО (раунды 3–4) |
 | F55-5 | Stage55 | layer24.assess | evidence_margin со знаком: перевес против кандидата = 0 | layer25–45 (mathematical_resilience) | ОТКРЫТО (раунды 3–4) |
+| F56-1 | Stage56 | elliott_waves._swings | растущий последний свинг ZigZag (final=False) больше не конец волны: «формируется волна 4» → «формируется волна 3», пока цена обновляет экстремум. На синтетике метка менялась в 282 окнах из 367 | zigzag_scanner.briefing_status (только текст) | ЗАКРЫТО |
+| F56-2 | Stage56 | zigzag_correction_structure._decorate | растущий свинг = кандидат; A-B-C с растущей C = C_FORMING_CANDIDATE, а не ABC_CONFIRMED; HH/HL — только по окончательным свингам | zigzag_scanner (только строки «H1 swing-структура», «A-B-C H1») | ЗАКРЫТО |
+| F56-3 | Stage56 | layer25.assess | масса/разнообразие только по фактам «за»; 100% «против» = OPPOSED_INFORMATION (было INFORMATIVE 90.3) | layer26–45 (читают information_value) | ОТКРЫТО (раунды 3–4) |
+| F56-4 | Stage56 | news.interpret_print | для %-релизов порог 0.05 п.п. вместо относительных 4% | trade_lifecycle.classify_news → Master (NEWS_SURPRISE_WITH/AGAINST), bot (карточка факта) | ОТКРЫТО (раунд Master/news в живом журнале) |
+| F56-5 | Stage56 | briefing_delivery.compact_pair_caption | одна строка на «Текущая зона/Поддержка/Сопротивление/Отмена/…» | — | ЗАКРЫТО |
 
 ## Найдено, не исправлено (ждёт реплея на журнале)
 
@@ -44,6 +49,10 @@
 | C55-1 | layer21–24 | все веса (0.28/0.22/…, веса ТФ 1.00…0.12, пороги состояний 0.70/0.72/0.48) — ручные, не подобраны на исходах; слои честно помечены OBSERVE_ONLY и statistical_guarantee=False | только телеметрия до реплея на журнале |
 | C55-2 | layer21 | conflict учитывается дважды: в structural_score (directional_consistency) и отдельно −0.16·conflict в shadow | shadow_probability (не живая) |
 | C55-3 | layer21–24 | _side/_tf_weight продублированы в 4 файлах — при правке весов менять во всех | — |
+| C56-1 | news.classify_effect | подстроки без границ слова: «ism» ловит «Tourism», «refi» — любые слова с этим фрагментом | направление факта по редким событиям |
+| C56-2 | news.cpi_pair_guard | минуты до релиза усекаются к нулю (59 с → «через 0 мин») | только текст |
+| C56-3 | elliott_waves | границы отмены для волн 3 и 5 = конец волны 2/4 (новый экстремум отката считается «нарушением», а не продолжением волны 2/4); жёсткая граница по правилам — начало волны 1 | только текст |
+| C56-4 | market_data_coherence.inspect | при сбое одной пары H1 добавляет вторую причину «26 закрытых свечей» (дубль в тексте причины) | только текст причины |
 
 ## Раунды
 
@@ -52,3 +61,4 @@
 | 0 | ядро: analysis, mss, choch, cisd, master_direction, killer_engine, currency_strength_math, pattern_entry_m15, killer_trap_guard, strategy_book_policy | Stage53 |
 | 1 | market_hours, signal_contract, mathematical_input_safety, module_evidence_bus, hmm_calibration, abc_correction_geometry, hmm_adaptive_context, swing_profile, score_wording_28d, journal_storage, stage29c_quality_observer, macro_event_journal, evidence_families, layer11–14, layer17–20, evidence_reliability_context, numerical_parameter_registry (+ hmm_regime, decision_journal — точечно) | Stage54 |
 | 2 (часть) | математические слои 21–24 + их вход layer16 | Stage55 |
+| 2 (завершение) | briefing_delivery, market_data_coherence, elliott_waves, zigzag_correction_structure, journal_tail, news, layer25 | Stage56 |

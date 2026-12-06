@@ -110,16 +110,17 @@ TITLE_RU = (
     ("fomc statement", "Заявление FOMC"),
     ("fomc minutes", "Протокол FOMC"),
     ("fomc press conference", "Пресс-конференция FOMC"),
+    ("core inflation rate", "Базовый уровень инфляции"),
     ("inflation rate yoy prel", "Предварительный годовой уровень инфляции"),
     ("inflation rate yoy", "Годовой уровень инфляции"),
     ("inflation rate", "Уровень инфляции"),
     ("cpi", "Индекс потребительских цен (CPI)"),
     ("consumer price index", "Индекс потребительских цен (CPI)"),
-    ("ppi", "Индекс цен производителей (PPI)"),
     ("core ppi", "Базовый PPI"),
+    ("ppi", "Индекс цен производителей (PPI)"),
     ("gdp", "ВВП"),
-    ("retail sales", "Розничные продажи"),
     ("core retail sales", "Базовые розничные продажи"),
+    ("retail sales", "Розничные продажи"),
     ("ism manufacturing", "ISM обрабатывающая промышленность"),
     ("ism services", "ISM сфера услуг"),
     ("pmi", "PMI"),
@@ -718,8 +719,16 @@ def interpret_print(event: NewsEvent) -> Optional[str]:
     # A zero forecast is common for jobs / growth. Keep its SIGN: taking
     # abs(actual) here reversed negative surprises to positive ones.
     rel = abs(diff) if fc == 0 else abs(diff / fc)
+    # Stage56: a print in % is measured in percentage points, as CPI already
+    # is. A relative 4% made unemployment 4.1% vs 4.0% (0.1 п.п.) «no surprise»
+    # but 0.21% vs 0.20% a surprise. Rollback: STAGE56_NEWS_PCT_SURPRISE_PP.
+    percent = ("%" in str(event.actual or "") and "%" in str(event.forecast or ""))
+    if percent and getattr(cfg, "STAGE56_NEWS_PCT_SURPRISE_PP", True):
+        threshold = float(getattr(cfg, "NEWS_PCT_MIN_SURPRISE_PP", 0.05))
+        if abs(diff) + 1e-12 < threshold:
+            return None
     # Слишком маленькое отклонение не комментируем направленно.
-    if abs(diff) < 1e-9 or rel < 0.04:
+    elif abs(diff) < 1e-9 or rel < 0.04:
         return None
     better = diff > 0
     if event.economic_effect == "higher_is_negative":
