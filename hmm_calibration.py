@@ -61,8 +61,28 @@ def _pairs(rows):
     out=[]
     for sym,seq in by.items():
         seq.sort(key=lambda r:str(r.get('closed_h1') or ''))
-        for a,b in zip(seq,seq[1:]): out.append((sym,a,b))
+        for a,b in zip(seq,seq[1:]):
+            # Stage54: a bot restart or a missed hour left gaps (3h, 10h…) and
+            # duplicates (same H1 twice); both were scored as «next H1».
+            if _next_h1(a,b): out.append((sym,a,b))
     return out
+
+def _next_h1(a,b):
+    try:
+        import config as cfg
+        if not getattr(cfg,'STAGE54_HMM_STRICT_NEXT_H1',True):
+            return True
+        from datetime import datetime, timezone
+        import market_hours
+        ta=market_hours.bar_open_utc(a.get('closed_h1')); tb=market_hours.bar_open_utc(b.get('closed_h1'))
+        if ta is None or tb is None or tb<=ta:
+            return False
+        raw=(tb-ta).total_seconds()/60.0
+        # One hour apart, or one TRADING hour apart across the weekend closure
+        # (live bars skip Fri 22:00–Sun 21:00 UTC).
+        return abs(raw-60.0)<1.0 or abs(market_hours.trading_age_minutes(ta,tb)-60.0)<1.0
+    except Exception:
+        return True
 
 def _empirical_transition(pairs,prior=2.0):
     # Symmetric Dirichlet shrinkage prevents tiny samples from producing 0/1 rows.

@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import config as cfg
-from analysis import atr, closed_candles, swing_character
+from analysis import already_closed_beyond, atr, closed_candles, swing_character
 
 _MINUTES = {"H1": 60, "M15": 15, "M5": 5}
 
@@ -78,6 +78,10 @@ def _confirmed_choch(by_tf: dict, tf: str, candidate_side: int) -> ChochContext 
 
     choch_side = 1 if bull else -1
     level = bull_level if bull else bear_level
+    # Stage53: only the FIRST close through the level is the CHOCH.
+    if (getattr(cfg, "STAGE53_STRUCTURE_FIRST_CLOSE_ONLY", True)
+            and already_closed_beyond(pre, level, choch_side, close_buf, swing_n)):
+        return None
     alignment = 1 if choch_side == candidate_side else -1
     score = 2 + (2 if disp >= 0.9 else 1) + (2 if tf == "H1" else (1 if tf == "M15" else 0))
     direction = "bullish" if choch_side > 0 else "bearish"

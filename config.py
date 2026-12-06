@@ -1991,3 +1991,13 @@ STAGE51_CISD_SERIES_ANCHOR = True           # уровень CISD = open пер�
 # Stage50/52 — отчёты (OBSERVE_ONLY). Флаги раньше жили только как default в getattr.
 STAGE50_FUNNEL_LATE_BLOCK = True      # воронка: блок маршрута/антишума после фильтров = «после фильтров: причина»
 STAGE50_CARD_TIGHT_STOP_ATR = 0.25    # веса модулей: «стопов уже N ATR»
+
+# ── Stage53 (06.12.2026): микроаудит 26 пунктов. Откат любого пункта: False / 0.
+STAGE53_MASTER_PENALTIES_AFTER_CAP = True    # Master: штрафы контекста/режима/истощения после потолка 94, а не до него
+STAGE53_STRUCTURE_FIRST_CLOSE_ONLY = True    # MSS/CHOCH: только ПЕРВОЕ закрытие за уровнем, без повторов 2–4 H1 подряд
+STAGE53_CISD_SWEEP_BASE_BARS = 20            # CISD: пул ликвидности = экстремум 20 закрытых баров до окна снятия (0 = старые 6)
+
+# ── Stage54 (06.12.2026): помодульный аудит, раунд 1. Откат любого пункта: False.
+STAGE54_SWING_PROFILE_FINAL_LEG = True       # профиль свинга по последней ЗАВЕРШЁННОЙ ноге, а не по растущей
+STAGE54_HMM_STRICT_NEXT_H1 = True            # калибровка HMM: переход только H1 → следующий торговый H1 (без дыр и дублей)
+STAGE54_PARAMETER_SNAPSHOT_BY_ID = True      # журнал решений: id снимка параметров вместо 35 КБ чисел в каждой строке

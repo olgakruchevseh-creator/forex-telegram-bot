@@ -1,0 +1,45 @@
+# Реестр помодульного аудита (AUDIT_LEDGER)
+
+Один файл на весь аудит. Каждое исправление записывается сюда вместе со списком модулей,
+которые им пользуются. Каждый раунд начинается с чтения этого файла: если модуль раунда стоит
+в колонке «Перепроверить», его проверяют уже с учётом исправления.
+
+Статусы: ОТКРЫТО — зависимый модуль ещё не проверен с учётом исправления;
+ЗАКРЫТО — проверен, совместим (или доправлен — указать этап).
+
+## Исправления
+
+| ID | Этап | Модуль / функция | Что изменилось в смысле выхода | Перепроверить | Статус |
+|---|---|---|---|---|---|
+| F53-1 | Stage53 | master_direction.analyze_symbol | штрафы контекста/режима/истощения/книг после потолка 94 → итоговое quality может быть ниже, чем раньше | bot (лимиты Master), historical_module_replay (сравнение со старыми записями) | ОТКРЫТО |
+| F53-2 | Stage53 | mss._confirmed_mss | MSS только на первом закрытии за уровнем; на следующих 2–4 барах — None | order_block, breaker_block, amd_power_of_three, structure_context, continuation_liquidity_context, layer16_structured_intelligence | ОТКРЫТО |
+| F53-3 | Stage53 | choch._confirmed_choch | CHOCH только на первом закрытии | order_block, breaker_block, amd_power_of_three, continuation_liquidity_context, layer16_structured_intelligence | ОТКРЫТО |
+| F53-4 | Stage53 | cisd._detect | пул ликвидности 20 баров → CISD реже (−38%) | structure_context, demand_supply_context, manipulation_leg_projection, order_block, breaker_block, continuation_liquidity_context, layer16_structured_intelligence | ОТКРЫТО |
+| F53-5 | Stage53 | analysis.already_closed_beyond | новая функция, старые выходы не меняет | — | ЗАКРЫТО |
+| F54-1 | Stage54 | swing_profile.completed_swing_profile | профиль по последней ЗАВЕРШЁННОЙ ноге; при одной final-ноге — None | zigzag_scanner (profile_confirmation), master_direction (+4 / −3) | ОТКРЫТО (раунд 8) |
+| F54-2 | Stage54 | hmm_regime | HMM_REGIME_*/HMM_OBSERVATION_LOG/HMM_CALIBRATION_* из config (значения те же) | pair_character_matrix | ОТКРЫТО (раунд 7) |
+| F54-3 | Stage54 | hmm_calibration._pairs | переход только H1 → следующий торговый H1 | hmm_adaptive_context (через файл калибровки) | ЗАКРЫТО |
+| F54-4 | Stage54 | hmm_adaptive_context.build | 0.0 ECE/Brier = значение; HALF_LIFE из config; длительность ≤ 10000 | pair_character_matrix | ОТКРЫТО (раунд 7) |
+| F54-5 | Stage54 | decision_journal + numerical_parameter_registry.snapshot_ref | в строке журнала parameter_snapshot_ref {id} вместо parameter_snapshot; полный снимок — parameter_snapshots.jsonl | killer_audit, daily_calibration_report, replay_calibration, historical_module_replay (если начнут читать снимок) | ОТКРЫТО (раунды 14, 19) |
+
+## Найдено, не исправлено (ждёт реплея на журнале)
+
+| ID | Где | Суть | Затронет |
+|---|---|---|---|
+| C53-1 | analysis.zigzag / ZIGZAG_PCT | порог свинга 2.14 ATR на M5 … 0.55 ATR на D1 | все модули структуры |
+| C53-2 | killer_engine.evaluate | TR1 1.0 ATR при стопе 1.2 ATR (RR 0.83) | killer_audit, отчёты |
+| C53-3 | killer_engine / master_direction | H1 считается и в старших, и в младших ТФ | пороги 84 / 78 |
+| C53-4 | config.py | 84 параметра не читаются ни одним модулем | — |
+| C53-5 | analysis.currency_strength | для 7 USD-пар gap ≡ доходность пары за 4 H1 | все *_MIN_STRENGTH_GAP |
+| C54-1 | market_hours | зимой (ноябрь–март) рынок открывается в Вс 22:00 UTC, а бар Вс 21:00 считается торговым; летом бар Пт 21:00 считается торговым, хотя рынок уже закрыт. 1 котировка выходных в неделю попадает в H1 | все модули через bot.drop_weekend_bars; тест stage17 закрепляет нынешнее правило |
+| C54-2 | layer14_adaptive_confidence | сравнивает «вероятность» (эвристику) с целевым покрытием 0.80, а не с точкой безубытка TR1 | только телеметрия |
+| C54-3 | evidence_families | «Удержание», «Ложный пробой», «Смена роли», «Выход из фазы» без семьи; KILLER чинит это сам (Stage36/38), Master — через имя модуля; KILLER и Master классифицируют одну карточку по-разному (Stage37) | killer_engine, master_direction |
+| C54-4 | hmm_calibration | «правильный ответ» = следующее состояние той же HMM, т.е. проверяется самосогласованность, а не рынок; температура подбирается на тех же данных (in-sample) | только телеметрия |
+| C54-5 | hmm_regime.record_observation | каждый новый H1 по каждой паре перечитывает весь растущий jsonl для калибровки | диск/время на Railway |
+
+## Раунды
+
+| № | Модули | Статус |
+|---|---|---|
+| 0 | ядро: analysis, mss, choch, cisd, master_direction, killer_engine, currency_strength_math, pattern_entry_m15, killer_trap_guard, strategy_book_policy | Stage53 |
+| 1 | market_hours, signal_contract, mathematical_input_safety, module_evidence_bus, hmm_calibration, abc_correction_geometry, hmm_adaptive_context, swing_profile, score_wording_28d, journal_storage, stage29c_quality_observer, macro_event_journal, evidence_families, layer11–14, layer17–20, evidence_reliability_context, numerical_parameter_registry (+ hmm_regime, decision_journal — точечно) | Stage54 |

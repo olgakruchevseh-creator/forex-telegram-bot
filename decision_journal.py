@@ -470,7 +470,8 @@ def _base(text,market,strength,status,reason='',allies=None,ctx=None,master=None
   'tf_snapshot':_freshness(by_tf),'context_gate':ctx or {},'market_state':snap,
   'character_features':(_character_snapshot(pair,by_tf,strength,ctx) if status=='SENT' and direction else {}),
   'calibration':_calibration_metrics(text,by_tf,direction,ctx) if getattr(cfg,'NUMERICAL_CALIBRATION_ENABLED',True) else {},
-  'parameter_snapshot':numerical_parameter_registry.snapshot() if getattr(cfg,'NUMERICAL_CALIBRATION_ENABLED',True) else {},
+  **({'parameter_snapshot_ref':numerical_parameter_registry.snapshot_ref()} if getattr(cfg,'NUMERICAL_CALIBRATION_ENABLED',True) and getattr(cfg,'STAGE54_PARAMETER_SNAPSHOT_BY_ID',True) else
+     {'parameter_snapshot':numerical_parameter_registry.snapshot() if getattr(cfg,'NUMERICAL_CALIBRATION_ENABLED',True) else {}}),
   'strength_snapshot':{k:strength.get(k) for k in pair.split('/') if k in (strength or {})} if pair else {}}
 def significance_observation_context(significance):
  """Preserve final-gate provenance without changing decisions or log payload size.

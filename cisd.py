@@ -96,6 +96,13 @@ def _detect(by_tf:dict, tf:str, candidate_side:int)->CISDContext|None:
     # CISD close itself or one of the few immediately preceding closed candles.
     raid_window=bars[-min(len(bars),sweep_lb+2):]
     base=bars[-min(len(bars),sweep_lb+run+4):-len(raid_window)]
+    # Stage53: the old base was only 6 bars, so «swept liquidity» was true in
+    # 57% of random-walk windows (any fresh 10-bar low under a 6-bar low).
+    # The pool must be the extreme of a real range: STAGE53_CISD_SWEEP_BASE_BARS
+    # closed bars before the raid window (0 = old 6-bar base).
+    base_n=int(getattr(cfg,"STAGE53_CISD_SWEEP_BASE_BARS",20) or 0)
+    if base_n>0:
+        base=bars[-min(len(bars),len(raid_window)+base_n):-len(raid_window)]
     if len(base)<3:return None
     ref_low=min(x.low for x in base); ref_high=max(x.high for x in base)
     swept_low=min(x.low for x in raid_window)<=ref_low-min_sweep

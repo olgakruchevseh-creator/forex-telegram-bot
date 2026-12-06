@@ -447,23 +447,48 @@ def analyze_symbol(
         multi_tf_narrative.score_delta(narrative_ctx, side),
         setup_memory.score_delta(setup_ctx),
     )
+    # Stage53: a penalty added BEFORE min(94, …) disappears whenever the raw
+    # score is above 94 (exhaustion −6 on raw 101 still gave 94). The comment
+    # below promised «штрафы после лимита»; now every negative context delta,
+    # negative regime/strategy delta and exhaustion really are applied after it.
+    late_penalty = bool(getattr(cfg, "STAGE53_MASTER_PENALTIES_AFTER_CAP", True))
+    deferred = 0
     if not killer_already:
-        quality += sum(context_deltas)
+        if late_penalty:
+            quality += sum(d for d in context_deltas if d > 0)
+            deferred += sum(d for d in context_deltas if d < 0)
+        else:
+            quality += sum(context_deltas)
     elif getattr(cfg, "STAGE43_KILLER_KEEPS_CONTEXT_PENALTIES", True):
         # Stage43 B2: KILLER must not pay the same bonuses twice, but its
         # presence must not erase the context PENALTIES either.
-        quality += sum(d for d in context_deltas if d < 0)
+        if late_penalty:
+            deferred += sum(d for d in context_deltas if d < 0)
+        else:
+            quality += sum(d for d in context_deltas if d < 0)
     regime_weight = market_regime.quality_adjustment(regime_ctx, side, ohlc_ctx)
-    quality += int(regime_weight.get("delta", 0))
+    regime_delta = int(regime_weight.get("delta", 0))
+    if late_penalty and regime_delta < 0:
+        deferred += regime_delta
+    else:
+        quality += regime_delta
     if state_ctx and state_ctx.liquidity and state_ctx.liquidity.confidence >= 60:
         quality += 2
     if state_ctx and state_ctx.exhaustion and state_ctx.exhaustion.exhausted:
-        quality -= 6
+        if late_penalty:
+            deferred -= 6
+        else:
+            quality -= 6
     quality = min(94, quality)
     # Strategy/book coordination is one bounded soft adjustment. Books are
     # sequential roles, not extra votes, so the delta is applied once.
-    quality += int((strategy_policy_ctx or {}).get("quality_delta", 0) or 0)
+    strategy_delta = int((strategy_policy_ctx or {}).get("quality_delta", 0) or 0)
+    if late_penalty and strategy_delta < 0:
+        deferred += strategy_delta
+    else:
+        quality += strategy_delta
     quality = min(94, quality)
+    quality += deferred
     # Штрафы применяются после верхнего лимита, чтобы сильная базовая оценка
     # не скрывала одиночное противоречие за значением 94/100.
     if opposite:

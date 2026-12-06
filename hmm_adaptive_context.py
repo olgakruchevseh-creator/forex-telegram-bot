@@ -70,15 +70,27 @@ def build(hmm, *, character=None, regime=None, calibration=None):
     n=int(cal.get('transitions') or 0); ok=cal.get('status')=='OK'
     T=float(cal.get('temperature') or 1.0) if ok else 1.0
     raw=_norm(h.get('probabilities')); cp=_temp(raw,T) if ok else raw
-    matrix,w=_blend_matrix(h.get('transition_matrix'),cal.get('empirical_transition') if ok else None,n if ok else 0)
+    try:
+        import config as _c; half=float(getattr(_c,'HMM_ADAPTIVE_EMPIRICAL_HALF_LIFE',240))
+    except Exception:
+        half=240.0
+    matrix,w=_blend_matrix(h.get('transition_matrix'),cal.get('empirical_transition') if ok else None,n if ok else 0,half)
     state=max(cp,key=cp.get); stay=matrix[state][state]; risk=_clip(1-stay)
     ent=_entropy(cp); prob_quality=1-ent
     convergence=1.0 if h.get('converged') else .72
     sample_quality=_clip(n/240.0) if ok else 0.0
     # Calibration quality rewards actual improvement; never rewards degradation.
-    before=float(cal.get('brier') or 0); after=float(cal.get('calibrated_brier') or before)
+    # Stage54: `x or default` turned a perfect 0.0 (ECE/Brier) into the worst case.
+    def _num(*keys, default):
+        for k in keys:
+            v=cal.get(k)
+            if v is not None:
+                try: return float(v)
+                except (TypeError, ValueError): pass
+        return default
+    before=_num('brier',default=0.0); after=_num('calibrated_brier',default=before)
     gain=_clip((before-after)/max(before,_EPS),0,1) if ok and before>0 else 0.0
-    ece=float(cal.get('calibrated_ece') or cal.get('ece') or 1.0) if ok else 1.0
+    ece=_num('calibrated_ece','ece',default=1.0) if ok else 1.0
     cal_quality=_clip(.65*(1-ece)+.35*gain) if ok else 0.0
     affinity=_affinity(state,character,regime)
     reliability=_clip(.30*prob_quality+.20*convergence+.25*sample_quality+.15*cal_quality+.10*affinity)
@@ -86,7 +98,7 @@ def build(hmm, *, character=None, regime=None, calibration=None):
     rel=round(100*reliability); aff=round(100*affinity)
     band='ВЫСОКАЯ' if rel>=75 else ('РАБОЧАЯ' if rel>=58 else ('НИЗКАЯ' if rel>=40 else 'НЕДОСТАТОЧНАЯ'))
     return AdaptiveHMMContext('OK',state,conf,rel,{s:round(cp[s],4) for s in STATES},
-        {i:{j:round(matrix[i][j],4) for j in STATES} for i in STATES},round(risk,4),round(1/max(risk,_EPS),2),
+        {i:{j:round(matrix[i][j],4) for j in STATES} for i in STATES},round(risk,4),round(min(1/max(risk,_EPS),10000.0),2),
         aff,round(w,4),n,round(T,3),band)
 
 def compact_text(c):

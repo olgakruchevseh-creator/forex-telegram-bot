@@ -44,6 +44,16 @@ def completed_swing_profile(tf: str, bars: list, swings: list, bins: int = 24) -
     if len(swings) < 2 or not bars:
         return None
     a, b = swings[-2], swings[-1]
+    # Stage54: the newest ZigZag swing is still extendable (final=False). The
+    # «completed» profile used the leg INTO it, so control price, value area
+    # and side moved with every new bar of the forming leg. Use the last leg
+    # whose both ends are final.
+    import config as _cfg
+    if (getattr(_cfg, "STAGE54_SWING_PROFILE_FINAL_LEG", True)
+            and not getattr(b, "final", True)):
+        if len(swings) < 3:
+            return None
+        a, b = swings[-3], swings[-2]
     if b.index <= a.index or a.index < 0 or b.index >= len(bars):
         return None
     segment = bars[a.index:b.index + 1]

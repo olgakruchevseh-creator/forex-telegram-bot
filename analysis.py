@@ -202,6 +202,37 @@ def swing_character(candles: list[Candle], tf: str) -> dict | None:
     }
 
 
+def already_closed_beyond(pre: list[Candle], level: float, side: int, buffer: float,
+                          fallback_bars: int = 5) -> bool:
+    """Stage53: was ``level`` already broken by a CLOSE before the current bar?
+
+    A ZigZag swing above/below the break bar is registered only after
+    ``ZIGZAG_MIN_BARS`` closed bars, so for 3–4 bars after a real MSS/CHOCH
+    the structure still looks «bearish» with the same protected level and
+    every further displacement close was reported as a NEW break (35% of MSS
+    on a random walk were such repeats). The break belongs to the FIRST close.
+    The search starts after the bar that printed the level (its own high/low);
+    if that bar is not found, the last ``fallback_bars`` closed bars are used.
+    """
+    if not pre or side not in (-1, 1):
+        return False
+    tol = abs(float(level)) * 1e-9
+    start = None
+    for i in range(len(pre) - 1, -1, -1):
+        extreme = pre[i].high if side > 0 else pre[i].low
+        if abs(float(extreme) - float(level)) <= tol:
+            start = i + 1
+            break
+    if start is None:
+        start = max(0, len(pre) - int(fallback_bars))
+    for bar in pre[start:]:
+        if side > 0 and bar.close > level + buffer:
+            return True
+        if side < 0 and bar.close < level - buffer:
+            return True
+    return False
+
+
 def zigzag(candles: list[Candle], pct: float, min_bars: int, scale: float = 1.0) -> list[Swing]:
     """Подтверждённые экстремумы без использования незакрытых будущих свечей.
 

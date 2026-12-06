@@ -97,7 +97,18 @@ class HMMContext:
     n:int=0; converged:bool=False; iterations:int=0; live_effect:str='NONE'; family:str='HMM_REGIME_CONTEXT'
     def as_dict(self): return asdict(self)
 
-def analyze_symbol(symbol,by_tf,*,states=3,min_samples=72,lookback=240):
+def _cfg(name, default):
+    """Stage54: HMM_* in config.py were never read (code used literals/env)."""
+    try:
+        import config as cfg
+        return getattr(cfg, name, default)
+    except Exception:
+        return default
+
+def analyze_symbol(symbol,by_tf,*,states=None,min_samples=None,lookback=None):
+    states=int(states if states is not None else _cfg('HMM_REGIME_STATES',3))
+    min_samples=int(min_samples if min_samples is not None else _cfg('HMM_REGIME_MIN_SAMPLES',72))
+    lookback=int(lookback if lookback is not None else _cfg('HMM_REGIME_LOOKBACK_H1',240))
     bars=closed_candles((by_tf or {}).get('H1') or [],60)
     if len(bars)<min_samples+24: return HMMContext('INSUFFICIENT_DATA',n=max(0,len(bars)-24))
     x=_features(bars[-(lookback+24):])
@@ -139,7 +150,11 @@ def record_observation(symbol, by_tf, context, *, character=None, regime=None):
     Pivot, Navigator and session cards are de-duplicated by symbol+H1 timestamp.
     """
     import json, os
-    if str(os.getenv('HMM_OBSERVATION_LOG','1')).lower() in ('0','false','no','off'):
+    env_log=os.getenv('HMM_OBSERVATION_LOG')
+    if env_log is not None:
+        if str(env_log).lower() in ('0','false','no','off'):
+            return False
+    elif not bool(_cfg('HMM_OBSERVATION_LOG',True)):
         return False
     if not context or context.status!='OK': return False
     bars=closed_candles((by_tf or {}).get('H1') or [],60)
@@ -165,8 +180,10 @@ def record_observation(symbol, by_tf, context, *, character=None, regime=None):
     # Failure here must never affect signal/report delivery.
     try:
         import hmm_calibration
-        min_n=int(os.getenv('HMM_CALIBRATION_MIN_TRANSITIONS','120'))
-        prior=float(os.getenv('HMM_CALIBRATION_DIRICHLET_PRIOR','2.0'))
+        if not bool(_cfg('HMM_CALIBRATION_ENABLED',True)):
+            return True
+        min_n=int(os.getenv('HMM_CALIBRATION_MIN_TRANSITIONS') or _cfg('HMM_CALIBRATION_MIN_TRANSITIONS',120))
+        prior=float(os.getenv('HMM_CALIBRATION_DIRICHLET_PRIOR') or _cfg('HMM_CALIBRATION_DIRICHLET_PRIOR',2.0))
         report=hmm_calibration.calibrate_file(log_path,min_rows=min_n,prior=prior)
         cal_path=log_path.with_name('hmm_regime_calibration.json')
         cal_tmp=cal_path.with_suffix('.tmp')

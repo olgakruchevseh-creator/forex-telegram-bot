@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import config as cfg
-from analysis import atr, closed_candles, swing_character
+from analysis import already_closed_beyond, atr, closed_candles, swing_character
 
 _MINUTES = {"H1": 60, "M15": 15, "M5": 5}
 
@@ -80,6 +80,10 @@ def _confirmed_mss(by_tf: dict, tf: str, candidate_side: int) -> MSSContext | No
 
     side = 1 if bull else -1
     level = recent_high if bull else recent_low
+    # Stage53: only the FIRST close through the protected swing is the MSS.
+    if (getattr(cfg, "STAGE53_STRUCTURE_FIRST_CLOSE_ONLY", True)
+            and already_closed_beyond(pre, level, side, buffer, swing_n)):
+        return None
     alignment = 1 if side == candidate_side else -1
     score = 4 + (2 if tf == "H1" else 1 if tf == "M15" else 0)
     if disp >= 1.15:
