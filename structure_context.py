@@ -190,9 +190,18 @@ def analyze_symbol(symbol: str, by_tf: dict, candidate_side: int = 0) -> Structu
     labels = _labels(sequence)
     swing_side, swing_tf, sub_side, sub_tf, minor_side, minor_tf, hierarchy_state = _hierarchy(sequences, directions)
     raw_side = _pair_side(labels)
+    ensemble_rejected = False
     if raw_side and directions is not None and tf in directions and int(directions[tf] or 0) != raw_side:
         raw_side = 0
-    previous = _previous_complete_side(labels)
+        ensemble_rejected = True
+    # Stage51: a complete newest HH/HL (LH/LL) pair that the 2-of-3 ensemble
+    # does not confirm is RANGE.  Falling back to an OLDER pair here turned
+    # "LH → LL → HH → HL" + ensemble RANGE into THREATENED SHORT (LONG -3,
+    # SHORT +2) - the opposite of the newest structure.
+    if ensemble_rejected and getattr(cfg, "STAGE51_ENSEMBLE_REJECT_IS_FORMING", True):
+        previous = 0
+    else:
+        previous = _previous_complete_side(labels)
 
     if raw_side:
         side, state = raw_side, "CONFIRMED"
@@ -226,6 +235,10 @@ def analyze_symbol(symbol: str, by_tf: dict, candidate_side: int = 0) -> Structu
     cisd_tf = mss_tf = ""
     if transition_side:
         htf_break = _htf_protected_break(zz, ref_labels, ref_tf, transition_side, by_tf)
+        if htf_break is None and getattr(cfg, "STAGE51_HTF_GATE_FAIL_CLOSED", True):
+            # Stage51: no protected level / no closed H1 is NOT evidence that the
+            # HTF swing broke.  Missing data used to open the gate silently.
+            htf_break = False
         cisd_ctx = cisd.analyze_symbol(symbol, by_tf, transition_side)
         cisd_ok = bool(cisd_ctx and cisd_ctx.side == transition_side)
         cisd_tf = cisd_ctx.timeframe if cisd_ctx else ""

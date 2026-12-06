@@ -1981,3 +1981,9 @@ STAGE49_TIER_GEOMETRY = True
 STAGE49_TIER_MAX_ZONE_DISTANCE_ATR = 1.0 # цена ушла от зоны семейств дальше 1 ATR -> ждать ретест, не карточка
 STAGE49_TIER_STOP_BUFFER_ATR = 0.25      # отмена переносится за зону семейств + 0.25 ATR
 STAGE49_TIER_MIN_RR_TR1 = 0.6            # после переноса TR1/риск ниже 0.6 -> карточки нет
+
+# Stage51 (2026-12-06) — микроаудит структуры графика. Откат любого пункта: False.
+STAGE51_PROTECTED_SWING_FINAL_ONLY = True   # защищённый swing / «Отмена» только по ПОДТВЕРЖДЁННОМУ свингу
+STAGE51_ENSEMBLE_REJECT_IS_FORMING = True   # пара HH/HL без ансамбля 2/3 = RANGE, а не старая противоположная сторона
+STAGE51_HTF_GATE_FAIL_CLOSED = True         # нет уровня/H1 → смена структуры старшего ТФ не подтверждается
+STAGE51_CISD_SERIES_ANCHOR = True           # уровень CISD = open первой свечи серии, а не последней

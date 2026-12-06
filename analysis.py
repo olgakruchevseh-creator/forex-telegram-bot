@@ -175,6 +175,18 @@ def swing_character(candles: list[Candle], tf: str) -> dict | None:
     # confirmed trend, otherwise BOS/CHoCH/MSS saw a trend ZigZag called 0.
     bullish = last_high > prev_high and last_low > prev_low
     bearish = last_high < prev_high and last_low < prev_low
+    # Stage51: the protected swing must be CONFIRMED. The newest ZigZag swing
+    # is still extendable (final=False): during a pullback after HH it is the
+    # moving bottom of that pullback, not the low that produced the BOS. Using
+    # it made ~49% of MSS levels identical to the CHoCH (internal) level and
+    # let the level slide with the pullback.  Take the last FINAL swing.
+    if getattr(_cfg, "STAGE51_PROTECTED_SWING_FINAL_ONLY", True):
+        final_lows = [s for s in lows if s.final]
+        final_highs = [s for s in highs if s.final]
+        protected_low_price = final_lows[-1].price if final_lows else None
+        protected_high_price = final_highs[-1].price if final_highs else None
+    else:
+        protected_low_price, protected_high_price = last_low, last_high
     return {
         "prior_bearish": bearish,
         "prior_bullish": bullish,
@@ -183,8 +195,10 @@ def swing_character(candles: list[Candle], tf: str) -> dict | None:
         # Protected swing belongs to the already established structure:
         # bullish HH/HL protects the latest confirmed HL; bearish LH/LL
         # protects the latest confirmed LH.  It is context, not a new signal.
-        "protected_low": float(last_low) if bullish else None,
-        "protected_high": float(last_high) if bearish else None,
+        "protected_low": (float(protected_low_price)
+                          if bullish and protected_low_price is not None else None),
+        "protected_high": (float(protected_high_price)
+                           if bearish and protected_high_price is not None else None),
     }
 
 

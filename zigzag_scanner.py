@@ -128,6 +128,24 @@ def _sequence_side(sequence: str) -> int:
 
 
 
+def _usable_extreme(point) -> bool:
+    if not getattr(cfg, "STAGE51_PROTECTED_SWING_FINAL_ONLY", True):
+        return True
+    return bool(getattr(point, "final", True))
+
+
+def _last_final_price(swings: list, kind: str) -> float:
+    return next((float(x.price) for x in reversed(swings or [])
+                 if x.kind == kind and _usable_extreme(x)), 0.0)
+
+
+def _last_final_dt(swings: list, bars: list, kind: str) -> str:
+    point = next((x for x in reversed(swings or []) if x.kind == kind and _usable_extreme(x)), None)
+    if point is None or not (0 <= int(point.index) < len(bars or [])):
+        return ""
+    return str(getattr(bars[int(point.index)], "dt", "") or "")
+
+
 def _ensemble_zigzag(bars: list, tf: str, zigzag_fn) -> dict:
     """Три масштаба ZigZag: быстрый, базовый и медленный.
 
@@ -382,9 +400,19 @@ def analyze_symbol(symbol: str, by_tf: dict, strength: dict[str, float] | None =
         "sequences": {tf: _sequence(swings_by_tf.get(tf) or []) for tf in views},
         # Stage32 B2: last confirmed swing high/low per TF for the briefing's
         # «Отмена сценария» line (display only).
+        # Stage51: only FINAL swings. The newest swing is still extendable; as
+        # an «Отмена сценария» / protected level it slid together with a
+        # developing pullback (the level repainted on every new extreme).
         "last_extremes": {
-            tf: {"high": next((float(x.price) for x in reversed(swings_by_tf.get(tf) or []) if x.kind == "high"), 0.0),
-                 "low": next((float(x.price) for x in reversed(swings_by_tf.get(tf) or []) if x.kind == "low"), 0.0)}
+            tf: {"high": _last_final_price(swings_by_tf.get(tf) or [], "high"),
+                 "low": _last_final_price(swings_by_tf.get(tf) or [], "low")}
+            for tf in views
+        },
+        # Stage51: when each of those swings formed (closed-bar time) so the
+        # level's age can be shown/checked; '' when unknown.
+        "last_extremes_dt": {
+            tf: {kind: _last_final_dt(swings_by_tf.get(tf) or [], bars_by_tf.get(tf) or [], kind)
+                 for kind in ("high", "low")}
             for tf in views
         },
         "extrema": {

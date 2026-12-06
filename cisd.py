@@ -109,7 +109,20 @@ def _detect(by_tf:dict, tf:str, candidate_side:int)->CISDContext|None:
         if candidate_side==1 and c.close<c.open: anchors.append((age,c))
         if candidate_side==-1 and c.close>c.open: anchors.append((age,c))
     if not anchors:return None
-    age,anchor=anchors[0]; level=float(anchor.open)
+    age,anchor=anchors[0]
+    if getattr(cfg,"STAGE51_CISD_SERIES_ANCHOR",True):
+        # Stage51: CISD level is the OPEN of the first candle of the opposing
+        # delivery SERIES, not of its freshest member.  In a run of three
+        # down-closes the freshest open is the lowest one, so a weak close
+        # already "reclaimed" it and CISD fired inside the old delivery.
+        k=age
+        while k+1<=len(prior):
+            c=prior[-(k+1)]
+            same=(c.close<c.open) if candidate_side==1 else (c.close>c.open)
+            if not same:break
+            k+=1
+        anchor=prior[-k]
+    level=float(anchor.open)
     bull=(candidate_side==1 and swept_low and last.close>level+buffer and last.close>last.open)
     bear=(candidate_side==-1 and swept_high and last.close<level-buffer and last.close<last.open)
     if not (bull or bear):return None
