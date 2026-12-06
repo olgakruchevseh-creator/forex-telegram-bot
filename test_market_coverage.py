@@ -1,5 +1,6 @@
 """Market coverage now checks actual closed timestamps, not only array counts."""
 from datetime import datetime, timedelta, timezone
+import pytest
 from analysis import Candle, market_coverage
 import config as cfg
 
@@ -75,6 +76,7 @@ def test_corrupt_and_duplicate_ohlc_rejected():
     assert not market_coverage(market)['complete']
 
 
+@pytest.mark.usefixtures("fx_weekday_clock")
 def test_stale_h1_not_made_fresh_by_new_http_cache_timestamp():
     market = _market()
     market['EUR/USD']['H1'] = _bars('H1', now=datetime.now(timezone.utc) - timedelta(hours=4))

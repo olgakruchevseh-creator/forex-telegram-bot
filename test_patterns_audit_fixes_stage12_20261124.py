@@ -127,6 +127,7 @@ def test_failure_context_uses_final_bars(monkeypatch):
     assert seen["H4"][-1].dt == bars[-2].dt
 
 
+@pytest.mark.usefixtures("fx_weekday_clock")
 def test_fetch_market_attaches_request_times_to_each_pair(monkeypatch):
     import bot
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)

@@ -213,6 +213,7 @@ def test_chart_boundaries_match_detected_triangle(monkeypatch):
 
 
 # ------ 10: the shared cache refreshes once a forming HTF bar has closed
+@pytest.mark.usefixtures("fx_weekday_clock")
 def test_fetch_market_refetches_when_cached_forming_bar_closed(monkeypatch):
     import bot
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)

@@ -223,7 +223,7 @@ def test_every_source_module_is_imported_somewhere():
     import ast
     from pathlib import Path
     root = Path(__file__).resolve().parent
-    tools = {"bot", "forex_module_audit", "forex_coverage_report"}
+    tools = {"bot", "forex_module_audit", "forex_coverage_report", "conftest"}
     sources = {p.stem for p in root.glob("*.py") if not p.name.startswith("test_")}
     imported = set()
     for p in root.glob("*.py"):

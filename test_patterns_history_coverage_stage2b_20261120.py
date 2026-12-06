@@ -75,6 +75,7 @@ def test_archive_is_bounded_read_only_and_does_not_override_live(monkeypatch, tm
     assert ph._archive_h1('EUR/USD', limit=2)[0].dt.endswith('02:00:00+00:00')
 
 
+@pytest.mark.usefixtures("fx_weekday_clock")
 def test_report_explains_absent_h1_and_no_fabricated_probability():
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     # Only a limited recent H1 history and an older W1 pattern.
