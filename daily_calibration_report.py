@@ -189,15 +189,20 @@ def _report(day):
     sent_timing=Counter(r.get('entry_timing') or 'unknown' for r in sent)
     level_timing=Counter(_level_progress_class(r) for r in sent if (r.get('entry_timing') or 'unknown')=='unknown')
     sent_out=[outcomes.get(r.get('event_id')) for r in sent if outcomes.get(r.get('event_id'))]
-    target=Counter(); mfe=[]; mae=[]; mfe3=[]; mae3=[]; timing=Counter(); by_pair=defaultdict(list); by_src=defaultdict(list); by_tf=defaultdict(list); by_reg=defaultdict(list); by_session=defaultdict(list)
+    target=Counter(); only3=0; mfe=[]; mae=[]; mfe3=[]; mae3=[]; timing=Counter(); by_pair=defaultdict(list); by_src=defaultdict(list); by_tf=defaultdict(list); by_reg=defaultdict(list); by_session=defaultdict(list)
     for d in sent:
         o=outcomes.get(d.get('event_id'))
         if not o: continue
         hits=o.get('targets_hit_8h') or {}
         for t in ('TR1','TR2','TR3'):
             if t in hits: target[t]+=int(bool(hits[t])); target[t+'_known']+=1
-        h=(o.get('horizons_h1') or {}).get('8') or (o.get('horizons_h1') or {}).get('3') or {}
-        mfe.append(float(h.get('mfe_atr') or 0)); mae.append(float(h.get('mae_atr') or 0))
+        # Stage52: the «до 8 закрытых H1» line holds ONLY 8H windows. A 3H
+        # fallback mixed shorter windows into the same average (and n=).
+        h=(o.get('horizons_h1') or {}).get('8') or {}
+        if h:
+            mfe.append(float(h.get('mfe_atr') or 0)); mae.append(float(h.get('mae_atr') or 0))
+        elif (o.get('horizons_h1') or {}).get('3'):
+            only3+=1
         h3=(o.get('horizons_h1') or {}).get('3') or {}
         if h3:
             mfe3.append(float(h3.get('mfe_atr') or 0)); mae3.append(float(h3.get('mae_atr') or 0))
@@ -326,7 +331,8 @@ def _report(day):
       f"Манипуляционная проекция: {manip.get('setups',0)} сетапов · касания -1/-1.5/-2/-2.25/-2.5: {_mh('-1')}/{_mh('-1.5')}/{_mh('-2')}/{_mh('-2.25')}/{_mh('-2.5')}",
       f"Дальняя зона -4/-4.25/-4.5: {_mh('-4')}/{_mh('-4.25')}/{_mh('-4.5')} · входов в -2…-2.5: {manip_zones.get('primary_entered',0)} · в -4…-4.5: {manip_zones.get('extended_entered',0)}",
       f"Наблюдение проекций: ≥1 закрытой H1 {manip.get('eligible',0)}/{manip.get('setups',0)} · ≥8 H1 {manip.get('matured',0)} · без последующей H1 {manip.get('unobserved',0)}",
-      f"MFE (до 8 закрытых H1): {sum(mfe)/len(mfe):.2f} ATR · MAE: {sum(mae)/len(mae):.2f} ATR · n={len(mfe)}" if mfe else 'MFE/MAE: пока нет зрелых replay-данных',
+      (f"MFE (8 закрытых H1): {sum(mfe)/len(mfe):.2f} ATR · MAE: {sum(mae)/len(mae):.2f} ATR · n={len(mfe)}" if mfe else 'MFE/MAE (8 H1): пока нет зрелых replay-данных')
+      + (f" · ещё только 3H: {only3}" if only3 else ''),
       f"MFE/MAE (первые 3 H1): {sum(mfe3)/len(mfe3):.2f} / {sum(mae3)/len(mae3):.2f} ATR · n={len(mfe3)}" if mfe3 else 'MFE/MAE (первые 3 H1): —',
       (f"Пик MAE (replay): {mae_peak[0]:.2f} ATR · {mae_peak[1].get('pair') or '—'} · окно {mae_peak[4]} · MFE того же сценария {mae_peak[3]:.2f} ATR · "
        f"ATR={mae_peak[2].get('atr_h1','—')} · вход={mae_peak[2].get('entry','—')} · "

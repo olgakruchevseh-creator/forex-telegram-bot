@@ -122,6 +122,7 @@ def _detect(by_tf:dict, tf:str, candidate_side:int)->CISDContext|None:
             if not same:break
             k+=1
         anchor=prior[-k]
+        age=k  # Stage52: report the age of the candle whose open IS the level
     level=float(anchor.open)
     bull=(candidate_side==1 and swept_low and last.close>level+buffer and last.close>last.open)
     bear=(candidate_side==-1 and swept_high and last.close<level-buffer and last.close<last.open)

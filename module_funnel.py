@@ -72,6 +72,10 @@ _REASONS_RU = {
 }
 
 
+# Stage52: reasons written by bot.py only AFTER MASTER_CONFIRMED / GATES_PASSED.
+_LATE_PREFIXES = ("final_route_", "final_noise_guard_")
+
+
 def _root() -> Path:
     raw = os.getenv("STATE_DIR", "").strip()
     return Path(raw) if raw else Path(__file__).resolve().parent
@@ -155,10 +159,18 @@ def daily_digest(day: str, rows: list[dict] | None = None) -> str:
         if not ev:
             continue
         cur = best.get(ev)
-        if (cur is None or _RANK.get(r.get("stage"), -1) >= _RANK.get(cur.get("stage"), -1)
-                or (late_override and cur.get("stage") == "GATES_PASSED" and r.get("stage") == "BLOCKED")):
-            after = r.get("stage") == "BLOCKED" and (cur or {}).get("stage") == "GATES_PASSED"
-            best[ev] = dict(r, after_gates=after)
+        stage = r.get("stage")
+        # Stage52: GATES_PASSED of a later poll is deduplicated in memory, so
+        # a second last-mile block arrives right after the first BLOCKED. It
+        # is still "after filters"; a last-mile reason itself also proves it.
+        late = late_override and stage == "BLOCKED" and (
+            (cur or {}).get("stage") == "GATES_PASSED"
+            or str(r.get("reason") or "").startswith(_LATE_PREFIXES))
+        if cur is not None and cur.get("after_gates") and stage == "BLOCKED" and not late:
+            continue  # an earlier-stage block never hides an after-filters stop
+        if (cur is None or _RANK.get(stage, -1) >= _RANK.get(cur.get("stage"), -1)
+                or (late and cur.get("stage") == "GATES_PASSED")):
+            best[ev] = dict(r, after_gates=late)
     per = defaultdict(lambda: {"found": 0, "info": 0, "pending": 0, "unified_block": 0,
                                "admitted": 0, "gates": 0, "sent": 0, "reasons": Counter()})
     for r in best.values():

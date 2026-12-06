@@ -1987,3 +1987,7 @@ STAGE51_PROTECTED_SWING_FINAL_ONLY = True   # защищённый swing / «О�
 STAGE51_ENSEMBLE_REJECT_IS_FORMING = True   # пара HH/HL без ансамбля 2/3 = RANGE, а не старая противоположная сторона
 STAGE51_HTF_GATE_FAIL_CLOSED = True         # нет уровня/H1 → смена структуры старшего ТФ не подтверждается
 STAGE51_CISD_SERIES_ANCHOR = True           # уровень CISD = open первой свечи серии, а не последней
+
+# Stage50/52 — отчёты (OBSERVE_ONLY). Флаги раньше жили только как default в getattr.
+STAGE50_FUNNEL_LATE_BLOCK = True      # воронка: блок маршрута/антишума после фильтров = «после фильтров: причина»
+STAGE50_CARD_TIGHT_STOP_ATR = 0.25    # веса модулей: «стопов уже N ATR»
