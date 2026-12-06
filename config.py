@@ -2001,3 +2001,10 @@ STAGE53_CISD_SWEEP_BASE_BARS = 20            # CISD: пул ликвидност
 STAGE54_SWING_PROFILE_FINAL_LEG = True       # профиль свинга по последней ЗАВЕРШЁННОЙ ноге, а не по растущей
 STAGE54_HMM_STRICT_NEXT_H1 = True            # калибровка HMM: переход только H1 → следующий торговый H1 (без дыр и дублей)
 STAGE54_PARAMETER_SNAPSHOT_BY_ID = True      # журнал решений: id снимка параметров вместо 35 КБ чисел в каждой строке
+
+# ── Stage55 (06.12.2026): раунд 2 — математические слои 21–24 и их вход (Layer 16). Только OBSERVE_ONLY.
+STAGE55_L16_CONTEXT_SIDE_FROM_ALIGNMENT = True  # L16: P/D и маршрут ERL несут сторону своего модуля (премиум для LONG = против), а не всегда «за»
+STAGE55_L16_BUS_BOTH_SIDES = True               # L16: шина модулей отдаёт события обеих сторон, встречные модули больше не теряются
+STAGE55_L21_TF_WEIGHTED_CONFLICT = True         # L21: конфликт и энтропия с весами ТФ (как в L22–24), M5 ≠ H4
+STAGE55_L21_BRIER_SKILL_BASE_RATE = True        # L21: навык Brier против базовой частоты попаданий, а не против 0.25
+STAGE55_L24_SIGNED_MARGIN = True                # L24: запас доказательств со знаком (перевес ПРОТИВ кандидата = 0, а не «запас»)

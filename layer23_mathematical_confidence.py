@@ -70,7 +70,8 @@ def assess(pair: str, side, structured: dict|None, mathematical_core: dict|None,
     posterior_support=(1.0+aligned_eff)/(2.0+n_eff) if n_eff>0 else 0.5
     posterior_var=((1.0+aligned_eff)*(1.0+n_eff-aligned_eff))/(((2.0+n_eff)**2)*(3.0+n_eff)) if n_eff>0 else 1.0/12.0
     posterior_sd=math.sqrt(max(0.0,posterior_var))
-    conservative_support=_clip(posterior_support-1.28*posterior_sd)  # diagnostic ~80% one-sided bound
+    # z=1.2816 is the 90% one-sided (80% two-sided) normal quantile; diagnostic only.
+    conservative_support=_clip(posterior_support-1.28*posterior_sd)
 
     # Deterministic stress: alternating +/- perturbations by family. This tests whether
     # a modest reweighting of evidence families materially changes the conclusion.

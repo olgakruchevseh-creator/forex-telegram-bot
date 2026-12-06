@@ -47,7 +47,12 @@ def assess(pair: str, side, structured: dict|None, mathematical_core: dict|None,
         return {'layer':24,'observe_only':True,'state':'DISABLED','trade_effect':False}
     st=structured if isinstance(structured,dict) else {}; facts=st.get('facts') if isinstance(st.get('facts'),list) else []
     candidate=_side(side); fam,tf=_totals(facts,candidate); support,a,o=_support(fam)
-    margin=abs(a-o)/(a+o) if a+o else 0.0
+    # Stage55: the margin is signed toward the candidate. abs() rewarded evidence AGAINST
+    # the candidate exactly like evidence FOR it (80% against scored as resilient as 80% for).
+    if getattr(cfg,'STAGE55_L24_SIGNED_MARGIN',True):
+        margin=max(0.0,(a-o)/(a+o)) if a+o else 0.0
+    else:
+        margin=abs(a-o)/(a+o) if a+o else 0.0
 
     # Jackknife family resilience: remove each evidence family and measure the worst
     # remaining directional support. One duplicated family cannot manufacture safety.

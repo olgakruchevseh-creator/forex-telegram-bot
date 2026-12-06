@@ -21,6 +21,11 @@
 | F54-3 | Stage54 | hmm_calibration._pairs | переход только H1 → следующий торговый H1 | hmm_adaptive_context (через файл калибровки) | ЗАКРЫТО |
 | F54-4 | Stage54 | hmm_adaptive_context.build | 0.0 ECE/Brier = значение; HALF_LIFE из config; длительность ≤ 10000 | pair_character_matrix | ОТКРЫТО (раунд 7) |
 | F54-5 | Stage54 | decision_journal + numerical_parameter_registry.snapshot_ref | в строке журнала parameter_snapshot_ref {id} вместо parameter_snapshot; полный снимок — parameter_snapshots.jsonl | killer_audit, daily_calibration_report, replay_calibration, historical_module_replay (если начнут читать снимок) | ОТКРЫТО (раунды 14, 19) |
+| F55-1 | Stage55 | layer16_structured_intelligence (P/D, маршрут ERL) | факт P/D несёт сторону модуля: премиум для LONG = −1, равновесие = 0, ТФ H1; маршрут ERL с остатком LOW/EXHAUSTED = 0. Раньше оба всегда «за» кандидата | layer17–20 (меньше бесплатных семей → реже DIVERSE/MATURE), layer21–25 | ЗАКРЫТО для 17–24 (раунд 2); 25 — раунд 3 |
+| F55-2 | Stage55 | layer16 → module_evidence_bus.snapshot(pair, 0) | в факты попадают события модулей обеих сторон (раньше только стороны кандидата) | layer17 (INTERNAL_SIDE_CONFLICT в семье → L18 CONFLICTED), layer18–25 | ЗАКРЫТО для 17–24; 25 — раунд 3 |
+| F55-3 | Stage55 | layer21.assess | conflict_ratio и directional_entropy с весами ТФ (как в L22–24); навык Brier против базовой частоты (coverage из L14) | layer25–45 (читают uncertainty / reliability / shadow_probability) | ОТКРЫТО (раунды 3–4) |
+| F55-4 | Stage55 | layer22.assess | uncertainty 0.0 больше не читается как 100 (`x or 100`) | layer23–45 через shadow_interval | ОТКРЫТО (раунды 3–4) |
+| F55-5 | Stage55 | layer24.assess | evidence_margin со знаком: перевес против кандидата = 0 | layer25–45 (mathematical_resilience) | ОТКРЫТО (раунды 3–4) |
 
 ## Найдено, не исправлено (ждёт реплея на журнале)
 
@@ -36,6 +41,9 @@
 | C54-3 | evidence_families | «Удержание», «Ложный пробой», «Смена роли», «Выход из фазы» без семьи; KILLER чинит это сам (Stage36/38), Master — через имя модуля; KILLER и Master классифицируют одну карточку по-разному (Stage37) | killer_engine, master_direction |
 | C54-4 | hmm_calibration | «правильный ответ» = следующее состояние той же HMM, т.е. проверяется самосогласованность, а не рынок; температура подбирается на тех же данных (in-sample) | только телеметрия |
 | C54-5 | hmm_regime.record_observation | каждый новый H1 по каждой паре перечитывает весь растущий jsonl для калибровки | диск/время на Railway |
+| C55-1 | layer21–24 | все веса (0.28/0.22/…, веса ТФ 1.00…0.12, пороги состояний 0.70/0.72/0.48) — ручные, не подобраны на исходах; слои честно помечены OBSERVE_ONLY и statistical_guarantee=False | только телеметрия до реплея на журнале |
+| C55-2 | layer21 | conflict учитывается дважды: в structural_score (directional_consistency) и отдельно −0.16·conflict в shadow | shadow_probability (не живая) |
+| C55-3 | layer21–24 | _side/_tf_weight продублированы в 4 файлах — при правке весов менять во всех | — |
 
 ## Раунды
 
@@ -43,3 +51,4 @@
 |---|---|---|
 | 0 | ядро: analysis, mss, choch, cisd, master_direction, killer_engine, currency_strength_math, pattern_entry_m15, killer_trap_guard, strategy_book_policy | Stage53 |
 | 1 | market_hours, signal_contract, mathematical_input_safety, module_evidence_bus, hmm_calibration, abc_correction_geometry, hmm_adaptive_context, swing_profile, score_wording_28d, journal_storage, stage29c_quality_observer, macro_event_journal, evidence_families, layer11–14, layer17–20, evidence_reliability_context, numerical_parameter_registry (+ hmm_regime, decision_journal — точечно) | Stage54 |
+| 2 (часть) | математические слои 21–24 + их вход layer16 | Stage55 |

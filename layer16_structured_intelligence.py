@@ -70,7 +70,11 @@ def assess(pair:str, side, by_tf:dict, ctx:dict|None=None)->dict:
     try:
         liq=liquidity_context.analyze_symbol(pair,by_tf,s,events=None)
         if liq:
-            facts.append(_fact("LIQUIDITY","IRL_ERL_ROUTE",s,liq.timeframe,liq.residual_state,
+            # Stage55: the route fact carries the module's own alignment. OPEN route = for the
+            # candidate; LOW/EXHAUSTED residual = no room left, i.e. neutral, not a free vote.
+            route_side=(s if int(getattr(liq,"alignment",1) or 0)>0 else 0) \
+                if getattr(cfg,"STAGE55_L16_CONTEXT_SIDE_FROM_ALIGNMENT",True) else s
+            facts.append(_fact("LIQUIDITY","IRL_ERL_ROUTE",route_side,liq.timeframe,liq.residual_state,
                 liq.erl_target,route=liq.route,distance_atr=liq.erl_distance_atr,
                 bsl_level=liq.bsl_level,bsl_status=liq.bsl_status,
                 ssl_level=liq.ssl_level,ssl_status=liq.ssl_status))
@@ -84,7 +88,13 @@ def assess(pair:str, side, by_tf:dict, ctx:dict|None=None)->dict:
     try:
         pd=premium_discount.analyze_symbol(pair,by_tf,s)
         if pd:
-            facts.append(_fact("LOCATION","PREMIUM_DISCOUNT",s,getattr(pd,"timeframe",""),
+            # Stage55: LONG in PREMIUM / SHORT in DISCOUNT is evidence AGAINST the candidate,
+            # equilibrium is neutral. premium_discount works on closed H1 bars.
+            if getattr(cfg,"STAGE55_L16_CONTEXT_SIDE_FROM_ALIGNMENT",True):
+                pd_side=s*int(getattr(pd,"alignment",0) or 0); pd_tf=getattr(pd,"timeframe","") or "H1"
+            else:
+                pd_side=s; pd_tf=getattr(pd,"timeframe","")
+            facts.append(_fact("LOCATION","PREMIUM_DISCOUNT",pd_side,pd_tf,
                 getattr(pd,"zone",getattr(pd,"state","CONTEXT")),
                 position=getattr(pd,"position",None)))
     except Exception as e: errors.append("premium_discount:"+type(e).__name__)
@@ -98,7 +108,10 @@ def assess(pair:str, side, by_tf:dict, ctx:dict|None=None)->dict:
     # 5) Specialist-module evidence bridge. Producers publish only already-confirmed
     # events; Layer 16 never re-runs their detectors or mutates their lifecycle.
     try:
-        for ev in module_evidence_bus.snapshot(pair, s):
+        # Stage55: both sides. Downstream layers (17–24) classify aligned/opposed by
+        # themselves; a side-filtered snapshot silently dropped every opposing specialist.
+        bus_side=0 if getattr(cfg,"STAGE55_L16_BUS_BOTH_SIDES",True) else s
+        for ev in module_evidence_bus.snapshot(pair, bus_side):
             extra={k:v for k,v in ev.items() if k not in {"family","event","side","timeframe","tf","state","pair"}}
             facts.append(_fact(ev.get("family","SPECIALIST"), ev.get("event","MODULE_EVENT"),
                 ev.get("side",s), ev.get("timeframe",""), ev.get("state","CONFIRMED"), **extra))

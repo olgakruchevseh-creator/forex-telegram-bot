@@ -34,6 +34,19 @@ def _entropy(a, b):
     return -(p*math.log(p,2)+q*math.log(q,2))
 
 
+def _tf_weight(tf):
+    # Same hierarchy as Layers 22–24: M15/M5 are confirmation, not equal votes.
+    return {"W1":1.00,"D1":0.92,"H4":0.78,"H1":0.64,"M15":0.24,"M5":0.12}.get(str(tf or '').upper(),0.45)
+
+
+def _num(v, default=None):
+    try:
+        x=float(v)
+    except (TypeError, ValueError):
+        return default
+    return x if math.isfinite(x) else default
+
+
 def _effective_n(counts):
     total=sum(counts.values())
     if total <= 0: return 0.0
@@ -56,11 +69,22 @@ def _calibration_reliability(adaptive):
     if not chosen: return 0.25,0,'INSUFFICIENT_HISTORY',None
     n=max(0,int(chosen.get('n') or 0)); min_n=max(4,int(getattr(cfg,'LAYER21_MIN_CALIBRATION_SAMPLES',30)))
     maturity=_clip(n/min_n)
-    b=chosen.get('brier')
-    brier=None if b is None else _clip(float(b),0,1)
-    # Binary Brier 0.25 is the uninformative p=.5 reference; reward improvement,
-    # penalize worse calibration, but sample maturity remains a separate factor.
-    skill=0.5 if brier is None else _clip(1.0-(brier/0.25),0,1)
+    b=_num(chosen.get('brier'))
+    brier=None if b is None else _clip(b,0,1)
+    # Brier skill score. The honest "no skill" reference is climatology: always
+    # forecasting the observed hit rate ybar gives Brier = ybar*(1-ybar), not 0.25.
+    # With ybar=0.80 a constant 0.80 forecast scores 0.16 and used to earn skill 0.36.
+    # Layer 14 reports ybar as 'coverage'; without it, fall back to the p=.5 reference.
+    ref=0.25
+    ybar=_num(chosen.get('coverage'))
+    if getattr(cfg,'STAGE55_L21_BRIER_SKILL_BASE_RATE',True) and ybar is not None and 0.0<=ybar<=1.0:
+        ref=ybar*(1.0-ybar)
+    if brier is None:
+        skill=0.5
+    elif ref<=1e-9:
+        skill=1.0 if brier<=1e-9 else 0.0
+    else:
+        skill=_clip(1.0-(brier/ref),0,1)
     reliability=_clip(0.20 + 0.45*maturity + 0.35*skill)
     return reliability,n,str(chosen.get('state') or 'UNKNOWN'),brier
 
@@ -72,20 +96,27 @@ def assess(pair: str, side, structured: dict|None, integrity: dict|None,
         return {'layer':21,'observe_only':True,'state':'DISABLED','trade_effect':False}
     st=structured if isinstance(structured,dict) else {}; candidate=_side(side)
     facts=st.get('facts') if isinstance(st.get('facts'),list) else []
-    aligned=[]; opposed=[]; neutral=[]
+    aligned=[]; opposed=[]; neutral=[]; aw=0.0; ow=0.0
     for f in facts:
         if not isinstance(f,dict): continue
         s=_side(f.get('side')); fam=str(f.get('family') or 'UNKNOWN')
-        if candidate and s==candidate: aligned.append(fam)
-        elif candidate and s==-candidate: opposed.append(fam)
+        w=_tf_weight(f.get('timeframe'))
+        if candidate and s==candidate: aligned.append(fam); aw+=w
+        elif candidate and s==-candidate: opposed.append(fam); ow+=w
         else: neutral.append(fam)
     ac={}; oc={}
     for f in aligned: ac[f]=ac.get(f,0)+1
     for f in opposed: oc[f]=oc.get(f,0)+1
     eff=_effective_n(ac)
     af=len(ac); of=len(oc); directional=len(aligned)+len(opposed)
-    conflict=(len(opposed)/directional) if directional else 0.0
-    ent=_entropy(len(aligned),len(opposed))
+    if getattr(cfg,'STAGE55_L21_TF_WEIGHTED_CONFLICT',True):
+        # Stage55: conflict and entropy use the same TF weights as Layers 22–24, so an
+        # M5 confirmation fact no longer weighs as much as an H4 structure fact.
+        conflict=(ow/(aw+ow)) if (aw+ow)>0 else 0.0
+        ent=_entropy(aw,ow)
+    else:
+        conflict=(len(opposed)/directional) if directional else 0.0
+        ent=_entropy(len(aligned),len(opposed))
 
     it=integrity if isinstance(integrity,dict) else {}
     ind=independence if isinstance(independence,dict) else {}

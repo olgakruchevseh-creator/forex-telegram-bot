@@ -30,6 +30,14 @@ def _tf_weight(tf):
     return {"W1":1.00,"D1":0.92,"H4":0.78,"H1":0.64,"M15":0.24,"M5":0.12}.get(str(tf or '').upper(),0.45)
 
 
+def _num(v, default):
+    try:
+        x=float(v)
+    except (TypeError, ValueError):
+        return default
+    return x if math.isfinite(x) else default
+
+
 def _family_votes(facts, candidate):
     fam={}
     for f in facts:
@@ -74,11 +82,12 @@ def assess(pair: str, side, structured: dict|None, mathematical_core: dict|None)
     else:
         worst=consensus; spread=0.0; loo_stability=0.0 if len(votes)<2 else consensus
 
-    core_unc=_clip(float(core.get('uncertainty') or 100.0)/100.0)
-    core_rel=_clip(float(core.get('reliability') or 0.0)/100.0)
+    # Stage55: explicit None check. `x or 100` turned a perfect 0.0 uncertainty into 100.
+    core_unc=_clip(_num(core.get('uncertainty'),100.0)/100.0)
+    core_rel=_clip(_num(core.get('reliability'),0.0)/100.0)
     stability=_clip(0.42*consensus + 0.33*loo_stability + 0.15*(1.0-redundancy_penalty) + 0.10*core_rel)
 
-    p=_clip(float(core.get('shadow_probability') or 50.0)/100.0,0.05,0.95)
+    p=_clip(_num(core.get('shadow_probability'),50.0)/100.0,0.05,0.95)
     # Diagnostic interval, deliberately widened by uncertainty/redundancy and
     # weak family count. This is not a statistical guarantee or live probability.
     family_factor=1.0/math.sqrt(max(1,len(votes)))
