@@ -83,7 +83,11 @@ def assess(pair:str, side:str, texts:list[str], by_tf:dict, ctx:dict|None=None)-
     for step in ('SWEEP','STRUCTURE_SHIFT','FVG','RETEST','ORDERFLOW'):
         if step in facts:generic.append(step)
     mon=_monday_chain(by_tf,side)
-    return {'layer':15,'observe_only':True,'state':mon.get('state','NO_SEQUENCE'),
+    state=mon.get('state','NO_SEQUENCE')
+    return {'layer':15,'observe_only':True,'state':state,
+            # Stage57: Layer 17 has always read 'setup_state' from this report and
+            # journaled None; expose the lifecycle under that name as well.
+            'setup_state':state,
             'pair':pair,'side':side,'generic_facts':facts,'generic_sequence':generic,
             'monday_sequence':mon,'closed_h1_required':True,'m15_m5_confirmation_only':True,
             'trade_effect':False,'direction_claim':False,'threshold_effect':False,

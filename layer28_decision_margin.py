@@ -100,7 +100,14 @@ def assess(pair: str, mathematical_core: dict|None, mathematical_stability: dict
 
     # Conservative margin rewards broad headroom and penalises any boundary breach.
     raw_margin = mean_margin - 0.65 * downside_rms
-    margin_score = _clip(0.5 + raw_margin / (2.0 * strong_margin))
+    if getattr(cfg, 'STAGE57_L28_SMOOTH_MARGIN', True):
+        # Stage57: the linear map hit exactly 0 for every raw margin below -2x the
+        # strong margin (~1 stack in 5): all weak stacks tied at 0, and that 0 then
+        # collapsed every harmonic mean in Layers 29-45 to the floor. tanh keeps the
+        # same slope at the boundary (1/(2*strong)) and the ordering, never hits 0/1.
+        margin_score = _clip(0.5 + 0.5 * math.tanh(raw_margin / strong_margin))
+    else:
+        margin_score = _clip(0.5 + raw_margin / (2.0 * strong_margin))
     if min_margin < 0.0:
         state = 'BOUNDARY_BREACH'
     elif full_survival_radius >= strong_margin and survival['10pp'] >= .75:

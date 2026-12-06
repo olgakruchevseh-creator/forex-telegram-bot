@@ -23,14 +23,19 @@
 | F54-5 | Stage54 | decision_journal + numerical_parameter_registry.snapshot_ref | в строке журнала parameter_snapshot_ref {id} вместо parameter_snapshot; полный снимок — parameter_snapshots.jsonl | killer_audit, daily_calibration_report, replay_calibration, historical_module_replay (если начнут читать снимок) | ОТКРЫТО (раунды 14, 19) |
 | F55-1 | Stage55 | layer16_structured_intelligence (P/D, маршрут ERL) | факт P/D несёт сторону модуля: премиум для LONG = −1, равновесие = 0, ТФ H1; маршрут ERL с остатком LOW/EXHAUSTED = 0. Раньше оба всегда «за» кандидата | layer17–20 (меньше бесплатных семей → реже DIVERSE/MATURE), layer21–25 | ЗАКРЫТО для 17–25 (раунд 2, Stage56) |
 | F55-2 | Stage55 | layer16 → module_evidence_bus.snapshot(pair, 0) | в факты попадают события модулей обеих сторон (раньше только стороны кандидата) | layer17 (INTERNAL_SIDE_CONFLICT в семье → L18 CONFLICTED), layer18–25 | ЗАКРЫТО для 17–25 (Stage56: L25 считает массу только по фактам «за») |
-| F55-3 | Stage55 | layer21.assess | conflict_ratio и directional_entropy с весами ТФ (как в L22–24); навык Brier против базовой частоты (coverage из L14) | layer25–45 (читают uncertainty / reliability / shadow_probability) | ОТКРЫТО (раунды 3–4) |
-| F55-4 | Stage55 | layer22.assess | uncertainty 0.0 больше не читается как 100 (`x or 100`) | layer23–45 через shadow_interval | ОТКРЫТО (раунды 3–4) |
-| F55-5 | Stage55 | layer24.assess | evidence_margin со знаком: перевес против кандидата = 0 | layer25–45 (mathematical_resilience) | ОТКРЫТО (раунды 3–4) |
+| F55-3 | Stage55 | layer21.assess | conflict_ratio и directional_entropy с весами ТФ (как в L22–24); навык Brier против базовой частоты (coverage из L14) | layer25–45 (читают uncertainty / reliability / shadow_probability) | ЗАКРЫТО (Stage57: L26–45 перепроверены на 3000 наборах фактов, доправлены L26/L27/L28/L45) |
+| F55-4 | Stage55 | layer22.assess | uncertainty 0.0 больше не читается как 100 (`x or 100`) | layer23–45 через shadow_interval | ЗАКРЫТО (Stage57: L26–45 перепроверены на 3000 наборах фактов, доправлены L26/L27/L28/L45) |
+| F55-5 | Stage55 | layer24.assess | evidence_margin со знаком: перевес против кандидата = 0 | layer25–45 (mathematical_resilience) | ЗАКРЫТО (Stage57: L26–45 перепроверены на 3000 наборах фактов, доправлены L26/L27/L28/L45) |
 | F56-1 | Stage56 | elliott_waves._swings | растущий последний свинг ZigZag (final=False) больше не конец волны: «формируется волна 4» → «формируется волна 3», пока цена обновляет экстремум. На синтетике метка менялась в 282 окнах из 367 | zigzag_scanner.briefing_status (только текст) | ЗАКРЫТО |
 | F56-2 | Stage56 | zigzag_correction_structure._decorate | растущий свинг = кандидат; A-B-C с растущей C = C_FORMING_CANDIDATE, а не ABC_CONFIRMED; HH/HL — только по окончательным свингам | zigzag_scanner (только строки «H1 swing-структура», «A-B-C H1») | ЗАКРЫТО |
-| F56-3 | Stage56 | layer25.assess | масса/разнообразие только по фактам «за»; 100% «против» = OPPOSED_INFORMATION (было INFORMATIVE 90.3) | layer26–45 (читают information_value) | ОТКРЫТО (раунды 3–4) |
+| F56-3 | Stage56 | layer25.assess | масса/разнообразие только по фактам «за»; 100% «против» = OPPOSED_INFORMATION (было INFORMATIVE 90.3) | layer26–45 (читают information_value) | ЗАКРЫТО (Stage57: L26–45 перепроверены на 3000 наборах фактов, доправлены L26/L27/L28/L45) |
 | F56-4 | Stage56 | news.interpret_print | для %-релизов порог 0.05 п.п. вместо относительных 4% | trade_lifecycle.classify_news → Master (NEWS_SURPRISE_WITH/AGAINST), bot (карточка факта) | ОТКРЫТО (раунд Master/news в живом журнале) |
 | F56-5 | Stage56 | briefing_delivery.compact_pair_caption | одна строка на «Текущая зона/Поддержка/Сопротивление/Отмена/…» | — | ЗАКРЫТО |
+| F57-1 | Stage57 | layer26.assess | estimator gap = модуль разности доли «за» L21 (1−conflict_ratio) и постериора L23 сверх 80% полосы постериора (было: сжатая к 0.5 shadow против несжатого постериора) | layer27–45 (mathematical_coherence) | ЗАКРЫТО (Stage57) |
+| F57-2 | Stage57 | layer28.assess | decision_margin = 0.5+0.5·tanh(raw/strong): больше не 0 у слабых стеков, порядок сохраняется | layer29–45 (margin) | ЗАКРЫТО (Stage57) |
+| F57-3 | Stage57 | layer45.assess | уровень только из координат; согласие L44 — вычет ≤ 10 п.п. | mathematical_consensus_bridge → decision_journal (score_pct) | ЗАКРЫТО (Stage57); старые записи журнала не сравнимы с новыми по score_pct |
+| F57-4 | Stage57 | layer27.assess | LOCAL_WEAK_LINK по минимальной координате; новые поля weakest_source/weakest_source_score | layer28 (читает только uncertainty_budget — не меняется) | ЗАКРЫТО |
+| F57-5 | Stage57 | layer15.assess | новое поле setup_state (= state), которое L17 читал всегда и журналил None | layer17 (layer15_setup_state) | ЗАКРЫТО |
 
 ## Найдено, не исправлено (ждёт реплея на журнале)
 
@@ -53,6 +58,10 @@
 | C56-2 | news.cpi_pair_guard | минуты до релиза усекаются к нулю (59 с → «через 0 мин») | только текст |
 | C56-3 | elliott_waves | границы отмены для волн 3 и 5 = конец волны 2/4 (новый экстремум отката считается «нарушением», а не продолжением волны 2/4); жёсткая граница по правилам — начало волны 1 | только текст |
 | C56-4 | market_data_coherence.inspect | при сбое одной пары H1 добавляет вторую причину «26 закрытых свечей» (дубль в тексте причины) | только текст причины |
+| C57-1 | layer40 / layer41 / layer35 | «избыточность» измеряется по близости 9 чисел в ОДНОМ снимке. Это не избыточность (для неё нужна корреляция по многим решениям), и она противоречит L26/L44, которые наказывают разброс тех же чисел. Итог на 2500 наборах: L40 REDUNDANCY_CONTROLLED — 0 раз, сильный сетап (8 фактов H4/H1 за) всегда REDUNDANCY_HIGH, у L41 — WARNING, у L35 — OVERCOMPLEXITY_RISK. Чинить нужно корреляцией по журналу: в журнал сейчас пишутся только итоги L45 | только телеметрия |
+| C57-2 | layer21 | shadow_probability не может превысить ~0.66 даже при идеальной калибровке (raw ≤ 0.5+0.16) — для калибровки по исходам шкала сжата | только телеметрия |
+| C57-3 | layer15 | generic_sequence — список присутствующих типов фактов в фиксированном порядке, а не порядок по времени; basis «ORDERED_EVENTS» это преувеличивает | только телеметрия |
+| C57-4 | layer29–45 | все слои строятся из одних и тех же 9 координат; «независимых» проверок среди 26–45 нет, это 20 разных сводок одного вектора (L34 это честно помечает) | только телеметрия |
 
 ## Раунды
 
@@ -62,3 +71,4 @@
 | 1 | market_hours, signal_contract, mathematical_input_safety, module_evidence_bus, hmm_calibration, abc_correction_geometry, hmm_adaptive_context, swing_profile, score_wording_28d, journal_storage, stage29c_quality_observer, macro_event_journal, evidence_families, layer11–14, layer17–20, evidence_reliability_context, numerical_parameter_registry (+ hmm_regime, decision_journal — точечно) | Stage54 |
 | 2 (часть) | математические слои 21–24 + их вход layer16 | Stage55 |
 | 2 (завершение) | briefing_delivery, market_data_coherence, elliott_waves, zigzag_correction_structure, journal_tail, news, layer25 | Stage56 |
+| 3 | математические слои 15, 26–45 (+ mathematical_consensus_bridge, проводка в signal_context) | Stage57 |

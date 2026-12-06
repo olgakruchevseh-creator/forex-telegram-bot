@@ -76,6 +76,14 @@ def assess(pair: str, mathematical_core: dict|None, mathematical_stability: dict
     dominant = max(contributions, key=contributions.get)
     concentration = _clip(1.0 - _entropy_share(list(contributions.values())))
     weakest_score = 1.0 - components[dominant]
+    weakest_source = dominant
+    if getattr(cfg, 'STAGE57_L27_TRUE_WEAKEST_LINK', True):
+        # Stage57: 'dominant' is the largest WEIGHTED contribution. With weights
+        # .14-.18 it can differ from the weakest coordinate (information .30 adds
+        # .098, core .40 adds .108 -> core reported, LOCAL_WEAK_LINK missed when the
+        # real weak link was information). The weak-link test needs the raw minimum.
+        weakest_source = max(components, key=components.get)
+        weakest_score = 1.0 - components[weakest_source]
 
     warn = _clip(float(getattr(cfg, 'LAYER27_UNCERTAINTY_WARN_PCT', 38.0)) / 100.0, .10, .80)
     high = _clip(float(getattr(cfg, 'LAYER27_UNCERTAINTY_HIGH_PCT', 52.0)) / 100.0, warn, .90)
@@ -92,7 +100,9 @@ def assess(pair: str, mathematical_core: dict|None, mathematical_stability: dict
             'uncertainty_budget': round(budget * 100, 2),
             'certainty_coordinate': round((1.0 - budget) * 100, 2),
             'dominant_uncertainty_source': dominant,
-            'dominant_source_score': round(weakest_score * 100, 2),
+            'dominant_source_score': round((1.0 - components[dominant]) * 100, 2),
+            'weakest_source': weakest_source,
+            'weakest_source_score': round(weakest_score * 100, 2),
             'uncertainty_concentration': round(concentration * 100, 2),
             'component_uncertainty': {k: round(v * 100, 2) for k, v in components.items()},
             'weighted_contributions': {k: round(v * 100, 2) for k, v in contributions.items()},

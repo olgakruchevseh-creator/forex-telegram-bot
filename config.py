@@ -2016,3 +2016,10 @@ STAGE56_L25_ALIGNED_INFORMATION = True          # L25: масса/разнооб
 STAGE56_NEWS_PCT_SURPRISE_PP = True             # Новости: сюрприз для значений в % — в п.п. (как CPI), а не относительный 4%
 NEWS_PCT_MIN_SURPRISE_PP = 0.05                 # п.п.: минимальный сюрприз для %-релизов (безработица 4.1 vs 4.0 = 0.1 → направленный)
 STAGE56_CAPTION_SINGLE_VALUE_ROWS = True        # Подпись брифинга: одна строка «Текущая зона/Поддержка/Сопротивление/…», без двух разных статусов
+
+# Stage57 — раунд 3: математические слои 15, 26–45 (только телеметрия журнала, на сделки не влияют)
+STAGE57_L26_SAME_QUANTITY_ESTIMATORS = True     # L26: сравнивать долю «за» L21 (1−conflict) с постериором L23 вне 80% полосы, а не сжатую shadow с несжатым постериором
+STAGE57_L45_AGREEMENT_AS_PENALTY = True         # L45: согласие агрегаторов L44 только вычитает (≤ LAYER45_AGREEMENT_PENALTY), а не 24% уровня
+LAYER45_AGREEMENT_PENALTY = 0.10                # макс. вычет L45 при полном несогласии агрегаторов
+STAGE57_L28_SMOOTH_MARGIN = True                # L28: запас = 0.5+0.5·tanh(raw/strong) вместо линейной шкалы, которая упиралась в 0
+STAGE57_L27_TRUE_WEAKEST_LINK = True            # L27: LOCAL_WEAK_LINK по самой слабой координате, а не по наибольшему взвешенному вкладу

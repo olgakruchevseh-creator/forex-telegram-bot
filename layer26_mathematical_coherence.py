@@ -7,7 +7,7 @@ estimators disagree.  It never changes live trading behaviour.
 from __future__ import annotations
 import math
 import config as cfg
-from mathematical_input_safety import safe_clip, safe_pct, valid_percentages, unavailable
+from mathematical_input_safety import safe_clip, safe_pct, valid_percentages, unavailable, finite_number as _finite
 
 
 def _clip(x, lo=0.0, hi=1.0):
@@ -64,6 +64,23 @@ def assess(pair: str, mathematical_core: dict|None, mathematical_stability: dict
     shadow=_pct(core,'shadow_probability',50.0)
     posterior=_pct(conf,'smoothed_directional_support',50.0)
     estimator_gap=abs(shadow-posterior)
+    gap_basis='RAW_PROBABILITY_GAP'
+    # Stage57: shadow is deliberately shrunk toward 0.5 (it cannot exceed ~0.66 even
+    # with perfect calibration) while the Layer 23 Beta posterior is not, so their raw
+    # difference grew with evidence strength: 8 aligned H4/H1 facts -> 53% vs 90% ->
+    # INCOHERENT, and evidence against the candidate looked MORE coherent. Compare the
+    # two estimators of the same quantity instead: Layer 21's TF-weighted aligned
+    # share (1 - conflict_ratio) against Layer 23's posterior, and count only the part
+    # of the gap outside the posterior's 80% credible band (z=1.28, Beta variance
+    # p(1-p)/(3+n_eff)). A small sample is uncertainty, not disagreement.
+    conflict_ratio=_finite(core.get('conflict_ratio'))
+    n_eff=_finite(conf.get('effective_family_sample'))
+    if (getattr(cfg,'STAGE57_L26_SAME_QUANTITY_ESTIMATORS',True) and conflict_ratio is not None
+            and n_eff is not None and n_eff>0 and 0.0<=conflict_ratio<=1.0):
+        share=1.0-conflict_ratio
+        sd=math.sqrt(max(0.0,posterior*(1.0-posterior))/(3.0+n_eff))
+        estimator_gap=max(0.0,abs(share-posterior)-1.28*sd)
+        gap_basis='ALIGNED_SHARE_VS_POSTERIOR_OUTSIDE_80PCT_BAND'
 
     reliability=_pct(core,'reliability')
     info_suff=_pct(info,'information_sufficiency')
@@ -89,7 +106,7 @@ def assess(pair: str, mathematical_core: dict|None, mathematical_stability: dict
         state='PARTIAL_COHERENCE'
 
     return {'layer':26,'observe_only':True,'state':state,'pair':pair,
-            'cross_estimator_gap':round(estimator_gap*100,2),
+            'cross_estimator_gap':round(estimator_gap*100,2),'estimator_gap_basis':gap_basis,
             'score_dispersion':round(dispersion*100,2),
             'estimator_agreement':round(estimator_agreement*100,2),
             'score_agreement':round(score_agreement*100,2),

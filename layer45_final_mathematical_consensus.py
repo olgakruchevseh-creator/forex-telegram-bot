@@ -90,8 +90,18 @@ def assess(pair: str, mathematical_core: dict|None, mathematical_stability: dict
     contradiction=max(spread/max(spread_warn,eps)-1.0, mad/max(mad_warn,eps)-1.0, 0.0)
     penalty=_clip(contradiction*float(getattr(cfg,'LAYER45_CONTRADICTION_PENALTY',0.18)),0.0,.35)
 
-    raw=.38*harmonic+.22*median+.16*floor+.24*agreement
-    final=_clip(raw-penalty)
+    if getattr(cfg,'STAGE57_L45_AGREEMENT_AS_PENALTY',True):
+        # Stage57: Layer 44 agreement says how much mean/median/trimmed estimators of
+        # the SAME nine coordinates differ, i.e. the shape of the profile, not its
+        # level. A uniformly weak stack 'agrees' best, so as a 24% level term it put
+        # 'all facts against the candidate' above 'all facts for' in ~1/5 of cases.
+        # Level comes from the coordinates only; disagreement can only subtract.
+        raw=(.38*harmonic+.22*median+.16*floor)/.76
+        agreement_penalty=float(getattr(cfg,'LAYER45_AGREEMENT_PENALTY',0.10))*(1.0-agreement)
+    else:
+        raw=.38*harmonic+.22*median+.16*floor+.24*agreement
+        agreement_penalty=0.0
+    final=_clip(raw-penalty-agreement_penalty)
     warn=_clip(float(getattr(cfg,'LAYER45_CONSENSUS_WARN_PCT',68.0))/100.0,.45,.90)
     strong=_clip(float(getattr(cfg,'LAYER45_CONSENSUS_STRONG_PCT',82.0))/100.0,warn,.97)
 
@@ -109,6 +119,7 @@ def assess(pair: str, mathematical_core: dict|None, mathematical_stability: dict
         weakest_coordinate_pct=round(floor*100,2), aggregator_agreement_pct=round(agreement*100,2),
         coordinate_spread_pct=round(spread*100,2), coordinate_mad_pct=round(mad*100,2),
         contradiction_penalty_pct=round(penalty*100,2),
+        agreement_penalty_pct=round(agreement_penalty*100,2),
         component_scores={k:round(v*100,2) for k,v in x.items()},
         terminal_mathematical_layer=True, independent_support_claim=False,
         meta_layers_counted_as_independent_support=False)
