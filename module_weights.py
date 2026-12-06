@@ -61,6 +61,14 @@ def _entry_dt(record: dict):
         return None
 
 
+def _median(values):
+    v = sorted(values)
+    if not v:
+        return None
+    m = len(v) // 2
+    return v[m] if len(v) % 2 else (v[m - 1] + v[m]) / 2
+
+
 def posterior(wins: int, losses: int, p0: float, strength: float) -> float:
     """Beta-сглаживание: (wins + k·p0) / (n + k). Это среднее Beta(α, β)
     с априорными α = k·p0, β = k·(1−p0)."""
@@ -95,7 +103,8 @@ def module_stats(records, now: datetime | None = None) -> dict[str, dict]:
         name = str(r.get("source") or "Другой модуль")
         s = out.setdefault(name, {"source": name, "wins": 0, "losses": 0, "neutral": 0, "open": 0,
                                   "card_tp": 0, "card_sl": 0, "card_timeout": 0,
-                                  "card_invalid": 0, "card_r": []})
+                                  "card_invalid": 0, "card_r": [], "card_risk_atr": [],
+                                  "card_res_atr": [], "card_unscored": 0})
         status = r.get("status")
         if status in STD_WIN:
             s["wins"] += 1
@@ -114,12 +123,24 @@ def module_stats(records, now: datetime | None = None) -> dict[str, dict]:
             s["card_timeout"] += 1
         if r.get("card_levels_status") == "INVALID_TARGETS":
             s["card_invalid"] += 1
+        elif (cs in (None, "", "NOT_EVALUATED") and status in STD_WIN | STD_LOSS | STD_NEUTRAL
+              and r.get("card_levels_status") != "INVALID_TARGETS"):
+            # Stage50: resolved by the standard test, but the card had no
+            # usable TR1/stop — shows how much of n the card stats cover.
+            s["card_unscored"] += 1
         if cs in CARD_WIN | CARD_LOSS | CARD_NEUTRAL and r.get("card_r") is not None:
             try:
                 value = float(r["card_r"])
                 if math.isfinite(value):
                     s["card_r"].append(value)
-            except (TypeError, ValueError):
+                    # Stage50: R is divided by the card risk. A stop at the
+                    # broken neckline 0.1 ATR away turns an ordinary H1 close
+                    # beyond it into −5R, so the mean R alone is misleading.
+                    risk_atr = abs(float(r["entry"]) - float(r["card_stop"])) / float(r["atr"])
+                    if math.isfinite(risk_atr) and risk_atr > 0:
+                        s["card_risk_atr"].append(risk_atr)
+                        s["card_res_atr"].append(value * risk_atr)
+            except (TypeError, ValueError, KeyError, ZeroDivisionError):
                 pass
     for s in out.values():
         n = s["wins"] + s["losses"]
@@ -134,6 +155,13 @@ def module_stats(records, now: datetime | None = None) -> dict[str, dict]:
         rs = s.pop("card_r")
         s["card_n"] = len(rs)
         s["card_avg_r"] = round(sum(rs) / len(rs), 3) if rs else None
+        s["card_median_r"] = round(_median(rs), 3) if rs else None
+        s["card_worst_r"] = round(min(rs), 3) if rs else None
+        risks = s.pop("card_risk_atr"); res = s.pop("card_res_atr")
+        s["card_median_risk_atr"] = round(_median(risks), 3) if risks else None
+        tight = float(getattr(cfg, "STAGE50_CARD_TIGHT_STOP_ATR", 0.25))
+        s["card_tight_stops"] = sum(x < tight for x in risks)
+        s["card_avg_res_atr"] = round(sum(res) / len(res), 3) if res else None
     return out
 
 
@@ -197,9 +225,19 @@ def format_report(records=None) -> str:
         note = "" if s["n"] >= min_n else " (мало данных)"
         lines.append(f"• {s['source']}: n={s['n']} (цели {s['wins']} / отмены {s['losses']}, "
                      f"8ч {s['neutral']}, в работе {s['open']}) · {hit} · вес {s['weight']:.2f}{note}")
-        if s["card_n"] or s["card_invalid"]:
+        if s["card_n"] or s["card_invalid"] or s.get("card_unscored"):
             avg = f"{s['card_avg_r']:+.2f}R" if s["card_avg_r"] is not None else "—"
+            extra = ""
+            if s.get("card_median_r") is not None:
+                extra += f" · медиана {s['card_median_r']:+.2f}R · худший {s['card_worst_r']:+.2f}R"
+            if s.get("card_avg_res_atr") is not None:
+                extra += (f" · средний итог в ATR {s['card_avg_res_atr']:+.2f}"
+                          f" · стоп от входа (медиана) {s['card_median_risk_atr']:.2f} ATR")
+                if s.get("card_tight_stops"):
+                    extra += (f" · стопов уже {getattr(cfg, 'STAGE50_CARD_TIGHT_STOP_ATR', 0.25)} ATR: "
+                              f"{s['card_tight_stops']}")
             lines.append(f"   карточка: TR1 {s['card_tp']} / отмена {s['card_sl']} / по времени "
-                         f"{s['card_timeout']} · средний итог {avg}"
-                         + (f" · уровни не по сторону входа: {s['card_invalid']}" if s["card_invalid"] else ""))
+                         f"{s['card_timeout']} · средний итог {avg}" + extra
+                         + (f" · уровни не по сторону входа: {s['card_invalid']}" if s["card_invalid"] else "")
+                         + (f" · без уровней карточки {s['card_unscored']}" if s.get("card_unscored") else ""))
     return "\n".join(lines)

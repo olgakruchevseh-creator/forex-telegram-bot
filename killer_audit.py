@@ -544,7 +544,7 @@ def daily_digest(day):
                       if f in ("structure", "liquidity"))
             origin_line = (f"Откуда семейства: с семейством из карточки модуля {with_card} · "
                            f"только из Hunter {hunter_only} · максимум семейств из карточек у одного кандидата {max_cards} · "
-                           f"карточек, совпавших с Hunter (Structure/Liquidity) {dup}\n")
+                           f"семейств Structure/Liquidity из карточек (Hunter видит те же типы — возможный дубль) {dup}\n")
     gates=[r for r in _tail(_path("killer_final_gates.jsonl"),5000) if local_day(r)==day]
     final_blocks=Counter(r.get("reason") for r in gates if "BLOCKED" in r.get("reason","") or "final_" in r.get("reason",""))
     return ("🏹 KILLER · ОТДЕЛЬНЫЙ ЖУРНАЛ (OBSERVE_ONLY)\n"

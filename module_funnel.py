@@ -60,6 +60,15 @@ _REASONS_RU = {
     "h1_insufficient": "мало истории H1",
     "event_requires_later_closed_h1": "ждёт закрытия следующей H1",
     "analytics_not_order": "аналитика, не вход",
+    # Stage50: last-mile gates after Master (bot.py → final_route_* / noise guard).
+    "final_route_final_rr_too_low": "маршрут: RR до TR1 мал",
+    "final_route_final_beyond_invalidation": "маршрут: цена за отменой",
+    "final_route_final_tr1_progress_late": "маршрут: путь к TR1 уже пройден",
+    "final_route_final_tr1_already_passed": "маршрут: TR1 уже пройдена",
+    "final_route_existing_active_route_duplicate": "маршрут уже активен (дубль)",
+    "final_route_no_final_navigator_route": "нет маршрута Navigator",
+    "final_route_final_tr1_missing": "маршрут без TR1",
+    "final_unified_recheck": "повторная проверка H1",
 }
 
 
@@ -117,6 +126,8 @@ def _reason_ru(reason: str) -> str:
             r = r[len(prefix):]
     if r.startswith("trap_"):
         return "ловушка (" + r[5:] + ")"
+    if r.startswith("final_noise_guard_"):
+        return "антишум (" + r[len("final_noise_guard_"):] + ")"
     return _REASONS_RU.get(r, r or "—")
 
 
@@ -133,13 +144,21 @@ def daily_digest(day: str, rows: list[dict] | None = None) -> str:
     if not rows:
         return ""
     best: dict[str, dict] = {}
-    for r in rows:
+    # Stage50: chronological order. bot.py writes MASTER_CONFIRMED /
+    # DELIVERY_GATES_PASSED first and only then runs the last-mile gates
+    # (final route RR, noise guard). A BLOCKED after GATES_PASSED is the real
+    # stop; the plain rank kept GATES_PASSED and printed «прошла фильтры, не
+    # отправлена» without the reason.
+    late_override = getattr(cfg, "STAGE50_FUNNEL_LATE_BLOCK", True)
+    for r in sorted(rows, key=lambda x: str(x.get("utc") or "")):
         ev = r.get("event")
         if not ev:
             continue
         cur = best.get(ev)
-        if cur is None or _RANK.get(r.get("stage"), -1) >= _RANK.get(cur.get("stage"), -1):
-            best[ev] = r
+        if (cur is None or _RANK.get(r.get("stage"), -1) >= _RANK.get(cur.get("stage"), -1)
+                or (late_override and cur.get("stage") == "GATES_PASSED" and r.get("stage") == "BLOCKED")):
+            after = r.get("stage") == "BLOCKED" and (cur or {}).get("stage") == "GATES_PASSED"
+            best[ev] = dict(r, after_gates=after)
     per = defaultdict(lambda: {"found": 0, "info": 0, "pending": 0, "unified_block": 0,
                                "admitted": 0, "gates": 0, "sent": 0, "reasons": Counter()})
     for r in best.values():
@@ -156,6 +175,11 @@ def daily_digest(day: str, rows: list[dict] | None = None) -> str:
             s["unified_block"] += 1; s["reasons"][_reason_ru(r.get("reason"))] += 1
             continue
         s["admitted"] += 1
+        if st == "BLOCKED" and r.get("after_gates"):
+            # Passed Master/significance, stopped on the last-mile gate.
+            s["gates"] += 1
+            s["reasons"]["после фильтров: " + _reason_ru(r.get("reason"))] += 1
+            continue
         if st == "BLOCKED":
             s["reasons"][_reason_ru(r.get("reason"))] += 1
             continue

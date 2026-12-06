@@ -113,6 +113,23 @@ def _manipulation_summary(decisions, outcomes=None):
             levels[n]['reaction_ge_0_25_leg']+=int(bool(r.get('reaction_ge_0_25_leg')))
     return {'setups':len(latest),'levels':levels,'zones':dict(zones),'eligible':eligible,'unobserved':unobserved,'matured':matured}
 
+def _level_progress_class(rec):
+    """Stage50 OBSERVE_ONLY: share of the key-level→TR1 path already used at
+    the confirmation price. Only a diagnostic for rows whose route progress was
+    not measured; it never rewrites entry_timing."""
+    try:
+        side=1 if str(rec.get('side') or '').upper()=='LONG' else -1 if str(rec.get('side') or '').upper()=='SHORT' else 0
+        conf=float(rec.get('confirmation_price')); trig=float(rec.get('trigger_price'))
+        tr1=float((rec.get('targets') or {}).get('TR1'))
+    except (TypeError,ValueError):
+        return 'unknown'
+    path=(tr1-trig)*side
+    if not side or path<=0:
+        return 'unknown'
+    pct=max(0.0,(conf-trig)*side/path*100)
+    late=float(getattr(cfg,'SIGNAL_INITIAL_MAX_PROGRESS_PCT',35))
+    return 'early' if pct<=15 else 'timely' if pct<=late else 'late'
+
 def _previous_cohorts(decisions, outcomes, day, lookback_days=10):
     """Show mature outcomes by original signal day, not by replay-write day.
 
@@ -170,6 +187,7 @@ def _report(day):
         unique_counts[status]=len({r.get('event_id') for r in decisions if r.get('status')==status and r.get('event_id')})
     sent=[r for r in decisions if r.get('status')=='SENT']
     sent_timing=Counter(r.get('entry_timing') or 'unknown' for r in sent)
+    level_timing=Counter(_level_progress_class(r) for r in sent if (r.get('entry_timing') or 'unknown')=='unknown')
     sent_out=[outcomes.get(r.get('event_id')) for r in sent if outcomes.get(r.get('event_id'))]
     target=Counter(); mfe=[]; mae=[]; mfe3=[]; mae3=[]; timing=Counter(); by_pair=defaultdict(list); by_src=defaultdict(list); by_tf=defaultdict(list); by_reg=defaultdict(list); by_session=defaultdict(list)
     for d in sent:
@@ -196,7 +214,8 @@ def _report(day):
             value = float(h.get('mae_atr'))
         except (ValueError, TypeError): continue
         if not (value >= 0 and value < float('inf')): continue
-        if mae_peak is None or value > mae_peak[0]: mae_peak = value, d, out
+        if mae_peak is None or value > mae_peak[0]:
+            mae_peak = value, d, out, float(h.get('mfe_atr') or 0), ('8H' if (out.get('horizons_h1') or {}).get('8') else '3H')
     target_coverage=Counter(t for r in sent for t in (r.get('targets') or {}) if t in ('TR1','TR2','TR3'))
     residual=[float(r['residual_potential_pct']) for r in sent if r.get('residual_potential_pct') is not None]
     blocks=[r for r in decisions if r.get('status')=='BLOCKED']
@@ -237,14 +256,21 @@ def _report(day):
             if str(d.get('reason') or '') in h1_guard_reasons:
                 h1_guard_proxy_favorable += 1
         else: ambiguous+=1
+    def _eff8(v):
+        # Stage50: same 8H window as the «MFE/MAE (до 8 закрытых H1)» line.
+        h=(v.get('horizons_h1') or {}).get('8') or {}
+        f=float(h.get('mfe_atr') or 0); a=float(h.get('mae_atr') or 0)
+        return f/(f+a) if f+a>0 else None
     def group_line(name, groups):
         scored=[]
         for k,vals in groups.items():
             if not vals: continue
             eff=sum(float(v.get('efficiency_3h') or 0) for v in vals)/len(vals)
-            scored.append((len(vals),eff,k))
-        scored.sort(reverse=True)
-        return f'{name}: ' + (', '.join(f'{k} n={n} eff={eff*100:.0f}%' for n,eff,k in scored[:3]) if scored else '—')
+            e8=[x for x in (_eff8(v) for v in vals) if x is not None]
+            scored.append((len(vals),eff,k,(sum(e8)/len(e8) if e8 else None)))
+        scored.sort(key=lambda x:(x[0],x[1]),reverse=True)
+        return f'{name}: ' + (', '.join(f'{k} n={n} eff3H={eff*100:.0f}%' + (f'/8H={e8*100:.0f}%' if e8 is not None else '')
+                                        for n,eff,k,e8 in scored[:3]) if scored else '—')
     cal=defaultdict(lambda:[0,0.0]); qcal=defaultdict(lambda:[0,0.0])
     for d in sent:
         o=outcomes.get(d.get('event_id'))
@@ -302,7 +328,7 @@ def _report(day):
       f"Наблюдение проекций: ≥1 закрытой H1 {manip.get('eligible',0)}/{manip.get('setups',0)} · ≥8 H1 {manip.get('matured',0)} · без последующей H1 {manip.get('unobserved',0)}",
       f"MFE (до 8 закрытых H1): {sum(mfe)/len(mfe):.2f} ATR · MAE: {sum(mae)/len(mae):.2f} ATR · n={len(mfe)}" if mfe else 'MFE/MAE: пока нет зрелых replay-данных',
       f"MFE/MAE (первые 3 H1): {sum(mfe3)/len(mfe3):.2f} / {sum(mae3)/len(mae3):.2f} ATR · n={len(mfe3)}" if mfe3 else 'MFE/MAE (первые 3 H1): —',
-      (f"Пик MAE (replay): {mae_peak[0]:.2f} ATR · {mae_peak[1].get('pair') or '—'} · "
+      (f"Пик MAE (replay): {mae_peak[0]:.2f} ATR · {mae_peak[1].get('pair') or '—'} · окно {mae_peak[4]} · MFE того же сценария {mae_peak[3]:.2f} ATR · "
        f"ATR={mae_peak[2].get('atr_h1','—')} · вход={mae_peak[2].get('entry','—')} · "
        f"ATR={mae_peak[2].get('atr_source') or 'СТАРЫЙ_ФОРМАТ'} · "
        f"вход={mae_peak[2].get('entry_source') or 'СТАРЫЙ_ФОРМАТ'} · "
@@ -315,7 +341,9 @@ def _report(day):
        f"H1-close={mae_peak[1].get('h1_close_price') if mae_peak[1].get('h1_close_price') is not None else '—'} · "
        f"проверенное закрытие H1={mae_peak[1].get('verified_h1_close_utc') or '—'}"
        if mae_peak else 'Сценарий пиковой MAE: —'),
-      f"Вход SENT: early {sent_timing['early']} · timely {sent_timing['timely']} · late {sent_timing['late']} · неизвестно {sent_timing['unknown']}" + (f" · residual avg {sum(residual)/len(residual):.0f}%" if residual else ''),'',
+      f"Вход SENT: early {sent_timing['early']} · timely {sent_timing['timely']} · late {sent_timing['late']} · неизвестно {sent_timing['unknown']}" + (f" · residual avg {sum(residual)/len(residual):.0f}%" if residual else '')
+      + (f" · из неизвестных по пути ключевой уровень→TR1: early {level_timing['early']} · timely {level_timing['timely']} · late {level_timing['late']} · нет уровней {level_timing['unknown']}" if level_timing else ''),
+      'eff3H/8H = MFE/(MFE+MAE) за первые 3 / 8 закрытых H1; Quality/Probability/Master/Strength ranges ниже — eff3H.','',
       group_line('Пары',by_pair),group_line('Модули',by_src),group_line('TF',by_tf),group_line('Режим',by_reg),group_line('Сессии',by_session),'',
       f'Блокировки (уникальные stage-решения, 3H proxy): неблагоприятные {useful} · proxy-благоприятные {wrong} · неоднозначные {ambiguous} · ещё не созрели {block_pending} · причины: {_top(block_reasons)}',
       f'Proxy-благоприятные отказы (не доказанные ошибки фильтра) по причинам: {_top(wrong_reasons)}',
