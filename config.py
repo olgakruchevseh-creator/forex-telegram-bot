@@ -2035,3 +2035,13 @@ BPR_MAX_REACTION_AGE_BARS = 48                  # H1-баров жизни зо�
 STAGE58_BPR_CONTEXT_ROLE_ONLY = True            # BPR в Master/брифинге/Next Pivot: голос только в роли зоны (поддержка/сопротивление), как у карточки
 STAGE58_QM_EXTREME_INTEGRITY = True             # Quasimodo: «голова» должна оставаться экстремумом до слома MSS; сетап, уже сломанный за экстремум, не сохраняется
 STAGE58_CRT_SWEEP_BAR_TARGET_CHECK = True       # CRT: свеча манипуляции, которая уже коснулась противоположной границы, = цель выполнена, не сетап
+
+# ── Stage59 / раунд 5: ZigZag, Liquidity Sweep, Structure/D-S ──
+STAGE59_ZIGZAG_TENTATIVE_BREAK_ONLY = True      # ZigZag: формирующийся свинг решает структуру, только если уже ломает прошлый экстремум (HH/LL); формирующийся HL/LH ждёт подтверждения
+STAGE59_ZIGZAG_FINGERPRINT_FINAL = True         # ZigZag: отпечаток карточки по окончательным экстремумам; продление той же ноги не создаёт «СТРУКТУРА ПРОДОЛЖЕНА»
+STAGE59_ZIGZAG_DURATION_FINAL_LEGS = True       # ZigZag: окно движения считается только по завершённым ногам
+STAGE59_LIQUIDITY_FRESH_POOL_ONLY = True        # Liquidity Sweep: пул, через который цена уже проходила после его образования, — не ликвидность (снятие только первое)
+STAGE59_DS_FLIP_RETEST_AFTER_BREAK_CLOSE = True # Demand/Supply flip: первый ретест ищется после ЗАКРЫТИЯ пробойной свечи (94% «ретестов» находились внутри неё)
+STAGE59_DS_SPENT_FLIP_NOT_BLOCKING = True       # Demand/Supply: использованный/проваленный flip не скрывает свежую зону той же стороны
+STAGE59_DS_SPENT_FLIP_FALLTHROUGH = True        # ... и не возвращается как «актуальная зона», если свежей зоны на этом ТФ нет
+STAGE59_LIQUIDITY_NEAREST_DIRECTIONAL = True    # Liquidity map: «ближайший BSL» только выше цены, «ближайший SSL» только ниже (было по модулю расстояния)

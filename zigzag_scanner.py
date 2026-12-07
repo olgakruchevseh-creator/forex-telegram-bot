@@ -82,8 +82,35 @@ _HIGH_LABELS = ("HH", "LH", "EQH")
 _LOW_LABELS = ("HL", "LL", "EQL")
 
 
+def _structural_swings(swings: list) -> list:
+    """Swings that may decide structure (Stage59).
+
+    The newest ZigZag swing is still extendable (``final=False``): a later,
+    more extreme pivot of the same kind replaces it.  A forming swing that
+    already BREAKS the previous same-kind extreme (HH / LL) can only become
+    more extreme, so its label is final.  A forming HL / LH / EQ is not: the
+    pullback low labelled HL can still run below the previous low (LL).  On
+    the synthetic replay 54% of ZigZag LONG/SHORT decisions rested on such a
+    forming HL/LH, and 4.7% of them later turned into LL/HH, i.e. the side
+    was repainted.  Such a swing is left out until it is confirmed.
+    """
+    items = list(swings or [])
+    if not getattr(cfg, "STAGE59_ZIGZAG_TENTATIVE_BREAK_ONLY", True) or not items:
+        return items
+    last = items[-1]
+    if bool(getattr(last, "final", True)):
+        return items
+    previous = next((x for x in reversed(items[:-1]) if x.kind == last.kind), None)
+    if previous is None:
+        return items[:-1]
+    breaking = (last.price > previous.price if last.kind == "high"
+                else last.price < previous.price)
+    return items if breaking else items[:-1]
+
+
 def _sequence(swings: list) -> str:
     """Convert completed extrema to a compact HH/HL/LH/LL(/EQH/EQL) sequence."""
+    swings = _structural_swings(swings)
     prev_high = prev_low = None
     labels = []
     for point in swings:
@@ -99,6 +126,7 @@ def _sequence(swings: list) -> str:
 
 
 def _swing_side(swings: list) -> int:
+    swings = _structural_swings(swings)
     highs = [x.price for x in swings if x.kind == "high"]
     lows = [x.price for x in swings if x.kind == "low"]
     if len(highs) < 2 or len(lows) < 2:
@@ -316,7 +344,13 @@ def analyze_symbol(symbol: str, by_tf: dict, strength: dict[str, float] | None =
                     h1_swings = item["swings"]
                     break
     confirmed_h1 = (h1_variants.get("base") or {}).get("swings") or swings_by_tf.get("H1") or []
-    completed_lengths = [b.index-a.index for a, b in zip(h1_swings, h1_swings[1:]) if b.index > a.index]
+    # Stage59: the leg into a forming (non-final) swing is not completed yet;
+    # it used to enter the «завершённых исторических волн» median.
+    completed_source = list(h1_swings)
+    if (getattr(cfg, "STAGE59_ZIGZAG_DURATION_FINAL_LEGS", True) and completed_source
+            and not bool(getattr(completed_source[-1], "final", True))):
+        completed_source = completed_source[:-1]
+    completed_lengths = [b.index-a.index for a, b in zip(completed_source, completed_source[1:]) if b.index > a.index]
     duration_low = duration_high = duration_samples = 0
     if len(completed_lengths) >= 3:
         typical = float(median(completed_lengths[-10:]))
@@ -659,7 +693,13 @@ def _fingerprint(snap: dict) -> str:
     """
     sequences = snap.get("sequences") or {}
     key_tf = str(snap.get("tf") or "H4")
-    extrema = (snap.get("extrema") or {}).get(key_tf) or {}
+    # Stage59: only FINAL extrema.  «extrema» includes the forming swing, whose
+    # price moves with every new high/low, so each extension of the same leg
+    # produced a new fingerprint → a new «СТРУКТУРА ПРОДОЛЖЕНА» card.  A new
+    # HH/LL still changes the fingerprint through the sequence.
+    source = ("last_extremes" if getattr(cfg, "STAGE59_ZIGZAG_FINGERPRINT_FINAL", True)
+              and snap.get("last_extremes") is not None else "extrema")
+    extrema = (snap.get(source) or {}).get(key_tf) or {}
     return "|".join([
         str(snap.get("event") or ""), str(snap.get("side") or 0),
         str(snap.get("main_side") or 0), str(snap.get("early_key") or ""),

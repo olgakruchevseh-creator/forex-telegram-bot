@@ -127,6 +127,33 @@ def liquidity_levels(symbol: str, d1: list[Candle], h4: list[Candle], h1: list[C
     return unique
 
 
+def _pool_already_swept(pool, history: list[Candle], upper: float, lower: float, buffer: float) -> bool:
+    """Stage59: a pool whose level was already traded through is not liquidity.
+
+    A sweep is the FIRST raid on resting stops.  The detector used to accept
+    any closed H1 that wicked through a pool and closed back, even when an
+    earlier H1 of the same pool's life had already gone through it (on the
+    replay 85% of «previous-day high» sweeps were the 2nd-nth poke of the day).
+    Only bars opened at/after the pool's formation are read; pools without a
+    known formation time (S/R zones) keep the old behaviour.
+    """
+    formed = str(getattr(pool, "formed_dt", "") or "")
+    if not formed:
+        return False
+    start = _utc_parse(formed)
+    if start is None:
+        return False
+    for bar in history:
+        opened = _utc_parse(bar.dt)
+        if opened is None or opened < start:
+            continue
+        if pool.side == "BSL" and bar.high > upper + buffer:
+            return True
+        if pool.side == "SSL" and bar.low < lower - buffer:
+            return True
+    return False
+
+
 def detect_new_sweep(symbol: str, d1: list[Candle], h4: list[Candle], h1: list[Candle], by_tf: dict | None = None) -> SweepSetup | None:
     lookback = int(getattr(cfg, "LIQUIDITY_CHOCH_LOOKBACK", 5))
     if len(h1) < max(25, lookback+2) or len(h4) < 20:
@@ -140,8 +167,11 @@ def detect_new_sweep(symbol: str, d1: list[Candle], h4: list[Candle], h1: list[C
     if by_tf is None:
         by_tf={"D1":d1,"H4":h4,"H1":h1}
     pools=liquidity_map.build_map(symbol,by_tf)
+    fresh_only=getattr(cfg,"STAGE59_LIQUIDITY_FRESH_POOL_ONLY",True)
     for pool in pools:
         level=pool.level; upper=pool.zone_high if pool.zone_high is not None else level; lower=pool.zone_low if pool.zone_low is not None else level
+        if fresh_only and _pool_already_swept(pool, h1[:-1], upper, lower, buffer):
+            continue
         candle_range=max(current.high-current.low, 1e-12)
         if pool.side=="BSL" and current.high>upper+buffer and current.close<upper:
             side,swept,confirm="SHORT",current.high,min(c.low for c in prior); key_level=upper

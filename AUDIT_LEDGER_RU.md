@@ -12,11 +12,11 @@
 | ID | Этап | Модуль / функция | Что изменилось в смысле выхода | Перепроверить | Статус |
 |---|---|---|---|---|---|
 | F53-1 | Stage53 | master_direction.analyze_symbol | штрафы контекста/режима/истощения/книг после потолка 94 → итоговое quality может быть ниже, чем раньше | bot (лимиты Master), historical_module_replay (сравнение со старыми записями) | ОТКРЫТО |
-| F53-2 | Stage53 | mss._confirmed_mss | MSS только на первом закрытии за уровнем; на следующих 2–4 барах — None | order_block, breaker_block, amd_power_of_three, structure_context, continuation_liquidity_context, layer16_structured_intelligence | ОТКРЫТО |
-| F53-3 | Stage53 | choch._confirmed_choch | CHOCH только на первом закрытии | order_block, breaker_block, amd_power_of_three, continuation_liquidity_context, layer16_structured_intelligence | ОТКРЫТО |
-| F53-4 | Stage53 | cisd._detect | пул ликвидности 20 баров → CISD реже (−38%) | structure_context, demand_supply_context, manipulation_leg_projection, order_block, breaker_block, continuation_liquidity_context, layer16_structured_intelligence | ОТКРЫТО |
+| F53-2 | Stage53 | mss._confirmed_mss | MSS только на первом закрытии за уровнем; на следующих 2–4 барах — None | order_block, breaker_block, amd_power_of_three, structure_context, continuation_liquidity_context, layer16_structured_intelligence | ЧАСТИЧНО: structure_context (ищет MSS назад через _recent_delivery_shift) и continuation_liquidity_context (LTF shift 461→445 на 1800 снимках, READY не меняется) совместимы — Stage59; остальные ОТКРЫТО |
+| F53-3 | Stage53 | choch._confirmed_choch | CHOCH только на первом закрытии | order_block, breaker_block, amd_power_of_three, continuation_liquidity_context, layer16_structured_intelligence | ЧАСТИЧНО: continuation_liquidity_context совместим (Stage59); остальные ОТКРЫТО |
+| F53-4 | Stage53 | cisd._detect | пул ликвидности 20 баров → CISD реже (−38%) | structure_context, demand_supply_context, manipulation_leg_projection, order_block, breaker_block, continuation_liquidity_context, layer16_structured_intelligence | ЧАСТИЧНО: structure_context, demand_supply_context (CISD необязателен, есть путь через displacement), manipulation_leg_projection (ищет CISD 8 H1 назад), continuation_liquidity_context совместимы — Stage59; остальные ОТКРЫТО |
 | F53-5 | Stage53 | analysis.already_closed_beyond | новая функция, старые выходы не меняет | — | ЗАКРЫТО |
-| F54-1 | Stage54 | swing_profile.completed_swing_profile | профиль по последней ЗАВЕРШЁННОЙ ноге; при одной final-ноге — None | zigzag_scanner (profile_confirmation), master_direction (+4 / −3) | ОТКРЫТО (раунд 8) |
+| F54-1 | Stage54 | swing_profile.completed_swing_profile | профиль по последней ЗАВЕРШЁННОЙ ноге; при одной final-ноге — None | zigzag_scanner (profile_confirmation), master_direction (+4 / −3) | zigzag_scanner ЗАКРЫТО (Stage59: consensus по завершённой ноге согласован — при растущем свинге последняя завершённая нога противоположна, знак учитывается через pside); master_direction ОТКРЫТО (раунд 8) |
 | F54-2 | Stage54 | hmm_regime | HMM_REGIME_*/HMM_OBSERVATION_LOG/HMM_CALIBRATION_* из config (значения те же) | pair_character_matrix | ОТКРЫТО (раунд 7) |
 | F54-3 | Stage54 | hmm_calibration._pairs | переход только H1 → следующий торговый H1 | hmm_adaptive_context (через файл калибровки) | ЗАКРЫТО |
 | F54-4 | Stage54 | hmm_adaptive_context.build | 0.0 ECE/Brier = значение; HALF_LIFE из config; длительность ≤ 10000 | pair_character_matrix | ОТКРЫТО (раунд 7) |
@@ -42,6 +42,13 @@
 | F58-4 | Stage58 | bpr._reaction / analyze_symbol | жизнь зоны 48 H1 (было до 557); контекстный голос только в роли зоны (42% голосов были против роли) | master_direction, briefing, next_pivot_projection | ЗАКРЫТО |
 | F58-5 | Stage58 | quasimodo_engine._newest_setup | «голова» = экстремум до слома (42% сетапов были на устаревшем экстремуме) | — | ЗАКРЫТО |
 | F58-6 | Stage58 | crt_candle_range._invalid_crt_path | свеча sweep, коснувшаяся противоположной границы, = цель выполнена | — | ЗАКРЫТО |
+| F59-1 | Stage59 | zigzag_scanner._structural_swings (_swing_side, _sequence) | формирующийся свинг решает структуру, только если уже ломает прошлый экстремум (HH/LL). Формирующийся HL/LH не учитывается: на реплее 54% решений LONG/SHORT стояли на нём, 4.7% из них потом стали LL/HH (перерисовка) | structure_context (labels из sequences), master_direction / echo / navigator (zigzag_directions), briefing (строка ZigZag), zigzag_correction_structure (получает confirmed_h1 — не меняется) | ЗАКРЫТО для structure_context (тесты hierarchy/stage51 прошли); остальные — в их раундах |
+| F59-2 | Stage59 | zigzag_scanner._fingerprint | отпечаток по окончательным экстремумам (last_extremes): продление той же ноги больше не карточка «СТРУКТУРА ПРОДОЛЖЕНА». Карточек ZigZag на реплее 90 → 73 | bot (маршрутизация event_id) | ЗАКРЫТО |
+| F59-3 | Stage59 | zigzag_scanner (окно движения) | медиана длительности только по завершённым ногам | session_projection_reports (duration_low/high) | ЗАКРЫТО |
+| F59-4 | Stage59 | liquidity_map.LiquidityPool.formed_dt + liquidity_sweep._pool_already_swept | sweep только по пулу, через который цена не проходила после его образования. 85% «снятий PDH» были 2-м…n-м проколом за день; детекций 541 → 301, карточек 277 → 179 (у пулов со временем образования 191 → 38). У S/R-зон времени образования нет — без изменений | liquidity_map.snapshot (новое поле), все build_map-потребители (поле с default) | ЗАКРЫТО |
+| F59-5 | Stage59 | liquidity_map.nearest | BSL только выше цены, SSL только ниже (16% / 13% снимков возвращали пул не с той стороны) | liquidity_context (ERL-цель, residual OPEN/LOW → score ±), ict_liquidity_route, continuation_liquidity_context | ОТКРЫТО: Master/Killer (раунд 8) |
+| F59-6 | Stage59 | demand_supply_context._flip_context | первый ретест flip-зоны — после закрытия пробойной свечи (94% «ретестов» были внутри неё → реальный ретест всегда CONSUMED). FLIP_CONFIRMED 18 → 14 (4 были реакцией внутри пробоя) | killer_engine, master_direction, continuation_liquidity_context (score ±2) | ЗАКРЫТО для continuation; Master/Killer — раунд 8 |
+| F59-7 | Stage59 | demand_supply_context.analyze_symbol | использованный/проваленный flip больше не возвращается и не скрывает свежую зону той же стороны | те же | ЗАКРЫТО |
 
 ## Найдено, не исправлено (ждёт реплея на журнале)
 
@@ -73,6 +80,11 @@
 | C58-3 | bpr.format_message | шире зона → выше качество (width·18), хотя узкая зона точнее | качество BPR |
 | C58-4 | imbalance (зоны FVG) | у FVG нет срока жизни: ретест H1-FVG через недели допустим. Ограничено только 500 последними зонами | Imbalance |
 | C58-5 | po3_fvg_context | «SWEEP» находится и в пути реакции SWEEP_RECLAIM карточки FVG → has_liquidity_sweep=True; влияет только на строку описания | KILLER/Master текст |
+| C59-1 | continuation_liquidity_context | READY не достигнут ни разу на 1800 снимках (ни со Stage53, ни без): нужны одновременно BOS на последней H4/H1, sweep+reclaim, подтверждённая D/S-реакция и LTF shift на том же баре. Модуль даёт только +1/+2 за частичную готовность | Master/Killer (score_delta ≤ 4) |
+| C59-2 | liquidity_sweep / liquidity_map | у S/R-зон нет времени образования → «снятие» зоны допускается повторно; после F59-4 зоны дают 141 из 179 карточек | Liquidity Sweep |
+| C59-3 | liquidity_sweep.liquidity_levels | не вызывается ни одним модулем; помечает формирующийся свинг H4 как «подтверждённый экстремум» | — |
+| C59-4 | demand_supply_context._candidate | зона не проверяется на свежесть: реакция на 2-е…n-е касание в пределах 12 баров поиска засчитывается как на первое | D/S (±2) |
+| C59-5 | zigzag_scanner (строки «Последний максимум/минимум», extrema) | показывают формирующийся свинг; это текущий экстремум, не подтверждённый — только текст | — |
 
 ## Раунды
 
@@ -84,3 +96,4 @@
 | 2 (завершение) | briefing_delivery, market_data_coherence, elliott_waves, zigzag_correction_structure, journal_tail, news, layer25 | Stage56 |
 | 3 | математические слои 15, 26–45 (+ mathematical_consensus_bridge, проводка в signal_context) | Stage57 |
 | 4 | order_block, breaker_block, mitigation_block, bpr, imbalance, crt_candle_range, quasimodo_engine, po3_fvg_context (+ zone_reaction_confirmation) | Stage58 |
+| 5 | zigzag_scanner, liquidity_sweep, liquidity_map, liquidity_context, ict_liquidity_route, demand_supply_context, structure_context, continuation_liquidity_context, manipulation_leg_projection, swing_profile (F54-1) | Stage59 |

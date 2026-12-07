@@ -112,7 +112,20 @@ def _flip_context(symbol:str, by_tf:dict, requested_side:int, tf:str, bars, cand
     flipped_type="SUPPLY" if requested_side<0 else "DEMAND"
     confirm_tf="M15" if (by_tf or {}).get("M15") else tf
     confirm=closed_candles((by_tf or {}).get(confirm_tf) or [],_TF_MIN[confirm_tf])
-    after=[x for x in confirm if str(x.dt)>str(broken.dt)]
+    if getattr(cfg,"STAGE59_DS_FLIP_RETEST_AFTER_BREAK_CLOSE",True):
+        # Stage59: the retest starts after the breaking candle CLOSES.  The M15
+        # bars inside the break candle cross the zone by construction; on the
+        # replay 94% of «first retests» were found inside the break itself, so
+        # the real retest was then always «FLIP_RETEST_CONSUMED».
+        from datetime import timedelta
+        try:
+            from stage27a_event_integrity import _parse as _p
+            start=_p(broken.dt)+timedelta(minutes=_TF_MIN[tf])
+            after=[x for x in confirm if (_p(x.dt) or start)>=start]
+        except Exception:
+            after=[x for x in confirm if str(x.dt)>str(broken.dt)]
+    else:
+        after=[x for x in confirm if str(x.dt)>str(broken.dt)]
     if not after:
         return DemandSupplyContext(True,False,requested_side,tf,flipped_type,low,high,created,"",False,disp,
             reason="flipped_waiting_first_retest",lifecycle_state=f"FLIPPED_TO_{flipped_type}",source_zone_type=source_type,structural_break_dt=str(broken.dt))
@@ -160,12 +173,23 @@ def analyze_symbol(symbol:str,by_tf:dict,side:int)->DemandSupplyContext|None:
         # First check whether the opposite-role zone has structurally failed and
         # become a flipped zone for the requested direction.
         source_cand=_candidate(bars,-side,tf)
+        spent_flip=None
         if source_cand:
             flipped=_flip_context(symbol,by_tf,side,tf,bars,source_cand)
             if flipped and flipped.available:
-                return flipped
+                # Stage59: a flip whose first retest is already spent/failed is
+                # history; it used to return here and hide a fresh same-side
+                # zone of this TF (and every lower TF).
+                if (getattr(cfg,"STAGE59_DS_SPENT_FLIP_NOT_BLOCKING",True)
+                        and flipped.lifecycle_state in ("FLIP_RETEST_CONSUMED","FLIP_RETEST_FAILED")):
+                    spent_flip=flipped
+                else:
+                    return flipped
         cand=_candidate(bars,side,tf)
-        if not cand:continue
+        if not cand:
+            if spent_flip is not None and not getattr(cfg,"STAGE59_DS_SPENT_FLIP_FALLTHROUGH",True):
+                return spent_flip
+            continue
         low,high,created,disp=cand
         confirm_tf="M15" if (by_tf or {}).get("M15") else tf
         confirm=closed_candles((by_tf or {}).get(confirm_tf) or [],_TF_MIN[confirm_tf])

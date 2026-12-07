@@ -28,10 +28,26 @@ class LiquidityPool:
     liquidity_scope:str="EXTERNAL"  # external stop pool; FVG is deliberately NOT a liquidity pool
     hierarchy:str="LOCAL"           # HTF / STRUCTURAL / LOCAL
     post_event:str="UNTOUCHED"      # UNTOUCHED / APPROACH / SWEEP_RECLAIM / BREAK_ACCEPTED / BREAK_RETESTED
+    # Stage59: close time of the bar that created the pool ('' = unknown, e.g.
+    # S/R zones). Bars opened at/after it are the pool's own history: if one of
+    # them already traded through the level, the stops there are gone.
+    formed_dt:str=""
 
 
 def _bars(by_tf,tf):
     return closed_candles((by_tf or {}).get(tf) or [],TF_MIN[tf])
+
+
+def _close_iso(bar, minutes):
+    """Close time of ``bar`` as naive-UTC ISO text ('' if unparsable)."""
+    from datetime import datetime, timedelta, timezone
+    try:
+        opened=datetime.fromisoformat(str(getattr(bar,"dt","") or "").strip().replace("Z","+00:00"))
+    except (TypeError, ValueError):
+        return ""
+    if opened.tzinfo is not None:
+        opened=opened.astimezone(timezone.utc).replace(tzinfo=None)
+    return (opened+timedelta(minutes=int(minutes))).strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def _pivots(bars,left=2,right=2):
@@ -49,12 +65,14 @@ def _raw_pools(by_tf,av):
     # Previous CLOSED day, not the current forming day.
     if d1:
         c=d1[-1]
-        out += [("BSL",c.high,"previous-day high","D1",6),("SSL",c.low,"previous-day low","D1",6)]
+        f=_close_iso(c,1440)
+        out += [("BSL",c.high,"previous-day high","D1",6,f),("SSL",c.low,"previous-day low","D1",6,f)]
     if len(h4)>=10:
         try:
             swings=zigzag(h4,float(cfg.ZIGZAG_PCT.get("H4",.35)),int(cfg.ZIGZAG_MIN_BARS))[-8:]
             for s in swings:
-                out.append(("BSL" if s.kind=="high" else "SSL",s.price,"Old High H4" if s.kind=="high" else "Old Low H4", "H4",4))
+                f=_close_iso(h4[s.index],240) if 0<=s.index<len(h4) else ""
+                out.append(("BSL" if s.kind=="high" else "SSL",s.price,"Old High H4" if s.kind=="high" else "Old Low H4", "H4",4,f))
         except Exception: pass
     # Multi-timeframe EQH/EQL. All inputs are already restricted to CLOSED candles
     # by _bars(); pivot confirmation itself requires candles to the right.
@@ -69,11 +87,11 @@ def _raw_pools(by_tf,av):
             vals=[(i,p) for i,p,k in piv if k==kind]
             for a,b in zip(vals,vals[1:]):
                 if b[0]-a[0]>=min_gap and abs(b[1]-a[1])<=eq_tol:
-                    out.append((side,(a[1]+b[1])/2,f"{name} {tf}",tf,rank))
+                    out.append((side,(a[1]+b[1])/2,f"{name} {tf}",tf,rank,_close_iso(bars[b[0]],TF_MIN[tf])))
 
     # Confirmed recent H1 pivots provide local liquidity, below EQH/EQL rank.
     h1_piv=_pivots(h1)
-    for _,p,k in h1_piv[-10:]: out.append(("BSL" if k=="high" else "SSL",p,"Old High H1" if k=="high" else "Old Low H1","H1",2))
+    for i,p,k in h1_piv[-10:]: out.append(("BSL" if k=="high" else "SSL",p,"Old High H1" if k=="high" else "Old Low H1","H1",2,_close_iso(h1[i],60)))
     return out
 
 
@@ -96,7 +114,7 @@ def _significant_sr_zones(symbol, by_tf):
         rank=5 if tf in ("W1","D1") else 4 if tf=="H4" else 3
         side="BSL" if z.kind=="resistance" else "SSL"
         source="Resistance zone" if z.kind=="resistance" else "Support zone"
-        out.append((side,float(z.mid),source,tf,rank,float(z.low),float(z.high)))
+        out.append((side,float(z.mid),source,tf,rank,float(z.low),float(z.high),""))
     return out
 
 
@@ -110,7 +128,7 @@ def build_map(symbol,by_tf):
     if not av:return []
     tol=av*float(getattr(cfg,"LIQUIDITY_MAP_MERGE_ATR",.16))
     approach=av*float(getattr(cfg,"LIQUIDITY_MAP_APPROACH_ATR",.35))
-    raw0=[(*x, None, None) for x in _raw_pools(by_tf,av)]
+    raw0=[(*x[:5], None, None, x[5] if len(x)>5 else "") for x in _raw_pools(by_tf,av)]
     raw=sorted(raw0+_significant_sr_zones(symbol,by_tf),key=lambda x:x[4],reverse=True)
     unique=[]
     for x in raw:
@@ -121,7 +139,7 @@ def build_map(symbol,by_tf):
             unique.append(x)
     recent=m15[-int(getattr(cfg,"LIQUIDITY_MAP_STATUS_LOOKBACK_M15",16)):] if m15 else []
     pools=[]
-    for side,level,source,tf,rank,zone_low,zone_high in unique:
+    for side,level,source,tf,rank,zone_low,zone_high,formed_dt in unique:
         status="intact"
         # A wick through + close back is a sweep/reclaim. A close through is invalidation.
         if recent:
@@ -149,13 +167,23 @@ def build_map(symbol,by_tf):
             else:
                 broke=next((i for i,c in enumerate(recent) if c.close<lower-tol),None)
                 if broke is not None and any(c.high>=lower-approach and c.close<lower for c in recent[broke+1:]): post_event="BREAK_RETESTED"
-        pools.append(LiquidityPool(side,level,source,tf,rank,status,dist,zone_low,zone_high,"LIQUIDITY_LEVELS","EXTERNAL",hierarchy,post_event))
+        pools.append(LiquidityPool(side,level,source,tf,rank,status,dist,zone_low,zone_high,"LIQUIDITY_LEVELS","EXTERNAL",hierarchy,post_event,formed_dt))
     return pools
 
 
 def nearest(symbol,by_tf,side,include_invalid=False):
     pools=build_map(symbol,by_tf)
     valid=[p for p in pools if p.side==side and (include_invalid or p.status!="invalidated")]
+    if getattr(cfg,"STAGE59_LIQUIDITY_NEAREST_DIRECTIONAL",True):
+        # Stage59: BSL is liquidity ABOVE price, SSL BELOW.  distance_atr is an
+        # absolute distance, so an old high already left below price (its break
+        # older than the 16-M15 status window) was returned as «nearest BSL» in
+        # 16% of scans; IRL/ERL then skipped the real BSL ahead.
+        h1=_bars(by_tf,"H1"); m15=_bars(by_tf,"M15")
+        ref=m15[-1] if m15 else (h1[-1] if h1 else None)
+        if ref is not None:
+            px=float(ref.close)
+            valid=[p for p in valid if (p.level>=px if side=="BSL" else p.level<=px)]
     return min(valid,key=lambda p:p.distance_atr,default=None)
 
 
