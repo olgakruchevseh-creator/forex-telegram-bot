@@ -90,6 +90,16 @@ def _newest_setup(symbol,tf,bars):
         if not _prior_trend(piv,pos,side): continue
         if not breakers: continue
         bi,br=breakers[0]; body=abs(br.close-br.open)/av; rng=(br.high-br.low)/av
+        if getattr(cfg,'STAGE58_QM_EXTREME_INTEGRITY',True):
+            # Stage58: the head (c) must stay the liquidity extreme until the
+            # MSS break.  In replay 42% of setups had a later bar beyond c
+            # before the break, i.e. the real head was elsewhere; zone,
+            # sweep size and invalidation were then built on a stale extreme.
+            between=bars[c[0]+1:bi]
+            if any((x.high>extreme) if side<0 else (x.low<extreme) for x in between): continue
+            # Already structurally invalid before the setup could be stored.
+            inv_buf=float(getattr(cfg,'QUASIMODO_INVALIDATION_ATR',.10))*av
+            if any((x.close>extreme+inv_buf) if side<0 else (x.close<extreme-inv_buf) for x in bars[bi+1:]): continue
         if body<min_disp or rng<min_disp*1.10: continue
         if len(bars)-1-bi>max_age: continue
         zl,zh=qml-zone_atr,qml+zone_atr

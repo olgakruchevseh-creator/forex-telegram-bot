@@ -2023,3 +2023,15 @@ STAGE57_L45_AGREEMENT_AS_PENALTY = True         # L45: согласие агре
 LAYER45_AGREEMENT_PENALTY = 0.10                # макс. вычет L45 при полном несогласии агрегаторов
 STAGE57_L28_SMOOTH_MARGIN = True                # L28: запас = 0.5+0.5·tanh(raw/strong) вместо линейной шкалы, которая упиралась в 0
 STAGE57_L27_TRUE_WEAKEST_LINK = True            # L27: LOCAL_WEAK_LINK по самой слабой координате, а не по наибольшему взвешенному вкладу
+
+# Stage58 — раунд 4: зоны и стратегии (OB, Breaker, Mitigation, BPR, Imbalance, CRT, Quasimodo)
+STAGE58_ZONE_REACTION_STATELESS_TOUCH = True    # Общая реакция зоны: без сохранённого касания ищем первое касание в окне max_touch_age (иначе Recovery Closure у OB/MB был недостижим)
+STAGE58_OB_IMPULSE_CLOSE_TIMEBASE = True        # OB H4: ретест и окно реакции M15 начинаются с ЗАКРЫТИЯ импульсной H4, а не с её открытия
+STAGE58_IMBALANCE_QUALITY_FROM_BASE = True      # Imbalance: бонусы контекста считаются от базового качества FVG, без накопления при каждой перепроверке
+STAGE58_IMBALANCE_PENDING_EXPIRY = True         # Imbalance: непрошедшая фильтры реакция ждёт не больше N баров, потом нужна новая реакция
+IMBALANCE_REACTION_MAX_PENDING_BARS = 3         # баров ТФ зоны после реакции, пока ждём OHLC/контекст
+STAGE58_BPR_REACTION_LIFETIME = True            # BPR: зона живёт BPR_MAX_REACTION_AGE_BARS после образования, потом «ЗОНА УСТАРЕЛА»
+BPR_MAX_REACTION_AGE_BARS = 48                  # H1-баров жизни зоны BPR для реакции
+STAGE58_BPR_CONTEXT_ROLE_ONLY = True            # BPR в Master/брифинге/Next Pivot: голос только в роли зоны (поддержка/сопротивление), как у карточки
+STAGE58_QM_EXTREME_INTEGRITY = True             # Quasimodo: «голова» должна оставаться экстремумом до слома MSS; сетап, уже сломанный за экстремум, не сохраняется
+STAGE58_CRT_SWEEP_BAR_TARGET_CHECK = True       # CRT: свеча манипуляции, которая уже коснулась противоположной границы, = цель выполнена, не сетап

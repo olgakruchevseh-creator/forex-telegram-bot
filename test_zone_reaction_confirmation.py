@@ -8,7 +8,9 @@ def c(i,o,h,l,cl): return Candle(dt=f"2026-09-18T0{i}:00:00",open=o,high=h,low=l
 def test_touch_alone_is_not_signal():
     bars=[c(0,10,10.3,9.8,10.1),c(1,10.1,10.4,9.9,10.2),c(2,10.2,10.5,10,10.3),c(3,10.3,10.4,9.95,10.05),c(4,10.05,10.2,9.9,10.0)]
     r=confirm_zone_reaction(bars,9.9,10.0,1,created_dt=bars[2].dt)
-    assert r.touched and not r.confirmed and r.touch_dt==bars[-1].dt
+    # Stage58: without a persisted touch the touch event is reconstructed
+    # inside the max_touch_age window, so it starts on bar 3 (first touch).
+    assert r.touched and not r.confirmed and r.touch_dt==bars[3].dt
 
 
 def test_sweep_reclaim_confirms_one_reaction():

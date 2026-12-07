@@ -70,6 +70,12 @@ def _invalid_crt_path(h1: list[Candle], sweep_i: int, confirm_i: int,
     if side == "SHORT" and any(b.high > sweep.high for b in path):
         return "sweep_invalidated"
     # Opposite range border touched any time BEFORE OR DURING confirmation.
+    # Stage58: the manipulation candle itself counts too - a sweep bar that
+    # tags the opposite border (but stays under the double-sweep buffer)
+    # has already delivered the TR1 of this CRT.
+    if getattr(cfg, "STAGE58_CRT_SWEEP_BAR_TARGET_CHECK", True):
+        if (side == "LONG" and sweep.high >= ref.high) or (side == "SHORT" and sweep.low <= ref.low):
+            return "target_touched_by_sweep_bar"
     if side == "LONG" and any(b.high >= ref.high for b in path):
         return "target_already_touched"
     if side == "SHORT" and any(b.low <= ref.low for b in path):

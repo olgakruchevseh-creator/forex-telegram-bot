@@ -143,6 +143,14 @@ def _reaction(zone: BPRZone, bars: list[Candle], by_tf: dict) -> tuple[str, dict
         return None
     if c.dt == zone.last_seen_dt: return None
     zone.last_seen_dt = c.dt
+    # Stage58: BPR_MAX_AGE_BARS limited only the FORMATION.  A stored zone
+    # lived until a close through its far side, so 18% of replay reactions
+    # arrived >48 bars after creation (max 557 H1 ≈ 3 weeks) as "fresh" BPR.
+    max_life = int(getattr(cfg, "BPR_MAX_REACTION_AGE_BARS", 48))
+    if getattr(cfg, "STAGE58_BPR_REACTION_LIFETIME", True) and max_life > 0 and len(fresh) > max_life:
+        zone.invalid = True
+        zone.status = "ЗОНА УСТАРЕЛА"
+        return None
 
     # Touch is internal state only. Candle 2 sweep+reclaim OR Candle 3 recovery
     # closure may confirm the SAME reaction; they are never independent votes.
@@ -319,6 +327,14 @@ def analyze_symbol(symbol: str, by_tf: dict, candidate_side: int) -> BPRContext 
         if not z: continue
         av=atr(bars,14); last=bars[-1]; touch=last.low<=z.high and last.high>=z.low
         aligned=1 if touch and ((candidate_side>0 and last.close>z.high and last.close>last.open) or (candidate_side<0 and last.close<z.low and last.close<last.open)) else 0
+        # Stage58: the Telegram path accepts a reaction only in the zone's role
+        # (support after a bullish displacement, resistance after a bearish
+        # one).  This context API voted for any side, so 42% of the Master /
+        # briefing "BPR reaction aligned" votes were a close THROUGH the zone
+        # against its role - the opposite of a BPR reaction.
+        if (aligned and getattr(cfg, "STAGE58_BPR_CONTEXT_ROLE_ONLY", True) and z.expected_side
+                and z.expected_side != ("LONG" if candidate_side > 0 else "SHORT")):
+            aligned=0
         ctx=BPRContext(aligned,3 if aligned else 1,tf,z.low,z.high,max(0,len(bars)-1-next((i for i,c in enumerate(bars) if c.dt>=z.created_dt),len(bars)-1)),"BPR reaction aligned" if aligned else "BPR zone present; no confirmed reaction")
         if best is None or ctx.score>best.score: best=ctx
     return best

@@ -36,6 +36,12 @@
 | F57-3 | Stage57 | layer45.assess | уровень только из координат; согласие L44 — вычет ≤ 10 п.п. | mathematical_consensus_bridge → decision_journal (score_pct) | ЗАКРЫТО (Stage57); старые записи журнала не сравнимы с новыми по score_pct |
 | F57-4 | Stage57 | layer27.assess | LOCAL_WEAK_LINK по минимальной координате; новые поля weakest_source/weakest_source_score | layer28 (читает только uncertainty_budget — не меняется) | ЗАКРЫТО |
 | F57-5 | Stage57 | layer15.assess | новое поле setup_state (= state), которое L17 читал всегда и журналил None | layer17 (layer15_setup_state) | ЗАКРЫТО |
+| F58-1 | Stage58 | zone_reaction_confirmation | без сохранённого касания ищется первое касание в окне max_touch_age; Recovery Closure стал достижим у OB/MB (OB на реплее: 1 → 4 карточки, 3 из них Recovery) | order_block, mitigation_block, breaker_block, imbalance, bpr, demand_supply_context | ЗАКРЫТО (все 6 вызовов проверены: окно не заходит за created_dt) |
+| F58-2 | Stage58 | order_block.confirm_retest | H4-блок: часы ретеста и окно M15 начинаются с закрытия импульсной H4 | breaker_block (получает сломанные OB) | ЗАКРЫТО |
+| F58-3 | Stage58 | imbalance.validate_zone / _update_zone | качество от базы (было накопление до +26); реакция, не прошедшая фильтры, истекает через 3 бара | Killer/Master (читают карточки Imbalance), po3_fvg_context | ЗАКРЫТО |
+| F58-4 | Stage58 | bpr._reaction / analyze_symbol | жизнь зоны 48 H1 (было до 557); контекстный голос только в роли зоны (42% голосов были против роли) | master_direction, briefing, next_pivot_projection | ЗАКРЫТО |
+| F58-5 | Stage58 | quasimodo_engine._newest_setup | «голова» = экстремум до слома (42% сетапов были на устаревшем экстремуме) | — | ЗАКРЫТО |
+| F58-6 | Stage58 | crt_candle_range._invalid_crt_path | свеча sweep, коснувшаяся противоположной границы, = цель выполнена | — | ЗАКРЫТО |
 
 ## Найдено, не исправлено (ждёт реплея на журнале)
 
@@ -62,6 +68,11 @@
 | C57-2 | layer21 | shadow_probability не может превысить ~0.66 даже при идеальной калибровке (raw ≤ 0.5+0.16) — для калибровки по исходам шкала сжата | только телеметрия |
 | C57-3 | layer15 | generic_sequence — список присутствующих типов фактов в фиксированном порядке, а не порядок по времени; basis «ORDERED_EVENTS» это преувеличивает | только телеметрия |
 | C57-4 | layer29–45 | все слои строятся из одних и тех же 9 координат; «независимых» проверок среди 26–45 нет, это 20 разных сводок одного вектора (L34 это честно помечает) | только телеметрия |
+| C58-1 | order_block.confirm_retest | LONG-ретест может выйти на медвежьей H1 (тело против стороны); флаг STAGE32_OB_BODY_DIRECTION_BLOCK=False с Stage32, только лог OB_REACTION_AGAINST_BODY. Решать по логам | Order Block |
+| C58-2 | mitigation_block._candidate | определение «sweep → слом → возврат» по ICT — это Breaker, а Mitigation Block — слом БЕЗ снятия экстремума. Влияет только на подпись/бонус +2 | OB-карточка (строка MB) |
+| C58-3 | bpr.format_message | шире зона → выше качество (width·18), хотя узкая зона точнее | качество BPR |
+| C58-4 | imbalance (зоны FVG) | у FVG нет срока жизни: ретест H1-FVG через недели допустим. Ограничено только 500 последними зонами | Imbalance |
+| C58-5 | po3_fvg_context | «SWEEP» находится и в пути реакции SWEEP_RECLAIM карточки FVG → has_liquidity_sweep=True; влияет только на строку описания | KILLER/Master текст |
 
 ## Раунды
 
@@ -72,3 +83,4 @@
 | 2 (часть) | математические слои 21–24 + их вход layer16 | Stage55 |
 | 2 (завершение) | briefing_delivery, market_data_coherence, elliott_waves, zigzag_correction_structure, journal_tail, news, layer25 | Stage56 |
 | 3 | математические слои 15, 26–45 (+ mathematical_consensus_bridge, проводка в signal_context) | Stage57 |
+| 4 | order_block, breaker_block, mitigation_block, bpr, imbalance, crt_candle_range, quasimodo_engine, po3_fvg_context (+ zone_reaction_confirmation) | Stage58 |

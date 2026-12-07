@@ -62,6 +62,8 @@ class FvgZone:
     ifvg_retest_sent: bool = False
     test_count: int = 0
     raw_quality: int = 0  # Этап 29C: исходный счёт до ограничений, OBSERVE_ONLY.
+    base_quality: int = 0  # Stage58: score of the FVG itself, before context bonuses.
+    base_raw_quality: int = 0
 
 
 def _path() -> Path:
@@ -198,6 +200,16 @@ def validate_zone(zone: FvgZone, closed_map: dict, strength: dict[str, float]) -
         return False
     zone.aligned = aligned_main + confirms
     zone.strength_gap = gap
+    # Stage58: validate_zone runs at creation AND on every pending reaction
+    # bar.  Bonuses were added on top of the already-bonused score each time,
+    # so quality ratcheted up (+26 seen in replay).  Always rebuild from the
+    # zone's own base score.
+    if getattr(cfg, "STAGE58_IMBALANCE_QUALITY_FROM_BASE", True):
+        if not zone.base_quality:
+            zone.base_quality = zone.quality
+            zone.base_raw_quality = zone.raw_quality
+        zone.quality = zone.base_quality
+        zone.raw_quality = zone.base_raw_quality
     bonus = min(16, len(zone.aligned) * 3) + min(8, int(max(0.0, gap * wanted) * 30))
     if zone.raw_quality:
         zone.raw_quality += bonus
@@ -428,6 +440,20 @@ def _update_zone(zone: FvgZone, bars: list[Candle]) -> str:
         zone.reaction_dt = reaction.confirm_dt
         zone.status = "IFVG_REACTION_CONFIRMED_INTERNAL" if zone.inverted else "REACTION_CONFIRMED_INTERNAL"
     if zone.reaction_dt and not sent:
+        # Stage58: a reaction that failed the context/OHLC gates used to stay
+        # pending forever and could be published many bars later as a fresh
+        # "РЕТЕСТ ПОДТВЕРЖДЁН".  It may wait a few bars for the movement
+        # filter, then it expires and a NEW reaction is required.
+        max_wait = int(getattr(cfg, "IMBALANCE_REACTION_MAX_PENDING_BARS", 3))
+        if getattr(cfg, "STAGE58_IMBALANCE_PENDING_EXPIRY", True) and max_wait >= 0:
+            idx = {b.dt: n for n, b in enumerate(bars)}
+            r_i, c_i = idx.get(zone.reaction_dt), idx.get(c.dt)
+            if r_i is None or c_i is None or c_i - r_i > max_wait:
+                zone.reaction_dt = ""
+                zone.reaction_path = ""
+                zone.touch_dt = ""
+                zone.status = "IFVG — ОЖИДАЕТ РЕТЕСТА" if zone.inverted else "FVG — РЕАКЦИЯ НЕ ПОДТВЕРЖДЕНА"
+                return ""
         return "ifvg_reaction_pending" if zone.inverted else "reaction_pending"
     return ""
 

@@ -9,6 +9,7 @@ import hashlib
 import statistics
 import os
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import config as cfg
@@ -164,6 +165,19 @@ def newest_block(symbol: str, tf: str, bars: list[Candle]) -> OrderBlock | None:
     )
 
 
+def _parse_dt(value: str):
+    try:
+        out = datetime.fromisoformat(str(value or "").strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return out.replace(tzinfo=None) if out.tzinfo is None else out.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _bar_close(opened: str, minutes: int):
+    start = _parse_dt(opened)
+    return start + timedelta(minutes=int(minutes)) if start is not None else None
+
+
 def _strength(block: OrderBlock, strength: dict[str, float]) -> tuple[bool, float]:
     base, quote = split_pair(block.symbol)
     gap = strength.get(base, 0.0)-strength.get(quote, 0.0)
@@ -180,6 +194,15 @@ def confirm_retest(block: OrderBlock, h1: list[Candle], h4: list[Candle], m15: l
     current = h1[-1]
     confirm_tf = "H1"
     if current.dt <= block.created_dt or current.dt == block.last_h1_dt:
+        return None
+    # Stage58: created_dt is the OPEN of the impulse bar.  For an H4 block the
+    # next three H1 (and its M15) are still inside that impulse candle, so the
+    # retest clock and the zone-reaction window must start at its CLOSE.
+    created_close = _bar_close(block.created_dt, TF_MINUTES.get(block.tf, 60))
+    current_open = _parse_dt(current.dt)
+    if (getattr(cfg, "STAGE58_OB_IMPULSE_CLOSE_TIMEBASE", True)
+            and created_close is not None and current_open is not None
+            and current_open < created_close):
         return None
     block.last_h1_dt = current.dt
     block.last_dt = current.dt
@@ -214,8 +237,13 @@ def confirm_retest(block: OrderBlock, h1: list[Candle], h4: list[Candle], m15: l
 
     # A raw touch is never enough.  Reuse the shared zone-reaction engine so
     # an OB retest must show either sweep+reclaim or a recovery closure.
+    reaction_created = block.created_dt
+    if getattr(cfg, "STAGE58_OB_IMPULSE_CLOSE_TIMEBASE", True) and created_close is not None:
+        inside = [c.dt for c in m15 if (_parse_dt(c.dt) or created_close) < created_close]
+        if inside:
+            reaction_created = inside[-1]
     reaction = zrc.confirm_zone_reaction(
-        m15, block.low, block.high, block.side, created_dt=block.created_dt,
+        m15, block.low, block.high, block.side, created_dt=reaction_created,
         max_touch_age=int(getattr(cfg, "ORDER_BLOCK_REACTION_MAX_TOUCH_AGE", 3)),
         sweep_lookback=int(getattr(cfg, "ZONE_REACTION_SWEEP_LOOKBACK", 3)),
         reclaim_buffer_atr=float(getattr(cfg, "ZONE_REACTION_RECLAIM_BUFFER_ATR", .03)),

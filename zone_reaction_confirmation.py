@@ -23,6 +23,14 @@ class ZoneReaction:
     close: float = 0.0
 
 
+def _stateless_touch_enabled() -> bool:
+    try:
+        import config as cfg
+        return bool(getattr(cfg, "STAGE58_ZONE_REACTION_STATELESS_TOUCH", True))
+    except Exception:  # pragma: no cover - config always importable in the bot
+        return True
+
+
 def _side(side) -> int:
     if isinstance(side, str):
         return 1 if side.upper() == "LONG" else -1 if side.upper() == "SHORT" else 0
@@ -54,6 +62,19 @@ def confirm_zone_reaction(
     touched_now = c.low <= high and c.high >= low
     new_touch_dt = touch_dt
     touch_i = next((j for j, x in enumerate(bars) if x.dt == new_touch_dt), -1) if new_touch_dt else -1
+    # Stage58: callers that evaluate once per H1 (Order Block, Mitigation
+    # Block) or that missed scans have no persisted touch.  Without it only a
+    # touch on the very last bar could be seen and the Recovery Closure path
+    # (touch -> next candle) was unreachable.  Reconstruct the touch from the
+    # closed bars inside the same max_touch_age window that persistence would
+    # have kept: the earliest eligible touching bar in that window.
+    if touch_i < 0 and _stateless_touch_enabled():
+        first_eligible = eligible[0][0]
+        for j in range(max(first_eligible, i - max(0, int(max_touch_age))), i):
+            x = bars[j]
+            if x.low <= high and x.high >= low:
+                new_touch_dt = x.dt; touch_i = j
+                break
     # Preserve an active persisted touch so Candle 3 can confirm it. Start a new
     # touch event only when there is no active one or the old one has expired.
     if touched_now and (touch_i < 0 or i-touch_i > max_touch_age):
