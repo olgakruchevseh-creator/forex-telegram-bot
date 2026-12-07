@@ -297,8 +297,10 @@ class SignalNavigatorTests(unittest.TestCase):
 
     def test_m5_can_register_tr1_and_tr2_before_next_h1_close(self):
         h1 = [Candle("2026-09-09 10:00:00", 1.14, 1.17, 1.13, 1.16)]
-        m5 = [Candle("2026-09-09 10:05:00", 1.16, 1.205, 1.15, 1.20),
-              Candle("2026-09-09 10:10:00", 1.20, 1.255, 1.19, 1.25)]
+        # Stage63: start_h1 10:00 is the closed signal H1; the card exists from
+        # 11:00, so the first M5 that can reach a target opens at 11:00+.
+        m5 = [Candle("2026-09-09 11:05:00", 1.16, 1.205, 1.15, 1.20),
+              Candle("2026-09-09 11:10:00", 1.20, 1.255, 1.19, 1.25)]
         item = {"key": "k", "symbol": "EUR/USD", "side": "LONG", "anchor": 1.10,
                 "target": 1.20, "target_tf": "H4",
                 "targets": [{"name": "TR1", "tf": "H4", "price": 1.20},
@@ -324,7 +326,7 @@ class SignalNavigatorTests(unittest.TestCase):
             self.assertTrue(signal_navigator.mark_lifecycle_delivered(messages[0]))
             active = signal_navigator._load()["active"]["EUR/USD"]
             self.assertEqual(2, active["reached_count"])
-            self.assertEqual("2026-09-09 10:10:00", active["last_target_dt"])
+            self.assertEqual("2026-09-09 11:10:00", active["last_target_dt"])
 
 
     def test_range_regime_never_relabels_opposite_htf_as_pullback(self):

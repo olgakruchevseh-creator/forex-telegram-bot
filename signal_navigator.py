@@ -8,7 +8,7 @@ import math
 import os
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
 
@@ -188,9 +188,20 @@ def _scale_route(route: dict) -> dict:
     return scaled
 
 
-def _route_with_next_pivot(route: dict, pivot: dict | None) -> dict:
+def _pivot_min_distance(by_tf: dict | None) -> float:
+    """Stage63: the same TR1 minimum distance as every other Navigator target."""
+    if not by_tf or not getattr(cfg, "STAGE63_NAV_PIVOT_MIN_TR1", True):
+        return 0.0
+    try:
+        av = movement_progress.atr(movement_progress._bars(by_tf, "H1"), 14)
+    except Exception:
+        return 0.0
+    return av * float(getattr(cfg, "NAVIGATOR_MIN_TR1_ATR", 0.6)) if av and math.isfinite(av) else 0.0
+
+
+def _route_with_next_pivot(route: dict, pivot: dict | None, by_tf: dict | None = None) -> dict:
     """Использует Pivot как цель/ограничитель, но никогда как veto сигнала."""
-    result = _route_with_next_pivot_raw(route, pivot)
+    result = _route_with_next_pivot_raw(route, pivot, _pivot_min_distance(by_tf))
     cap = result.get("senior_cap") if isinstance(result, dict) else None
     if cap and getattr(cfg, "STAGE30B_NAVIGATOR_PULLBACK_CAP", True):
         # Stage30B П3: Next Pivot may shorten a pullback, never extend it past
@@ -207,7 +218,7 @@ def _route_with_next_pivot(route: dict, pivot: dict | None) -> dict:
     return result
 
 
-def _route_with_next_pivot_raw(route: dict, pivot: dict | None) -> dict:
+def _route_with_next_pivot_raw(route: dict, pivot: dict | None, min_distance: float = 0.0) -> dict:
     if not pivot or pivot.get("side") != route.get("side"):
         return route
     current = float(route.get("current") or 0)
@@ -223,8 +234,12 @@ def _route_with_next_pivot_raw(route: dict, pivot: dict | None) -> dict:
     # Для отката зона вероятного разворота ограничивает весь локальный маршрут.
     if route.get("mode") == "PULLBACK":
         ordered = [low, (low + high) / 2, high] if direction > 0 else [high, (low + high) / 2, low]
+        # Stage63: a pivot point closer than the TR1 minimum is not a target.
+        # «near» means ≤0.55 ATR, the significance gate needs ≥0.60 ATR: the
+        # pivot TR1 vetoed the signal although Pivot «never vetoes».
+        floor = max(abs(current)*1e-7, 1e-9, float(min_distance or 0.0))
         prices = [price for price in ordered
-                  if (price-current)*direction > max(abs(current)*1e-7, 1e-9)]
+                  if (price-current)*direction > floor]
         if prices:
             targets = [{"price": price, "tf": "Next Pivot H1"} for price in prices]
             route.update({"targets": targets, "target": targets[0]["price"],
@@ -234,7 +249,7 @@ def _route_with_next_pivot_raw(route: dict, pivot: dict | None) -> dict:
     # Для основного импульса Pivot становится ближайшим этапом, а не отменяет
     # более дальние структурные цели H4/D1.
     entry = low if direction > 0 else high
-    if (entry-current)*direction > max(abs(current)*1e-7, 1e-9):
+    if (entry-current)*direction > max(abs(current)*1e-7, 1e-9, float(min_distance or 0.0)):
         targets = [{"price": entry, "tf": "Next Pivot H1"}]
         targets.extend(dict(item) for item in (route.get("targets") or [])
                        if (float(item["price"])-entry)*direction > 0)
@@ -596,7 +611,7 @@ def assess_new_signal_significance(source_text: str, market: dict, strength: dic
     # Previously the significance gate saw a synthetic ATR TR1, then Next Pivot
     # could replace it with a target only a few pips away after the gate passed.
     pivot = _safe_next_pivot(symbol, by_tf)
-    route = _route_with_next_pivot(route, pivot)
+    route = _route_with_next_pivot(route, pivot, by_tf)
 
     direction = 1 if side == "LONG" else -1
     views = {}
@@ -810,7 +825,7 @@ def build_source_companion(source_text: str, market: dict, strength: dict) -> tu
     if not route:
         return None
     pivot = _safe_next_pivot(symbol, by_tf)
-    route = _route_with_next_pivot(route, pivot)
+    route = _route_with_next_pivot(route, pivot, by_tf)
     direction = 1 if side == "LONG" else -1
     views = {}
     for tf in ("D1", "H4", "H1", "M15", "M5"):
@@ -1516,7 +1531,7 @@ def build_confirmed(master_results: list[dict], market: dict, strength: dict, al
         if not route or route.get("side") != side:
             continue
         pivot = _safe_next_pivot(symbol, pair_market)
-        route = _scale_route(_route_with_next_pivot(route, pivot))
+        route = _scale_route(_route_with_next_pivot(route, pivot, pair_market))
         max_initial = int(getattr(cfg, "SIGNAL_INITIAL_MAX_PROGRESS_PCT", 35))
         # Новый вход оценивается относительно ближайшей цели, а не далёкой
         # TR3: нельзя выдавать сигнал, когда почти вся TR1 уже пройдена.
@@ -1541,6 +1556,47 @@ def build_confirmed(master_results: list[dict], market: dict, strength: dict, al
     return output
 
 
+def _utc(raw) -> datetime | None:
+    """Provider bar time (UTC, naive or ISO) as aware UTC; None if unknown."""
+    try:
+        dt = datetime.fromisoformat(str(raw or "").strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _entry_after(start_h1: str, sources=()) -> str:
+    """Stage63: first moment AFTER the signal, as a provider-style UTC string.
+
+    ``start_h1`` is the OPEN of the H1 that was already closed when the card
+    was built, so every M5 inside it and that H1 itself are pre-signal. An
+    M15/M5 source can be later still: its own verified close wins.
+    """
+    opened = _utc(start_h1)
+    if opened is None:
+        return ""
+    moment = opened + timedelta(hours=1)
+    for text in sources or []:
+        try:
+            event = signal_contract.event_close_utc(text, signal_contract.infer_source_header(text))
+        except Exception:
+            event = None
+        if event is not None and event > moment and event - moment <= timedelta(hours=2):
+            moment = event
+    return moment.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _after_entry(bar, entry_after: str, minutes: int = 0) -> bool:
+    """Bar belongs to the trade: it opens at/after entry (minutes=0) or, with
+    ``minutes`` = bar length, at least closes after it."""
+    if not entry_after:
+        return True
+    opened, boundary = _utc(getattr(bar, "dt", "")), _utc(entry_after)
+    if opened is None or boundary is None:
+        return True
+    return opened + timedelta(minutes=minutes) > boundary if minutes else opened >= boundary
+
+
 def register_card(text: str, sources: list[str], h1_dt: str = "") -> None:
     """Связывает итоговую карточку с кандидатами до фактической доставки."""
     state = _load()
@@ -1551,6 +1607,8 @@ def register_card(text: str, sources: list[str], h1_dt: str = "") -> None:
     scenario["invalidation"] = _source_invalidation(sources, scenario.get("side", ""))
     scenario["start_h1"] = h1_dt
     scenario["last_h1"] = h1_dt
+    if getattr(cfg, "STAGE63_NAV_POST_ENTRY_BARS", True):
+        scenario["entry_after"] = _entry_after(h1_dt, sources)
     state.setdefault("pending_cards", {})[digest] = {
         "candidate_ids": [key for key in candidates if key in source_hashes],
         "saved_at": time.time(), "scenario": scenario,
@@ -1627,6 +1685,27 @@ def _float_line(text: str, label: str) -> float:
 def _source_invalidation(sources: list[str], side: str) -> float:
     """Извлекает реальную границу поломки идеи, а не цену входа."""
     levels = []
+    if getattr(cfg, "STAGE63_NAV_SHARED_INVALIDATION", True):
+        # Stage63: module's own stop first (the level its card tells the user),
+        # then the far edge of its protective zone, then «Ключевой уровень».
+        # Old parser ignored every «Отмена…» line and did not recognise
+        # «Зона Order Block / Breaker Block / BPR», so SMC, ATS, CRT, Silver
+        # Bullet, OB, Breaker and BPR routes had no cancel level and no RR line.
+        for source in sources or []:
+            explicit = signal_contract.card_invalidation(source)
+            if explicit:
+                levels.append(explicit)
+                continue
+            zone = signal_contract.card_protective_zone(source)
+            if zone:
+                levels.append(zone[0] if side == "LONG" else zone[1])
+                continue
+            value = _float_line(source, "Ключевой уровень")
+            if value:
+                levels.append(value)
+        if not levels:
+            return 0.0
+        return max(levels) if side == "LONG" else min(levels)
     for source in sources or []:
         zone = re.search(r"^.*Зона(?: FVG| импульса)?:\s*([0-9.]+)[–-]([0-9.]+)", source, re.M)
         if zone:
@@ -1646,6 +1725,12 @@ def _route_progress_from_card(text: str) -> int:
     match = re.search(r"^Пройдено общего пути до TR[123]:\s*(\d+)%", text or "", re.M)
     if match:
         return int(match.group(1))
+    if getattr(cfg, "STAGE63_NAV_CARD_FIELDS", True):
+        # Stage63: format_confirmed prints «Общий маршрут до TR3 пройден: N%»;
+        # the old pattern never matched it, so a new route started at 0%.
+        match = re.search(r"^Общий маршрут до TR[123] пройден:\s*(\d+)%", text or "", re.M)
+        if match:
+            return int(match.group(1))
     return int(_float_line(text, "Пройдено расчётного пути"))
 
 
@@ -1658,6 +1743,15 @@ def _scenario_from_card(text: str) -> dict:
         "ПОДТВЕРЖДЁННЫЙ ОТКАТ": "PULLBACK",
         "ЛОКАЛЬНАЯ РЕАКЦИЯ": "LOCAL",
     }.get(mode_text, "LOCAL")
+    if getattr(cfg, "STAGE63_NAV_CARD_FIELDS", True):
+        # Stage63: the card prints decorated modes («ПОДТВЕРЖДЁННЫЙ ОТКАТ ПРОТИВ
+        # HTF», «… ПРОТИВ ОСНОВНОГО SHORT»); an exact lookup stored them as
+        # LOCAL and a merged route lost its 25% pullback limit.
+        upper = mode_text.upper()
+        if "ОТКАТ" in upper:
+            mode = "PULLBACK"
+        elif upper.startswith("ОСНОВНОЙ ИМПУЛЬС"):
+            mode = "IMPULSE"
     target_matches = re.findall(r"^•\s*TR([123])\s*\(([^)]+)\):\s*([0-9.]+)", text or "", re.M)
     targets = [{"name": f"TR{number}", "tf": tf, "price": float(price)}
                for number, tf, price in target_matches]
@@ -1816,6 +1910,12 @@ def _post_signal_m15_pullback_risk(item: dict, by_tf: dict) -> dict | None:
     tail = bars[-needed:]
     if len(tail) < needed:
         return None
+    if getattr(cfg, "STAGE63_NAV_POST_ENTRY_BARS", True):
+        # Stage63: «после подтверждённого сигнала» — pre-entry M15 bars of the
+        # signal hour are not a reaction to the signal.
+        boundary = item.get("entry_after") or _entry_after(item.get("start_h1") or "")
+        if boundary and not _after_entry(tail[0], boundary):
+            return None
     opposite = all(((b.close < b.open) if direction > 0 else (b.close > b.open)) for b in tail)
     if not opposite:
         item["last_m15_check"] = str(last.dt)
@@ -1896,7 +1996,17 @@ def process_lifecycle(market: dict, strength: dict[str, float] | None = None) ->
         m5 = movement_progress.closed_candles(by_tf.get("M5") or [], 5)
         checkpoint = item.get("last_target_dt") or item.get("last_h1") or item.get("start_h1") or ""
         target_bars = [bar for bar in m5 if not checkpoint or bar.dt > checkpoint]
-        if new_h1:
+        post_entry = getattr(cfg, "STAGE63_NAV_POST_ENTRY_BARS", True)
+        # Stage63: routes stored before this stage have no entry_after; their
+        # start_h1 is the closed signal H1, so the boundary is its close.
+        entry_after = ((item.get("entry_after") or _entry_after(item.get("start_h1") or ""))
+                       if post_entry else "")
+        if entry_after:
+            # M5 bars inside the signal H1 are BEFORE the card: their wicks
+            # used to «reach» TR1 at the first scan after delivery.
+            target_bars = [bar for bar in target_bars if _after_entry(bar, entry_after)]
+        if new_h1 and (_after_entry(h1_bar, entry_after)
+                       or (not m5 and _after_entry(h1_bar, entry_after, 60))):
             target_bars.append(h1_bar)
         if not target_bars and not new_h1 and not m15_risk:
             continue
@@ -1912,8 +2022,14 @@ def process_lifecycle(market: dict, strength: dict[str, float] | None = None) ->
         direction = 1 if item["side"] == "LONG" else -1
         total = abs(target - anchor)
         close_progress = max(0, min(100, int(round(((current_bar.close-anchor) * direction) / total * 100))))
-        favorable_price = (max(bar.high for bar in target_bars) if direction > 0
-                           else min(bar.low for bar in target_bars))
+        if target_bars:
+            favorable_price = (max(bar.high for bar in target_bars) if direction > 0
+                               else min(bar.low for bar in target_bars))
+        else:
+            # Stage63: only an M15 warning or a pre-entry H1 is pending; no
+            # post-entry bar to measure (max() of nothing used to raise and
+            # abort the lifecycle loop for every pair).
+            favorable_price = anchor
         excursion_progress = max(0, min(100, int(round(
             ((favorable_price-anchor) * direction) / total * 100))))
         progress = max(int(item.get("max_progress") or 0), close_progress, excursion_progress)
@@ -1974,104 +2090,110 @@ def process_lifecycle(market: dict, strength: dict[str, float] | None = None) ->
             next_target = targets[reached_before]
         if not action and getattr(cfg, "SIGNAL_PULLBACK_ALERTS", True) and not reached and new_h1:
             start_dt = item.get("start_h1") or ""
-            h1_path = [bar for bar in h1 if not start_dt or bar.dt >= start_dt] or h1[-12:]
-            h1_close_progress = max(0, min(100, int(round(
-                ((h1_bar.close - anchor) * direction) / total * 100))))
-            if direction > 0:
-                h1_best = max(bar.high for bar in h1_path)
+            if entry_after:
+                # Stage63: the signal H1 itself (and its pre-entry wick) is not
+                # part of the impulse after entry.
+                h1_path = [bar for bar in h1 if _after_entry(bar, entry_after, 60)]
             else:
-                h1_best = min(bar.low for bar in h1_path)
-            h1_best_progress = max(0, min(100, int(round(
-                ((h1_best - anchor) * direction) / total * 100))))
-            max_prog = max(int(item.get("max_progress") or 0), h1_best_progress, progress)
-            retrace = max(0, max_prog - h1_close_progress)
-            # Depth is measured against the actual favourable impulse, not the
-            # full TR ladder.  This makes the labels comparable with Fibonacci
-            # retracement and lets us express the correction in ATR.
-            impulse_size = abs(float(h1_best) - anchor)
-            counter_size = abs(float(h1_best) - float(h1_bar.close))
-            fib_retrace = int(round(100.0 * counter_size / impulse_size)) if impulse_size > 0 else 0
-            min_retrace = int(getattr(cfg, "SIGNAL_PULLBACK_MIN_RETRACE_PCT", 8))
-            deep_at = int(getattr(cfg, "SIGNAL_PULLBACK_DEEP_PCT", 35))
-            recover_at = int(getattr(cfg, "SIGNAL_PULLBACK_DONE_RECOVER_PCT", 3))
-            extreme = None
-            for bar in reversed(h1_path):
-                if direction > 0 and bar.high >= h1_best - 1e-12:
-                    extreme = bar
-                    break
-                if direction < 0 and bar.low <= h1_best + 1e-12:
-                    extreme = bar
-                    break
-            pullback_bars = 0
-            if extreme:
-                pullback_bars = sum(1 for bar in h1_path if bar.dt > extreme.dt)
-            av_pb=movement_progress.atr(h1_path,14) if len(h1_path)>=15 else 0.0
-            counter_move=abs(float(h1_bar.close)-float(h1_best))
-            # Lifecycle alerts must use exactly the same pullback/range decision
-            # as Context/Movement/Briefing.  The counter-route is opposite to
-            # the original signal; D1/H4 remain its structural parents.
-            def _closed_bias(tf: str) -> int:
-                minutes = {"D1": 1440, "H4": 240}[tf]
-                bars_tf = closed_candles((by_tf or {}).get(tf) or [], minutes)
-                if len(bars_tf) < 20:
-                    return 0
-                view = analyze_tf(symbol, tf, bars_tf)
-                return int(getattr(view, "bias", 0) or 0)
-            pb_state = pullback_regime.classify(
-                symbol, -direction, _closed_bias("D1"), _closed_bias("H4"), by_tf
-            )
-            equivalent = bool(pb_state.bars >= 2 and pb_state.move_atr >= float(
-                getattr(cfg, "SIGNAL_PULLBACK_EQUIVALENT_MOVE_ATR", 0.85)))
-            pullback_confirmed = pb_state.mode == "PULLBACK"
-            if retrace >= min_retrace and pullback_confirmed and not item.get("pullback_open"):
-                item["pullback_open"] = True
-                item["pullback_retrace"] = fib_retrace
-                item["pullback_bars"] = pullback_bars
-                item["pullback_atr"] = round(counter_move / av_pb, 2) if av_pb > 0 else 0.0
-                if fib_retrace >= 79:
-                    depth_name, band = "КРИТИЧЕСКИЙ", (0.786, 1.0)
-                elif fib_retrace >= 62:
-                    depth_name, band = "ГЛУБОКИЙ", (0.618, 0.786)
-                elif fib_retrace >= 38:
-                    depth_name, band = "СРЕДНИЙ", (0.382, 0.618)
+                h1_path = [bar for bar in h1 if not start_dt or bar.dt >= start_dt] or h1[-12:]
+            if h1_path:
+                h1_close_progress = max(0, min(100, int(round(
+                    ((h1_bar.close - anchor) * direction) / total * 100))))
+                if direction > 0:
+                    h1_best = max(bar.high for bar in h1_path)
                 else:
-                    depth_name, band = "МЕЛКИЙ", (0.236, 0.382)
-                previous_depth = item.get("previous_pullback_depth")
-                item["pullback_depth"] = depth_name
-                item["pullback_depth_change"] = (f"{previous_depth} → {depth_name}" if previous_depth else "")
-                if impulse_size > 0:
-                    if direction > 0:
-                        z1, z2 = h1_best - impulse_size * band[1], h1_best - impulse_size * band[0]
+                    h1_best = min(bar.low for bar in h1_path)
+                h1_best_progress = max(0, min(100, int(round(
+                    ((h1_best - anchor) * direction) / total * 100))))
+                max_prog = max(int(item.get("max_progress") or 0), h1_best_progress, progress)
+                retrace = max(0, max_prog - h1_close_progress)
+                # Depth is measured against the actual favourable impulse, not the
+                # full TR ladder.  This makes the labels comparable with Fibonacci
+                # retracement and lets us express the correction in ATR.
+                impulse_size = abs(float(h1_best) - anchor)
+                counter_size = abs(float(h1_best) - float(h1_bar.close))
+                fib_retrace = int(round(100.0 * counter_size / impulse_size)) if impulse_size > 0 else 0
+                min_retrace = int(getattr(cfg, "SIGNAL_PULLBACK_MIN_RETRACE_PCT", 8))
+                deep_at = int(getattr(cfg, "SIGNAL_PULLBACK_DEEP_PCT", 35))
+                recover_at = int(getattr(cfg, "SIGNAL_PULLBACK_DONE_RECOVER_PCT", 3))
+                extreme = None
+                for bar in reversed(h1_path):
+                    if direction > 0 and bar.high >= h1_best - 1e-12:
+                        extreme = bar
+                        break
+                    if direction < 0 and bar.low <= h1_best + 1e-12:
+                        extreme = bar
+                        break
+                pullback_bars = 0
+                if extreme:
+                    pullback_bars = sum(1 for bar in h1_path if bar.dt > extreme.dt)
+                av_pb=movement_progress.atr(h1_path,14) if len(h1_path)>=15 else 0.0
+                counter_move=abs(float(h1_bar.close)-float(h1_best))
+                # Lifecycle alerts must use exactly the same pullback/range decision
+                # as Context/Movement/Briefing.  The counter-route is opposite to
+                # the original signal; D1/H4 remain its structural parents.
+                def _closed_bias(tf: str) -> int:
+                    minutes = {"D1": 1440, "H4": 240}[tf]
+                    bars_tf = closed_candles((by_tf or {}).get(tf) or [], minutes)
+                    if len(bars_tf) < 20:
+                        return 0
+                    view = analyze_tf(symbol, tf, bars_tf)
+                    return int(getattr(view, "bias", 0) or 0)
+                pb_state = pullback_regime.classify(
+                    symbol, -direction, _closed_bias("D1"), _closed_bias("H4"), by_tf
+                )
+                equivalent = bool(pb_state.bars >= 2 and pb_state.move_atr >= float(
+                    getattr(cfg, "SIGNAL_PULLBACK_EQUIVALENT_MOVE_ATR", 0.85)))
+                pullback_confirmed = pb_state.mode == "PULLBACK"
+                if retrace >= min_retrace and pullback_confirmed and not item.get("pullback_open"):
+                    item["pullback_open"] = True
+                    item["pullback_retrace"] = fib_retrace
+                    item["pullback_bars"] = pullback_bars
+                    item["pullback_atr"] = round(counter_move / av_pb, 2) if av_pb > 0 else 0.0
+                    if fib_retrace >= 79:
+                        depth_name, band = "КРИТИЧЕСКИЙ", (0.786, 1.0)
+                    elif fib_retrace >= 62:
+                        depth_name, band = "ГЛУБОКИЙ", (0.618, 0.786)
+                    elif fib_retrace >= 38:
+                        depth_name, band = "СРЕДНИЙ", (0.382, 0.618)
                     else:
-                        z1, z2 = h1_best + impulse_size * band[0], h1_best + impulse_size * band[1]
-                    item["pullback_zone"] = [min(z1, z2), max(z1, z2)]
-                # Entry/protection risk is a fact about the existing signal,
-                # never a new opposite trade recommendation.
-                zone = item.get("pullback_zone") or []
-                inv = float(item.get("invalidation") or 0)
-                if zone:
-                    zl, zh = map(float, zone)
-                    item["pullback_entry_risk"] = bool(zl <= anchor <= zh or
-                        (direction > 0 and zl < anchor) or (direction < 0 and zh > anchor))
-                    item["pullback_stop_risk"] = bool(inv and (zl <= inv <= zh or
-                        (direction > 0 and zl <= inv) or (direction < 0 and zh >= inv)))
-                else:
-                    item["pullback_entry_risk"] = False
-                    item["pullback_stop_risk"] = False
-                try:
-                    st_ctx = structure_context.analyze_symbol(symbol, by_tf, direction)
-                    opposite_structure = bool(st_ctx and structure_context.alignment(st_ctx, direction) < 0)
-                except Exception:
-                    opposite_structure = False
-                item["pullback_reversal_threat"] = bool(
-                    depth_name in ("ГЛУБОКИЙ", "КРИТИЧЕСКИЙ") and
-                    opposite_structure and equivalent)
-                action = "PULLBACK_HOLD"
-            elif item.get("pullback_open") and retrace <= recover_at:
-                item["pullback_open"] = False
-                item["previous_pullback_depth"] = item.get("pullback_depth")
-                item["previous_pullback_retrace"] = item.get("pullback_retrace")
-                action = "PULLBACK_DONE"
+                        depth_name, band = "МЕЛКИЙ", (0.236, 0.382)
+                    previous_depth = item.get("previous_pullback_depth")
+                    item["pullback_depth"] = depth_name
+                    item["pullback_depth_change"] = (f"{previous_depth} → {depth_name}" if previous_depth else "")
+                    if impulse_size > 0:
+                        if direction > 0:
+                            z1, z2 = h1_best - impulse_size * band[1], h1_best - impulse_size * band[0]
+                        else:
+                            z1, z2 = h1_best + impulse_size * band[0], h1_best + impulse_size * band[1]
+                        item["pullback_zone"] = [min(z1, z2), max(z1, z2)]
+                    # Entry/protection risk is a fact about the existing signal,
+                    # never a new opposite trade recommendation.
+                    zone = item.get("pullback_zone") or []
+                    inv = float(item.get("invalidation") or 0)
+                    if zone:
+                        zl, zh = map(float, zone)
+                        item["pullback_entry_risk"] = bool(zl <= anchor <= zh or
+                            (direction > 0 and zl < anchor) or (direction < 0 and zh > anchor))
+                        item["pullback_stop_risk"] = bool(inv and (zl <= inv <= zh or
+                            (direction > 0 and zl <= inv) or (direction < 0 and zh >= inv)))
+                    else:
+                        item["pullback_entry_risk"] = False
+                        item["pullback_stop_risk"] = False
+                    try:
+                        st_ctx = structure_context.analyze_symbol(symbol, by_tf, direction)
+                        opposite_structure = bool(st_ctx and structure_context.alignment(st_ctx, direction) < 0)
+                    except Exception:
+                        opposite_structure = False
+                    item["pullback_reversal_threat"] = bool(
+                        depth_name in ("ГЛУБОКИЙ", "КРИТИЧЕСКИЙ") and
+                        opposite_structure and equivalent)
+                    action = "PULLBACK_HOLD"
+                elif item.get("pullback_open") and retrace <= recover_at:
+                    item["pullback_open"] = False
+                    item["previous_pullback_depth"] = item.get("pullback_depth")
+                    item["previous_pullback_retrace"] = item.get("pullback_retrace")
+                    action = "PULLBACK_DONE"
         if not action:
             continue
         message = _lifecycle_message(item, action, current_bar.close, progress,
@@ -2112,6 +2234,13 @@ def mark_lifecycle_delivered(text: str) -> bool:
             item["reached_count"] = event["reached_count"]
             item["near_for"] = 0
             item["near_sent"] = False
+        elif (event["action"] in ("PULLBACK_HOLD", "PULLBACK_DONE", "M15_PULLBACK_RISK")
+              and getattr(cfg, "STAGE63_NAV_PULLBACK_KEEPS_ROUTE", True)):
+            # Stage63: «ОТКАТ ВНУТРИ … — СДЕЛКУ НЕ СНИМАЕМ» / «ОТКАТ СНЯТ» say
+            # the route is alive. Before, delivering them closed the route as
+            # status PULLBACK_HOLD: no TR hit, no cancel and no PULLBACK_DONE
+            # were ever sent afterwards, and the USD-correlation guard lost it.
+            pass
         else:
             item["status"] = event["action"]
             item["resolved_at"] = time.time()

@@ -73,6 +73,13 @@
 | F62-4 | Stage62 | path_quality_context.score_delta | остаток ERL штрафовался дважды: в liquidity_context.score_delta и внутри Path Quality (−12/−28 к оценке → до −5 к дельте). В Master/Killer дельта теперь без этого члена; оценка, текст и шлюз late_mature_trend прежние | master_direction, killer_engine | ЗАКРЫТО |
 | F62-5 | Stage62 | killer_engine.evaluate (quality) | средняя оценка карточек считалась по fam_best, где остаются схлопнутые семейства (blocks под D/S, session_setup+imbalance внутри po3_fvg_scenario, поглощённый smc_fib): одна карточка входила 2–3 раза. Теперь только засчитанные семейства | — (±6 к Killer Score) | ЗАКРЫТО |
 
+| F63-1 | Stage63 | signal_navigator.mark_lifecycle_delivered | доставка «↩️ ОТКАТ ВНУТРИ … — СДЕЛКУ НЕ СНИМАЕМ» / «ОТКАТ СНЯТ» закрывала маршрут (status PULLBACK_HOLD, удалялся из active): после неё не приходили TR, отмена и «ОТКАТ СНЯТ», маршрут пропадал из USD-корреляции (trade_lifecycle) и из проверки дублей. Теперь маршрут остаётся ACTIVE | trade_lifecycle (active_routes), validate_final_trade_route | ЗАКРЫТО |
+| F63-2 | Stage63 | signal_navigator.process_lifecycle / _post_signal_m15_pullback_risk | start_h1 — открытие уже закрытой сигнальной H1, а цели проверялись по M5 с dt > start_h1, т.е. по M5 ВНУТРИ сигнальной свечи (до карточки); импульс отката включал хвост сигнальной H1; M15-контроль брал 3 M15 до входа. Синтетика 3546 H1: M5-хвост до входа доставал цель на 0.6 ATR в 30% случаев, на 1.0 ATR — в 8%. Теперь граница entry_after = закрытие сигнальной H1 (или позднее закрытие M15/M5-события) | signal_journal (уже считает после входа — совместим) | ЗАКРЫТО |
+| F63-3 | Stage63 | signal_navigator.process_lifecycle | M15-предупреждение без новых M5 (нет M5-ленты) → max() пустого списка → ValueError обрывал сопровождение всех пар в этом скане | — | ЗАКРЫТО |
+| F63-4 | Stage63 | signal_contract.card_invalidation / card_protective_zone (новые); signal_release_guard._execution_check; signal_navigator._source_invalidation; pattern_entry_m15 | три разных парсера отмены. Release Guard читал только «Отмена: 1.09800»; «Отмена: закрытие H1 ниже X» (SMC 62-26, ATS, свечные фигуры, Killer) и «Отмена (H1): …» не проверялись на «стоп уже пробит». Navigator игнорировал любые «Отмена…» и не узнавал «Зона Order Block / Breaker Block / BPR» (и «a – b» с пробелами): у SMC, ATS, CRT, Silver Bullet, OB, Breaker, BPR не было уровня отмены в сопровождении и строки RR. Теперь: стоп модуля → дальний край защитной зоны → «Ключевой уровень» (Levels/FVG/Дисбаланс/Patterns/Liquidity Sweep/Daily H/L — без изменений) | signal_journal._card_levels (берёт _source_invalidation — стоп журнала = стоп сопровождения, Stage37), validate_final_trade_route (RR enforce только для Patterns — у свечных фигур уровень тот же) | ЗАКРЫТО |
+| F63-5 | Stage63 | signal_navigator._route_with_next_pivot | Next Pivot «near» = до 0.55 ATR, шлюз значимости требует TR1 ≥ 0.60 ATR: Pivot-цель всегда отклоняла сигнал (insufficient_room_to_tr1), хотя контракт «Pivot никогда не veto». Синтетика: Pivot стал TR1 у 7 из 414 маршрутов, 6 из них отклонены. Теперь точка Pivot ближе NAVIGATOR_MIN_TR1_ATR целью не становится, строка Pivot в карточке остаётся | assess_new_signal_significance, build_source_companion, build_confirmed | ЗАКРЫТО |
+| F63-6 | Stage63 | signal_navigator._scenario_from_card / _route_progress_from_card | режим «ПОДТВЕРЖДЁННЫЙ ОТКАТ ПРОТИВ HTF/ОСНОВНОГО …» сохранялся как LOCAL; прогресс «Общий маршрут до TRn пройден» не читался (всегда 0) | build_source_companion (same_active) | ЗАКРЫТО |
+
 ## Найдено, не исправлено (ждёт реплея на журнале)
 
 | ID | Где | Суть | Затронет |
@@ -123,6 +130,13 @@
 | C62-2 | killer_engine._tier_verdict | вычитание LTF-семейств и голосов M15/M5 идёт из уже обрезанного до 100 score | KILLER-3/4 только при score >100 |
 | C62-3 | killer_engine / master_direction | один и тот же снимок прогоняют Master, Killer и Navigator по 20–30 контекстов каждый (structure, liquidity, D/S, path…): ~3× повторных расчётов за H1. Не ошибка, но время Railway | производительность |
 
+| C63-1 | signal_release_guard._h1_context / analysis.closed_candles | «закрыта ли свеча» решают часы сервера, а review(now=…) — переданное время; вживую совпадает, в реплее нет | только реплей |
+| C63-2 | signal_navigator._time_horizon | наивное время H1 читается как Amsterdam и как закрытие (а это UTC и открытие); вживую перекрывается подстановкой текущего часа, видимого эффекта нет | только текст |
+| C63-3 | signal_navigator.process_lifecycle | pending_lifecycle никогда не чистится; состояние (pullback_open, max_progress) сохраняется до доставки — при сбое отправки «ОТКАТ» не повторится | состояние / Telegram |
+| C63-4 | signal_release_guard.review | считает bias W1 и D1, но использует только H4/H1 | время Railway |
+| C63-5 | signal_navigator.remember_candidates | все незарегистрированные источники имеют метку «Другой модуль»: встречное событие одного удаляет кандидата другого | только неизвестные источники |
+| C63-6 | signal_navigator.build_source_companion / validate_final_trade_route | повторный источник того же маршрута почти всегда отклоняется как дубль (TR1 совпадает); если Next Pivot сдвинул TR1, карточка уходит, но mark_delivered сохраняет старые цели | редкий случай |
+
 ## Раунды
 
 | № | Модули | Статус |
@@ -138,3 +152,4 @@
 | 6 | patterns (свечи, структура, фигуры, 1-2-3, гармоники, старшая фигура, поздний вход), patterns_mtf; pattern_entry_m15 — в раунде 0 | Stage60 |
 | 7 | silver_bullet_ict, echo_projection (F60-1), pair_character_matrix (F54-2/4), amd_power_of_three (F53-2/3), pullback_regime, precision_entry, inducement (+ market_regime: 0.0-score) | Stage61 |
 | 8 | master_direction, killer_engine (+ перепроверка F53-1, F54-1, F59-5, F59-6; затронуты demand_supply_context, liquidity_context, path_quality_context) | Stage62 |
+| 9 | signal_navigator, signal_release_guard (+ signal_contract, pattern_entry_m15 — общий парсер отмены; signal_journal — совместимость) | Stage63 |

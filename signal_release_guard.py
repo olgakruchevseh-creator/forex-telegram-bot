@@ -127,7 +127,14 @@ def _price_from_line(text: str, name: str):
 def _execution_check(text, side, bars):
     if not bars:
         return None
-    stop = _price_from_line(text, r"^(?:Отмена(?:\s*/\s*SL)?|Стоп(?:-лосс)?|SL)\s*:")
+    if getattr(cfg, "STAGE63_GUARD_SHARED_INVALIDATION", True):
+        # Stage63: the same parser as Navigator/M15 entry. The old regex read
+        # only «Отмена: 1.09800»; «Отмена: закрытие H1 ниже 1.09876» (SMC 62-26,
+        # ATS, candle figures, Killer) and «Отмена (H1): …» were never checked.
+        import signal_contract as _sc
+        stop = _sc.card_invalidation(text)
+    else:
+        stop = _price_from_line(text, r"^(?:Отмена(?:\s*/\s*SL)?|Стоп(?:-лосс)?|SL)\s*:")
     if stop is None:
         return None  # no artificial stop can be inferred from a source card
     close = float(bars[-1].close)

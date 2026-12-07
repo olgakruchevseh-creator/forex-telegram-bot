@@ -168,7 +168,8 @@ def register(symbol: str, pattern, by_tf: dict) -> dict | None:
 
 import re
 
-_PRICE = re.compile(r"(?<![\d.])(\d{1,4}\.\d{2,6})(?![\d.])")
+import signal_contract as _sc
+_PRICE = _sc.PRICE_RE  # Stage63: one table for every invalidation consumer
 # Explicit retest zones written by the source module (two prices on the line).
 _ZONE_LABELS = ("Зона ретеста", "Зона Order Block", "Зона Breaker Block", "Зона FVG",
                 "Зона BPR", "QML / QM Zone", "Зона импульса", "Зона коррекции", "Зона 61.8%",
@@ -178,9 +179,8 @@ _LEVEL_LABELS = ("Цена подтверждения", "Вход:", "Вход C
                  "Пробитый уровень BOS", "Исходный Order Block", "Уровень подтверждения",
                  "Уровень слома структуры", "POC:")
 # Scenario invalidation. Hypothesis borders and «previous direction» are NOT stops.
-_INVAL_LABELS = ("Отмена / SL", "Отмена (H1)", "Отмена (H4)", "Уровень отмены сценария",
-                 "Уровень отмены", "Отмена сценария", "Отмена:")
-_INVAL_EXCLUDE = ("ранее подтверждённого", "волновой гипотезы", "отменяется")
+_INVAL_LABELS = _sc.INVALIDATION_LABELS
+_INVAL_EXCLUDE = _sc.INVALIDATION_EXCLUDE
 
 
 def _lines(text: str) -> list[str]:

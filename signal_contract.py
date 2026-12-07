@@ -193,3 +193,57 @@ def event_close_utc(text: str, source: str = "") -> datetime | None:
                 tf = source_timeframe(text, source)
                 return t + timedelta(minutes={"H1": 60, "M15": 15, "M5": 5}.get(tf, 60))
     return None
+
+
+# ───────────── Stage63: one invalidation parser for every consumer ─────────────
+# Release Guard, Navigator (lifecycle cancel + RR) and the M15 entry module used
+# three different parsers. Release Guard missed «Отмена: закрытие H1 ниже X»
+# (SMC 62-26, ATS, candle figures, Killer) and «Отмена (H1): …»; Navigator
+# ignored explicit stops completely and did not recognise «Зона Order Block»,
+# «Зона Breaker Block» or «Зона BPR: a – b». The tables below are the single
+# source; pattern_entry_m15 imports them as well.
+PRICE_RE = re.compile(r"(?<![\d.])(\d{1,4}\.\d{2,6})(?![\d.])")
+INVALIDATION_LABELS = ("Отмена / SL", "Отмена (H1)", "Отмена (H4)", "Уровень отмены сценария",
+                       "Уровень отмены", "Отмена сценария", "Отмена:",
+                       "Стоп-лосс:", "Стоп:", "SL:")
+# Hypothesis borders and «previous direction» are not stops.
+INVALIDATION_EXCLUDE = ("ранее подтверждённого", "волновой гипотезы", "отменяется")
+# Zones whose far edge breaks the trade idea (retest/Fibonacci/Pivot zones are
+# entry areas, not protection, and keep the old «Ключевой уровень» fallback).
+PROTECTIVE_ZONE_LABELS = ("Зона Order Block", "Зона Breaker Block", "Зона BPR", "Зона FVG",
+                          "Зона импульса", "Зона:")
+
+
+def card_lines(text: str) -> list[str]:
+    """Card lines without leading emoji/bullets («🔹 Отмена:» → «Отмена:»)."""
+    return [re.sub(r"^[^\wА-Яа-яЁё]+", "", line.strip()) for line in (text or "").splitlines()]
+
+
+def _line_prices(line: str) -> list[float]:
+    after = line.split(":", 1)[1] if ":" in line else line
+    return [float(x) for x in PRICE_RE.findall(after)]
+
+
+def find_prices(text_or_lines, labels: tuple, exclude: tuple = ()) -> list[float]:
+    lines = card_lines(text_or_lines) if isinstance(text_or_lines, str) else list(text_or_lines)
+    for label in labels:
+        for line in lines:
+            if line.startswith(label) and not any(word in line for word in exclude):
+                values = _line_prices(line)
+                if values:
+                    return values
+    return []
+
+
+def card_invalidation(text: str) -> float | None:
+    """Explicit stop/invalidation price printed by the source module, if any."""
+    values = find_prices(text, INVALIDATION_LABELS, INVALIDATION_EXCLUDE)
+    return values[0] if values else None
+
+
+def card_protective_zone(text: str) -> tuple[float, float] | None:
+    values = find_prices(text, PROTECTIVE_ZONE_LABELS)
+    if len(values) >= 2:
+        low, high = sorted(values[:2])
+        return low, high
+    return None

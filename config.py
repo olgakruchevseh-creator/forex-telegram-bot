@@ -2075,3 +2075,11 @@ STAGE62_DS_FLIP_CONFIRM_SAME_BAR = True         # Demand/Supply: подтвер�
 STAGE62_LIQUIDITY_CURRENT_PRICE = True          # Liquidity Context: остаток пути до ERL от текущей цены (M15/H1), а не от закрытия H4 до 4 ч назад
 STAGE62_PATH_DELTA_NO_RESIDUAL = True           # Path Quality в Master/Killer: без остатка ERL (он уже в Liquidity Context −8/−12) — один факт, один штраф
 STAGE62_KILLER_QUALITY_COUNTED_FAMILIES = True  # Killer: средняя оценка карточек только по засчитанным семействам (без схлопнутых OB/FVG/сессии/Fib)
+
+# ── Stage63 (07.12.2026): раунд 9 — Navigator и Release Guard ──
+STAGE63_NAV_PULLBACK_KEEPS_ROUTE = True    # «ОТКАТ… СДЕЛКУ НЕ СНИМАЕМ» больше не закрывает маршрут
+STAGE63_NAV_POST_ENTRY_BARS = True         # цели/откат/M15-контроль только по свечам после входа
+STAGE63_GUARD_SHARED_INVALIDATION = True   # Release Guard читает «Отмена…» единым парсером
+STAGE63_NAV_SHARED_INVALIDATION = True     # Navigator: стоп модуля → край зоны → ключевой уровень
+STAGE63_NAV_PIVOT_MIN_TR1 = True           # Next Pivot ближе NAVIGATOR_MIN_TR1_ATR не становится TR1
+STAGE63_NAV_CARD_FIELDS = True             # прогресс и режим маршрута читаются из карточки правильно
