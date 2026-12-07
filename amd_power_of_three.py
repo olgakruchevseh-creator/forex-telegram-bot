@@ -73,6 +73,60 @@ def _range_stats(box: list[Candle], av: float) -> tuple[bool, float, float, int,
     return valid, low, high, touches_low, touches_high, efficiency
 
 
+def _bar_open(bar):
+    from datetime import datetime, timezone
+    try:
+        d = datetime.fromisoformat(str(bar.dt).strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return d.astimezone(timezone.utc).replace(tzinfo=None) if d.tzinfo is not None else d
+
+
+def _structure_in_window(by_tf: dict, start, end, wanted: int):
+    """Stage61: CHoCH/MSS that happened between the manipulation and the exit close.
+
+    The model reads «sweep → return → structure → exit».  Before, only the
+    LAST bar of H1/M15/M5 at the moment of the scan was asked: after Stage53
+    (MSS/CHoCH only on the first close) a shift printed one M15/M5 earlier was
+    already None, and the answer depended on which minute the scan ran.  Each
+    closed bar of the window is now replayed through the same engines.
+    Returns (aligned list, opposed_after_last_aligned).
+    """
+    from datetime import timedelta
+    events = []
+    engines = []
+    if getattr(cfg, "MSS_ENABLED", True):
+        engines.append(("MSS", mss._confirmed_mss, tuple(getattr(cfg, "MSS_TIMEFRAMES", ("H1", "M15", "M5")))))
+    if getattr(cfg, "CHOCH_ENABLED", True):
+        engines.append(("CHoCH", choch._confirmed_choch, tuple(getattr(cfg, "CHOCH_TIMEFRAMES", ("H1", "M15", "M5")))))
+    for tf in ("H1", "M15", "M5"):
+        mins = {"H1": 60, "M15": 15, "M5": 5}[tf]
+        if not any(tf in tfs for _, _, tfs in engines):
+            continue
+        bars = closed_candles((by_tf or {}).get(tf) or [], mins)
+        for k in range(len(bars)):
+            opened = _bar_open(bars[k])
+            if opened is None or opened < start:
+                continue
+            if opened + timedelta(minutes=mins) > end:
+                break
+            sub = {tf: bars[:k + 1]}
+            for name, engine, tfs in engines:
+                if tf not in tfs:
+                    continue
+                try:
+                    ctx = engine(sub, tf, wanted)
+                except Exception:
+                    ctx = None
+                if ctx is not None and ctx.alignment != 0:
+                    events.append((opened + timedelta(minutes=mins), ctx.alignment, name, tf, ctx.level))
+    events.sort(key=lambda x: x[0])
+    aligned = [(n, tf, lvl) for _, a, n, tf, lvl in events if a > 0]
+    last_aligned = max((t for t, a, *_ in events if a > 0), default=None)
+    opposed = any(a < 0 and (last_aligned is None or t > last_aligned) for t, a, *_ in events)
+    return aligned, opposed
+
+
 def detect_amd(
     symbol: str,
     h1: list[Candle],
@@ -142,6 +196,20 @@ def detect_amd(
         if not h1_exit:
             continue
         exit_bar, exit_tf = current_h1, "H1"
+        between = h1[j+1:-1]
+        if getattr(cfg, "STAGE61_AMD_FIRST_EXIT_ONLY", True):
+            # Stage61: the expansion begins at the FIRST H1 close beyond the
+            # opposite boundary; a later close (after the first one failed a
+            # filter) is not a new exit (same rule as MSS/CHoCH, Stage53).
+            if any((c.close > high + break_buffer) if side == "LONG" else (c.close < low - break_buffer)
+                   for c in between):
+                continue
+        if getattr(cfg, "STAGE61_AMD_MANIPULATION_EXTREME_HELD", True):
+            # Stage61: a deeper low (LONG) / higher high (SHORT) after the sweep
+            # bar means the printed «manipulation» is not the extreme any more.
+            if any((c.low < sweep_price) if side == "LONG" else (c.high > sweep_price)
+                   for c in between + [current_h1]):
+                continue
         # M15 подтверждает направление; H4 может быть нейтральным, но не противоположным.
         if _bias("M15", m15) != wanted or _bias("H4", h4) == -wanted:
             continue
@@ -155,7 +223,17 @@ def detect_amd(
         structure_name = "совместимый режим"
         structure_tf = exit_tf
         structure_level = broken
-        if by_tf is not None:
+        window_mode = getattr(cfg, "STAGE61_AMD_STRUCTURE_IN_WINDOW", True)
+        start_dt, exit_open = _bar_open(manipulation), _bar_open(current_h1)
+        if by_tf is not None and window_mode and start_dt is not None and exit_open is not None:
+            from datetime import timedelta
+            aligned, opposed = _structure_in_window(by_tf, start_dt, exit_open + timedelta(minutes=60), wanted)
+            if opposed or not aligned:
+                continue
+            structure_name, structure_tf, structure_level = max(
+                aligned, key=lambda item: {"H1": 3, "M15": 2, "M5": 1}.get(item[1], 0)
+            )
+        elif by_tf is not None:
             choch_ctx = choch.analyze_symbol(symbol, by_tf, wanted)
             mss_ctx = mss.analyze_symbol(symbol, by_tf, wanted)
             aligned = []

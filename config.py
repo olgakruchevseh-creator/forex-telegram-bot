@@ -2052,3 +2052,19 @@ STAGE60_PATTERN_BOS_REQUIRES_STRUCTURE = True   # Patterns: BOS только п�
 STAGE60_PATTERN_SOLDIERS_FIRST_ONLY = True      # Patterns: «Три солдата/вороны» — одна карточка на движение; 4-я свеча той же серии не даёт новую фигуру
 STAGE60_PATTERN_MEASURED_HEIGHT_FROM_CARD = True  # Patterns: поздний вход и цель старшей фигуры считают ту же высоту, что карточка (шея→голова/дальняя вершина)
 STAGE60_PATTERN_HARMONIC_NOT_SENIOR = True      # Patterns: гармоника не «старшая фигура» (у неё нет измеренной цели; раньше подставлялось ±1 ATR)
+
+# ── Stage61 (07.12.2026): раунд 7 — Silver Bullet, Echo, Pair Character, AMD, Pullback ──
+STAGE61_SB_FRESH_POOL_ONLY = True               # Silver Bullet: sweep только по пулу, который ещё не снимали (как Liquidity Sweep F59-4 / swept_context F60-1)
+STAGE61_SB_WINDOW_FROM_LAST_CLOSED_M5 = True    # Silver Bullet: окно по последней ЗАКРЫТОЙ M5, а не по часам сканера (последняя M5 окна 10:55 закрывается в 11:00)
+STAGE61_SB_MAX_BAR_LAG_MIN = 15                 # ... и старше 15 мин после закрытия M5 данные не используются
+STAGE61_SB_FVG_MIDDLE_DISPLACEMENT = True       # Silver Bullet: FVG вокруг displacement-свечи 2 (классика ICT), а не только когда displacement = свеча 3
+STAGE61_SB_FILL_BAR_STOP_GUARD = True           # Silver Bullet: свеча входа, достающая стоп, = сетап уже провален
+STAGE61_SB_TARGET_BEYOND_REACHED = True         # Silver Bullet: цель — пул дальше уже достигнутого экстремума (снятый пул не цель)
+STAGE61_SB_NO_DOUBLE_SWEEP_VOTE = True          # Silver Bullet: тот же снятый пул из liquidity_map не второе подтверждение
+STAGE61_ECHO_EFFECTIVE_SAMPLE = True            # Echo: доля аналогов должна быть значима по n_eff (кластеры без перекрытия будущего окна)
+STAGE61_ECHO_EFFECTIVE_Z = 1.28                 # ... z для 90% односторонней границы
+STAGE61_PCM_CONSISTENT_HISTORY = True           # Pair Character: история той же оценкой, что текущее значение (ER72, окно AC), без текущего бара
+STAGE61_PCM_AC_WINDOW = 72                      # ... окно лаг-1 автокорреляции (текущее и история)
+STAGE61_AMD_STRUCTURE_IN_WINDOW = True          # AMD: CHoCH/MSS ищется на закрытых H1/M15/M5 между манипуляцией и выходом (не только последняя свеча в момент скана)
+STAGE61_AMD_FIRST_EXIT_ONLY = True              # AMD: выход — первое закрытие H1 за противоположной границей
+STAGE61_AMD_MANIPULATION_EXTREME_HELD = True    # AMD: экстремум манипуляции не обновлён до выхода

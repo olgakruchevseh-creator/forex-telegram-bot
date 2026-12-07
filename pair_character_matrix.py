@@ -196,6 +196,22 @@ def _er(closes, n):
     path=sum(abs(b-a) for a,b in zip(w,w[1:]))
     return abs(w[-1]-w[0])/path if path else 0.0
 
+def _er_blend(closes):
+    """Kaufman ER blend .25·ER8 + .50·ER24 + .25·ER72.
+
+    Stage61: with fewer than 73 closes ER72 was 0, so the first ~33 history
+    points (and a fresh restart) had persistence lowered by up to 25 points
+    while the current bar always had ER72: the upper tertile — and the
+    «ТРЕНДОВЫЙ» cut — sat too low.  Missing horizons are now dropped and the
+    remaining weights renormalised.
+    """
+    parts=[(.25,8),(.50,24),(.25,72)]
+    if not getattr(cfg,"STAGE61_PCM_CONSISTENT_HISTORY",True):
+        return sum(w*_er(closes,n) for w,n in parts)
+    have=[(w,n) for w,n in parts if len(closes)>n]
+    tw=sum(w for w,_ in have)
+    return sum(w*_er(closes,n) for w,n in have)/tw if tw else 0.0
+
 def _parse_dt(raw):
     try:
         d=datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
@@ -223,8 +239,16 @@ def analyze(symbol: str, by_tf: dict, strength: dict | None=None) -> dict:
     recent=closes[-25:]; eff=_efficiency(recent)
     # Kaufman ER at three horizons: short/session, day, multi-day character.
     er8, er24, er72 = _er(closes,8), _er(closes,24), _er(closes,72)
-    er_blend = .25*er8 + .50*er24 + .25*er72
-    ac1=_corr(rets[:-1],rets[1:]) if len(rets)>10 else 0.0
+    er_blend = _er_blend(closes)
+    consistent=getattr(cfg,"STAGE61_PCM_CONSISTENT_HISTORY",True)
+    ac_window=int(getattr(cfg,"STAGE61_PCM_AC_WINDOW",72))
+    # Stage61: the current lag-1 autocorrelation used ALL returns (up to 179)
+    # while its history used an expanding window (39…178): late history points
+    # were almost the current value, early ones far noisier, so the tertile cut
+    # for «ВОЗВРАТНЫЙ» did not describe comparable estimates.  Both now use the
+    # same rolling window.
+    ac_src=rets[-ac_window:] if consistent else rets
+    ac1=_corr(ac_src[:-1],ac_src[1:]) if len(ac_src)>10 else 0.0
     dir_persistence=_directional_persistence(rets[-48:])
     return_entropy=_sign_entropy(rets[-48:])
     h=_hurst_proxy(closes)
@@ -291,7 +315,10 @@ def analyze(symbol: str, by_tf: dict, strength: dict | None=None) -> dict:
     # MAD is retained as a robust scale diagnostic and for later calibration.
     hist_persistence=[]; hist_impulse=[]; hist_noise=[]; hist_volratio=[]; hist_reversion=[]
     abs_rets=[abs(x) for x in rets]
-    for end in range(40,len(closes)):
+    # Stage61: the current bar is not part of its own reference distribution
+    # (rv/eff references already excluded it).
+    hist_end=len(closes)-1 if consistent else len(closes)
+    for end in range(40,hist_end):
         cw=closes[:end+1]
         e=_efficiency(cw[-25:])
         bb=bars[max(0,end-47):end+1]
@@ -299,11 +326,15 @@ def analyze(symbol: str, by_tf: dict, strength: dict | None=None) -> dict:
         rr=[max(0.0,float(x.high)-float(x.low)) for x in bb]
         bdy=mean([x/y for x,y in zip(br,rr) if y>0] or [0.0])
         rr_log=[math.log(b/a) for a,b in zip(cw,cw[1:]) if a>0 and b>0]
-        e8,e24,e72=_er(cw,8),_er(cw,24),_er(cw,72)
-        eb=.25*e8+.50*e24+.25*e72
-        ac=_corr(rr_log[:-1],rr_log[1:]) if len(rr_log)>10 else 0.0
+        eb=_er_blend(cw)
         hist_persistence.append(_trend_persistence(eb))
-        hist_reversion.append(_mean_reversion(ac, _sign_entropy(rr_log[-48:])))
+        if consistent:
+            if len(rr_log)>=ac_window:
+                aw=rr_log[-ac_window:]
+                hist_reversion.append(_mean_reversion(_corr(aw[:-1],aw[1:]), _sign_entropy(rr_log[-48:])))
+        else:
+            ac=_corr(rr_log[:-1],rr_log[1:]) if len(rr_log)>10 else 0.0
+            hist_reversion.append(_mean_reversion(ac, _sign_entropy(rr_log[-48:])))
         hist_impulse.append(_clip(100*(.55*bdy+.45*e)))
         hist_noise.append(_clip(100*(.60*(1-e)+.40*(1-bdy))))
         idx=max(1,end)

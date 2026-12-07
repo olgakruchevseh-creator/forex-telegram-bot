@@ -196,8 +196,8 @@ def analyze_symbol(symbol, by_tf):
         reason=(f"эффективность {eff:.2f} · volatility {vr:.2f}x · "
                 f"баланс {float(geometry.get('score') or 0):.0f}/100"),
         balance_state=str(geometry.get("state") or "TRANSITION"),
-        balance_score=float(geometry.get("score") or 50.0),
-        directional_score=float(geometry.get("directional_score") or 50.0),
+        balance_score=float(50.0 if geometry.get("score") is None else geometry.get("score")),  # Stage61: 0.0 is a value
+        directional_score=float(50.0 if geometry.get("directional_score") is None else geometry.get("directional_score")),
         balance_geometry=geometry,
     )
 
@@ -211,7 +211,7 @@ def quality_adjustment(regime, side: int, ohlc: dict | None = None) -> dict:
     if regime is None:
         return {"delta": 0, "reason": "no_regime"}
     ohlc = ohlc or {}
-    score = float(ohlc.get("score", 50) or 50)
+    score = float(50 if ohlc.get("score") is None else ohlc.get("score"))  # Stage61: 0 is a value
     range_like = bool(ohlc.get("range_like"))
     name = regime.name
     delta = 0

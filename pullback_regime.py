@@ -51,7 +51,10 @@ def _h1_geometry(by_tf: dict, direction: int) -> tuple[int, float, float]:
 def _state(mode: str, bars: int, move_atr: float, efficiency: float, regime: str,
            senior_against: bool, reason: str, regime_obj) -> PullbackState:
     balance_state = str(getattr(regime_obj, "balance_state", "TRANSITION") or "TRANSITION")
-    balance_score = float(getattr(regime_obj, "balance_score", 50.0) or 50.0)
+    # Stage61: `x or 50` turned a genuine 0.0 (most directional window in the
+    # pair's own history) into a neutral 50 (same bug class as Stage54/55).
+    raw_balance = getattr(regime_obj, "balance_score", None)
+    balance_score = 50.0 if raw_balance is None else float(raw_balance)
 
     flat_like = regime in ("RANGE", "COMPRESSION") or balance_state == "RANGE"
     if flat_like:

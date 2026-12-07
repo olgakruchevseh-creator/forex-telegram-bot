@@ -71,6 +71,16 @@ def _features(bars: list[Candle], index: int) -> tuple[float, ...] | None:
     )
 
 
+def _effective_analogs(indices, horizon: int) -> int:
+    """Stage61: count analog clusters whose forward windows (index..index+horizon) do not overlap."""
+    clusters, last = 0, None
+    for index in sorted(int(i) for i in indices):
+        if last is None or index - last > int(horizon):
+            clusters += 1
+            last = index
+    return clusters
+
+
 def _distance(left: tuple[float, ...], right: tuple[float, ...]) -> float:
     weights = (1.2, 1.0, 0.8, 0.7, 0.5, 0.8)
     return math.sqrt(sum(w*(a-b)**2 for a, b, w in zip(left, right, weights)))
@@ -445,6 +455,16 @@ def analyze(symbol: str, by_tf: dict, horizons_override=None, *,
     # неоднородности выборки и снижает качество Echo вместо перерисовки пути.
     minimum_confidence = float(minimum_confidence_override if minimum_confidence_override is not None
                                else getattr(cfg, "ECHO_MIN_CONFIDENCE", 0.62))
+    # Stage61: analogs one H1 apart share almost the whole forward path, so 50
+    # «analogs» are often 8–15 independent episodes. On a pure random walk the
+    # weighted share reached ≥62% in 29% of scans (binomial n=50 would give ~5%).
+    # n_eff = number of clusters whose forward windows do not overlap; the share
+    # must clear 0.5 by z·0.5/√n_eff, otherwise the projection is WEAK.
+    effective_analogs = _effective_analogs([m[1] for m in matches], max_h)
+    z_eff = float(getattr(cfg, "STAGE61_ECHO_EFFECTIVE_Z", 1.28))
+    share_significant = True
+    if getattr(cfg, "STAGE61_ECHO_EFFECTIVE_SAMPLE", True) and effective_analogs > 0:
+        share_significant = abs(long_probability - .5) >= z_eff * .5 / math.sqrt(effective_analogs)
     side_sign = 1 if side == "LONG" else -1
     endpoint_ok = (probabilities[end_h] >= .5) if side_sign > 0 else (probabilities[end_h] < .5)
     aligned_h = sum(((probabilities[h] >= .5) if side_sign > 0 else (probabilities[h] < .5))
@@ -483,6 +503,7 @@ def analyze(symbol: str, by_tf: dict, horizons_override=None, *,
         or (len(horizons) >= 3 and aligned_h < 2)
         or not path_endpoint_aligned
         or hard_conflict
+        or not share_significant
         or adjusted < int(round(float(getattr(cfg, "ECHO_CONTEXT_MIN_SCORE", .68)) * 100))
     )
     if hard_conflict:
@@ -536,7 +557,8 @@ def analyze(symbol: str, by_tf: dict, horizons_override=None, *,
         "trajectory_available": trajectory_ok,
         "trajectory_source": "historical_analogs_topk_regime_filtered",
         "context": context, "smc_context": smc, "next_pivot_context": pivot_context, "pair_character": character,
-        "sample": len(matches), "estimated": False, "weak": weak,
+        "sample": len(matches), "effective_sample": effective_analogs,
+        "share_significant": share_significant, "estimated": False, "weak": weak,
         "horizons": {
             str(h): int(round((probabilities[h] if side == "LONG" else 1-probabilities[h])*100))
             for h in horizons
@@ -581,7 +603,7 @@ def format_alert(result: dict) -> str:
         f"Доля похожих исторических путей: {result.get('raw_confidence', result['confidence'])}%",
         f"Надёжность ансамбля Echo: {result.get('confidence_score', result.get('confidence'))}% · режим {result.get('regime_compatibility_pct', '—')}%",
         f"Горизонты: {forecast}", f"Исторических аналогов: {result['sample']}",
-        f"Ожидаемое движение к 4ч: {result['expected_atr']:.2f} ATR", "",
+        f"Ожидаемое движение к {result.get('session_hours', 8)}ч: {result['expected_atr']:.2f} ATR", "",
         "⚠️ Факт: линия на графике показывает медианный путь похожих исторических ситуаций. Доля аналогов не является вероятностью сделки.",
         "", "━━━━━━━━━━━━━━━━━━",
     ])
@@ -706,7 +728,8 @@ def render_chart(result: dict, by_tf: dict) -> io.BytesIO:
         draw.text((left, 48), f"После контекста: {adjusted_pct}% · не доля аналогов", fill="#b9c3d3", font=small)
     # Визуальный слой: график H1, но расчёт остаётся MTF. Это только подпись
     # и разметка картинки — формула направления/вероятности не меняется.
-    draw.text((left, 49), "MTF: D1 · H4 · H1 · M15 · прогноз до следующей сессии", fill="#b9c3d3", font=small)
+    # Stage61: this line was drawn at y=49, on top of «После контекста» (y=48).
+    draw.text((left, height-30), "MTF: D1 · H4 · H1 · M15 · прогноз до следующей сессии", fill="#b9c3d3", font=small)
     # Граница текущих закрытых свечей / начало прогнозной части.
     boundary_x = x_at(start_index)
     draw.line((boundary_x, top, boundary_x, bottom), fill="#8b95a8", width=2)
