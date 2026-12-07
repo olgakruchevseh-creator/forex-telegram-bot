@@ -2068,3 +2068,10 @@ STAGE61_PCM_AC_WINDOW = 72                      # ... окно лаг-1 авто
 STAGE61_AMD_STRUCTURE_IN_WINDOW = True          # AMD: CHoCH/MSS ищется на закрытых H1/M15/M5 между манипуляцией и выходом (не только последняя свеча в момент скана)
 STAGE61_AMD_FIRST_EXIT_ONLY = True              # AMD: выход — первое закрытие H1 за противоположной границей
 STAGE61_AMD_MANIPULATION_EXTREME_HELD = True    # AMD: экстремум манипуляции не обновлён до выхода
+
+# ── Stage62 (07.12.2026): раунд 8 — Master и Killer (+ перепроверка F53-1, F54-1, F59-5, F59-6) ──
+STAGE62_MASTER_PROFILE_FOR_SIDE = True          # Master: профиль свинга (+4/−3) считается для стороны Master, а не для стороны ZigZag (знак был обратным в ~29% проверок)
+STAGE62_DS_FLIP_CONFIRM_SAME_BAR = True         # Demand/Supply: подтверждённый flip виден всем модулям до следующей закрытой свечи (Continuation «съедал» его до Killer)
+STAGE62_LIQUIDITY_CURRENT_PRICE = True          # Liquidity Context: остаток пути до ERL от текущей цены (M15/H1), а не от закрытия H4 до 4 ч назад
+STAGE62_PATH_DELTA_NO_RESIDUAL = True           # Path Quality в Master/Killer: без остатка ERL (он уже в Liquidity Context −8/−12) — один факт, один штраф
+STAGE62_KILLER_QUALITY_COUNTED_FAMILIES = True  # Killer: средняя оценка карточек только по засчитанным семействам (без схлопнутых OB/FVG/сессии/Fib)

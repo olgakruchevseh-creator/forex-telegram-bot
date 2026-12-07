@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, asdict
 from analysis import atr, closed_candles
 import liquidity_map, liquidity_context
+import config as cfg
 
 @dataclass(frozen=True)
 class PathQuality:
@@ -25,6 +26,7 @@ class PathQuality:
     residual_state:str
     facts:tuple[str,...]
     family:str="PATH_QUALITY_CONTEXT"
+    delta_ex_residual:int|None=None  # Stage62: same delta without the ERL residual term
     def as_dict(self): return asdict(self)
 
 def analyze_symbol(symbol:str, by_tf:dict, direction:int, alerts=None) -> PathQuality|None:
@@ -60,22 +62,32 @@ def analyze_symbol(symbol:str, by_tf:dict, direction:int, alerts=None) -> PathQu
         score-=18; facts.append("значимое препятствие находится до TR1")
     if first_dist>=1.75: score+=6
     elif before_tr2>=2: score-=6
+    residual_points={"OPEN":6,"LOW":-12,"EXHAUSTED":-28}.get(residual,0)
     if residual=="OPEN":score+=6; facts.append("остаточный потенциал открыт")
     elif residual=="LOW":score-=12; facts.append("остаточный потенциал мал")
     elif residual=="EXHAUSTED":score-=28; facts.append("внешняя цель уже исчерпана")
     # Several overlapping barriers must not inflate votes, but they do describe
     # a crowded route and therefore reduce bounded path quality.
     score-=min(10,max(0,len(ahead)-1)*2)
+    score_raw=score
     score=max(0,min(100,int(round(score))))
     delta=max(-6,min(6,round((score-70)/6)))
+    score_ex=max(0,min(100,int(round(score_raw-residual_points))))
+    delta_ex=max(-6,min(6,round((score_ex-70)/6)))
     if first:
         facts.append(f"первое препятствие: {first.source} через {first_dist:.2f} ATR")
     else:facts.append("значимых препятствий до TR3 не найдено")
     return PathQuality(side,score,delta,entry,targets,first_dist>=1.0,float(first_dist),len(ahead),
-        float(first.level) if first else None,first.source if first else "",residual,tuple(facts[:4]))
+        float(first.level) if first else None,first.source if first else "",residual,tuple(facts[:4]),
+        delta_ex_residual=delta_ex)
 
 def score_delta(ctx:PathQuality|None,direction:int)->int:
-    return int(ctx.delta) if ctx and ctx.direction==(1 if direction>0 else -1) else 0
+    if not ctx or ctx.direction!=(1 if direction>0 else -1): return 0
+    # Stage62: Master/KILLER already pay the ERL residual through
+    # liquidity_context.score_delta (−8 LOW / −12 EXHAUSTED / +3 OPEN).
+    if getattr(cfg,"STAGE62_PATH_DELTA_NO_RESIDUAL",True) and ctx.delta_ex_residual is not None:
+        return int(ctx.delta_ex_residual)
+    return int(ctx.delta)
 
 def describe(ctx:PathQuality|None)->str:
     if not ctx:return "Путь к целям: нет данных"

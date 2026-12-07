@@ -772,7 +772,14 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  # Hard contradiction only for genuinely poor context; soft disagreements reduce score.
  if senior==0 or junior==0:return _out({"eligible":False,"reason":"critical_tf_contradiction","families":families,"trap_review":trap_review,"module_trace":module_trace})
  family_score=sum(_WEIGHTS[f] for f in families)
- quality=sum(fam_best.values())/max(1,len(fam_best))
+ if getattr(cfg,"STAGE62_KILLER_QUALITY_COUNTED_FAMILIES",True):
+  # Stage62: fam_best still held families collapsed away above (blocks under
+  # a D/S PD-array, session_setup+imbalance inside po3_fvg_scenario, absorbed
+  # smc_fib): the same card quality was averaged in two or three times.
+  counted=[fam_best[f] for f in families if f in fam_best]
+  quality=sum(counted)/max(1,len(counted))
+ else:
+  quality=sum(fam_best.values())/max(1,len(fam_best))
  ohlc_score=float(guard.get("score",50) or 50)
  if guard.get("weak_reversal") and not structural_opposite:
   ohlc_score=max(0.0,ohlc_score-8.0)

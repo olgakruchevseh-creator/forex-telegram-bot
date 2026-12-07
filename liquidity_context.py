@@ -37,6 +37,19 @@ def _event_levels(texts, side):
     return vals
 
 
+def _current_price(by_tf, fallback):
+    """Latest closed M15/H1 close that is not older than the range bar."""
+    from stage27a_event_integrity import _parse
+    base=_parse(getattr(fallback,"dt",""))
+    for tf,mins in (("M15",15),("H1",60)):
+        bars=closed_candles((by_tf or {}).get(tf) or [],mins)
+        if not bars: continue
+        ref=_parse(bars[-1].dt)
+        if base is None or ref is None or ref>=base:
+            return float(bars[-1].close)
+    return float(fallback.close)
+
+
 def analyze_symbol(symbol, by_tf, side, events=None):
     if not getattr(cfg,"LIQUIDITY_CONTEXT_ENABLED",True) or side not in (-1,1): return None
     chosen=None
@@ -47,6 +60,13 @@ def analyze_symbol(symbol, by_tf, side, events=None):
         b=bars[-look:]; av=atr(b,14)
         if av<=0: continue
         px=b[-1].close; lo=min(x.low for x in b[:-1]); hi=max(x.high for x in b[:-1])
+        if getattr(cfg,"STAGE62_LIQUIDITY_CURRENT_PRICE",True):
+            # Stage62: the residual path is measured from the CURRENT price.
+            # With tf=H4 the last closed H4 can be up to 4 hours old; on the
+            # replay 28% of residual states (OPEN/LOW/EXHAUSTED) changed when
+            # measured from the latest closed M15/H1 — the same reference
+            # price liquidity_map.nearest uses for BSL/SSL (Stage59).
+            px=_current_price(by_tf,b[-1])
         # External target: significant range edge, enriched by confirmed PDH/PDL/EQH/EQL.
         candidates=[hi] if side>0 else [lo]
         candidates += [x for x in _event_levels(events,side) if (x>px if side>0 else x<px)]

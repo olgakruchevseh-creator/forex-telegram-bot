@@ -131,6 +131,15 @@ def _flip_context(symbol:str, by_tf:dict, requested_side:int, tf:str, bars, cand
             reason="flipped_waiting_first_retest",lifecycle_state=f"FLIPPED_TO_{flipped_type}",source_zone_type=source_type,structural_break_dt=str(broken.dt))
     state=_load_state(); key=f"FLIP|{symbol}|{source_side}|{tf}|{created}"
     st=state.get(key) or {}; touch_dt=str(st.get("touch_dt") or ""); consumed=bool(st.get("first_retest_consumed"))
+    if (consumed and st.get("confirmed") and confirm
+            and getattr(cfg,"STAGE62_DS_FLIP_CONFIRM_SAME_BAR",True)
+            and str(st.get("confirmed_bar") or "")==str(confirm[-1].dt)):
+        # Stage62: the confirmation belongs to the closed bar it happened on,
+        # not to the first caller. Continuation Liquidity (called first inside
+        # KILLER and Master) consumed it and KILLER's own call then saw
+        # FLIP_RETEST_CONSUMED: 3 of 4 confirmed flips were lost on the replay.
+        return DemandSupplyContext(True,True,requested_side,tf,flipped_type,low,high,created,str(st.get("path") or ""),bool(st.get("cisd")),disp,
+            reason="confirmed_zone_flip",lifecycle_state="FLIP_CONFIRMED",source_zone_type=source_type,structural_break_dt=str(broken.dt),first_retest=True)
     if consumed:
         return DemandSupplyContext(True,False,requested_side,tf,flipped_type,low,high,created,"",False,disp,
             reason="flip_first_retest_consumed",lifecycle_state="FLIP_RETEST_CONSUMED",source_zone_type=source_type,structural_break_dt=str(broken.dt),first_retest=True)
@@ -162,7 +171,9 @@ def _flip_context(symbol:str, by_tf:dict, requested_side:int, tf:str, bars, cand
     guard=ohlc_movement.guard_event(by_tf,requested_side,84); early=ohlc_movement.early_entry_check(by_tf,requested_side)
     if guard.get("weak_reversal") or not guard.get("allow",True) or not early.get("allow",True):
         return DemandSupplyContext(True,False,requested_side,tf,flipped_type,low,high,created,zr.path,bool(ci_new),disp,reason="flip_ohlc_or_late_entry_block",lifecycle_state="FIRST_RETEST",source_zone_type=source_type,structural_break_dt=str(broken.dt),first_retest=True)
-    st["first_retest_consumed"]=True; st["confirmed"]=True; state[key]=st; _save_state(state)
+    st["first_retest_consumed"]=True; st["confirmed"]=True
+    st["confirmed_bar"]=str(confirm[-1].dt); st["path"]=zr.path; st["cisd"]=bool(ci_new)
+    state[key]=st; _save_state(state)
     return DemandSupplyContext(True,True,requested_side,tf,flipped_type,low,high,created,zr.path,bool(ci_new),disp,reason="confirmed_zone_flip",lifecycle_state="FLIP_CONFIRMED",source_zone_type=source_type,structural_break_dt=str(broken.dt),first_retest=True)
 
 def analyze_symbol(symbol:str,by_tf:dict,side:int)->DemandSupplyContext|None:

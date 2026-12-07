@@ -398,6 +398,13 @@ def analyze_symbol(
     # One bounded adjustment replaces separate ZigZag/MSS stacking.
     quality += structure_context.score_delta(structure_ctx, side)
     profile_confirmation = int(zz.get("profile_confirmation") or 0)
+    if getattr(cfg, "STAGE62_MASTER_PROFILE_FOR_SIDE", True):
+        # Stage62 (F54-1): zigzag_scanner returns the profile consensus for ITS
+        # own side (event side or main side). Master may be judging the
+        # opposite side; then +1 «confirms ZigZag's SHORT» was paid as +4 to a
+        # LONG. Re-evaluate the same completed-swing profiles for Master's side.
+        import swing_profile
+        profile_confirmation = swing_profile.consensus(zz.get("swing_profiles") or {}, side)
     quality += 4 if profile_confirmation > 0 else 0
     quality += min(10, max(0, int(max(0.0, directed_gap) * 40)))
     # Correlated scanners count once per family. Independent families can add
