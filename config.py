@@ -2088,3 +2088,11 @@ STAGE63_NAV_CARD_FIELDS = True             # прогресс и режим ма
 STAGE64_MOVEMENT_FRESH_TARGETS = True      # цели TR H4/D1 и «встречный пул» — только не пройденные ценой экстремумы
 STAGE64_LIFECYCLE_SNAPSHOT_CLOCK = True    # сессия Lifecycle по времени снимка, а не по часам сервера (C62-1)
 STAGE64_LIFECYCLE_LATE_REASONS = True      # «движение уже растянуто» → СОПРОВОЖДЕНИЕ с русским текстом
+
+# Stage65 — раунд 11: ohlc_movement и контекстные кирпичики (07.12.2026)
+STAGE65_PROPULSION_DEPARTURE_RETEST = True # Propulsion: «ретест» только после ухода цены от блока (≥ PROPULSION_DEPARTURE_ATR); закрытие сквозь блок на ретесте = встречная реакция
+PROPULSION_DEPARTURE_ATR = 0.25            # ... на сколько ATR цена должна уйти за дальний край блока до ретеста
+STAGE65_IDM_FINAL_LEVEL = True             # IDM: только окончательный свинг ZigZag; уровень, пробитый закрытием, = BROKEN (нейтрально), а не «не снят» (−3)
+STAGE65_IRL_CURRENT_PRICE = True           # HTF IRL: расстояние и сторона от текущей цены (M15/H1), заполнение FVG проверяется и по H1 после закрытия H4/D1
+STAGE65_ERL_WICK_TAKEN = True              # ERL: цель, снятая тенью последней свечи, больше не «впереди»
+STAGE65_INSIDE_BAR_CLOSE_TIME = True       # Inside Bar: свежесть по времени ЗАКРЫТИЯ свечи события; внутри ТФ — самое новое событие

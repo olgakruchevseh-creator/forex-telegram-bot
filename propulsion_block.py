@@ -78,7 +78,14 @@ def _one_tf(by_tf: dict, tf: str, side: int) -> PropulsionContext | None:
         if age > max_age:
             continue
 
-        later = bars[i + 1:]
+        last = bars[-1]
+        departure_retest = bool(getattr(cfg, "STAGE65_PROPULSION_DEPARTURE_RETEST", True))
+        # Stage65: the last bar is the retest being judged; earlier bars only
+        # decide whether the zone is still valid. Before, the last bar was
+        # also in the invalidation scan, so a close through the block made
+        # the zone disappear and «opposite» was only reachable inside the
+        # 0.08 ATR buffer (48 of 4205 H1 states on the replay).
+        later = bars[i + 1:-1] if departure_retest else bars[i + 1:]
         if side > 0:
             invalid = any(c.close < low - invalid_buf for c in later)
         else:
@@ -86,8 +93,23 @@ def _one_tf(by_tf: dict, tf: str, side: int) -> PropulsionContext | None:
         if invalid:
             continue
 
-        last = bars[-1]
         touched = last.low <= high + touch_buf and last.high >= low - touch_buf
+        if departure_retest:
+            # A retest needs price to LEAVE the block first. The candle right
+            # after the block nearly always overlaps its body, so «retest
+            # confirmed» was just the next continuation candle: 1565 of 1884
+            # aligned H1 states (83%) had age 1.
+            depart = av * float(getattr(cfg, "PROPULSION_DEPARTURE_ATR", 0.25))
+            if side > 0:
+                departed = any(c.low > high + depart for c in later)
+            else:
+                departed = any(c.high < low - depart for c in later)
+            touched = touched and departed
+            if not departed:
+                # No retest yet: a close through the block now simply breaks it.
+                broke = (last.close < low - invalid_buf) if side > 0 else (last.close > high + invalid_buf)
+                if broke:
+                    continue
         if side > 0:
             aligned = touched and last.close > high and last.close > last.open
             opposite = touched and last.close < low and last.close < last.open
@@ -95,6 +117,9 @@ def _one_tf(by_tf: dict, tf: str, side: int) -> PropulsionContext | None:
             aligned = touched and last.close < low and last.close < last.open
             opposite = touched and last.close > high and last.close > last.open
 
+        if departure_retest and not opposite and (
+                (last.close < low - invalid_buf) if side > 0 else (last.close > high + invalid_buf)):
+            continue
         state = 1 if aligned else (-1 if opposite else 0)
         score = 1 + (3 if aligned else (2 if opposite else 0)) + (1 if tf == "H1" else 0)
         candidates.append((state, score, -age, low, high, age))

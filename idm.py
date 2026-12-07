@@ -22,6 +22,7 @@ class IDMContext:
     distance_atr: float
     swept: bool
     liquidity_scope: str = "INTERNAL"  # IDM is inducement/internal liquidity, never a second external-pool vote
+    state: str = ""  # Stage65: SWEPT_RECLAIMED / BROKEN / UNTOUCHED
 
 
 def _bars(by_tf: dict, tf: str, minutes: int) -> list[Candle]:
@@ -38,6 +39,12 @@ def _candidate_level(bars: list[Candle], tf: str, side: int):
     # buy-side liquidity above price. Prefer the nearest recent confirmed swing.
     wanted = "low" if side > 0 else "high"
     points = [s for s in swings[-8:] if s.kind == wanted]
+    if getattr(cfg, "STAGE65_IDM_FINAL_LEVEL", True):
+        # Stage65: the newest ZigZag swing is still extendable (final=False):
+        # it is the current extreme, not a confirmed inducement. It was the
+        # chosen level in 50% of calls (always for the side whose kind
+        # matches the last swing) and repainted with every new extreme.
+        points = [s for s in points if getattr(s, "final", True)]
     return points[-1] if points else None
 
 
@@ -64,6 +71,30 @@ def analyze_symbol(symbol: str, by_tf: dict, candidate_side: int) -> IDMContext 
             swept = any(c.high > level and c.close < level for c in after)
             raw_dist = max(0.0, level - current.close)
         dist = raw_dist / a
+        if getattr(cfg, "STAGE65_IDM_FINAL_LEVEL", True):
+            # Stage65: lifecycle of the level. Price closed beyond it and is
+            # still there = BROKEN, not an unswept inducement and not a
+            # reclaim. Before, a broken level gave distance 0 → «близкий
+            # inducement ещё не снят» (−3 in Master): 3102 of 3104 such
+            # penalties on the replay were breaks; an older wick-reclaim
+            # followed by a break still counted +1.
+            def _beyond(c):
+                return (c.close < level) if candidate_side > 0 else (c.close > level)
+            touched = any((c.low < level) if candidate_side > 0 else (c.high > level) for c in after)
+            if after and _beyond(after[-1]):
+                state = "BROKEN"            # price now sits beyond the level
+            elif swept:
+                state = "SWEPT_RECLAIMED"   # a wick took it and the bar closed back
+            elif touched:
+                state = "BROKEN"            # closed through earlier; a return is not a sweep
+            else:
+                state = "UNTOUCHED"
+            if state == "SWEPT_RECLAIMED":
+                return IDMContext(1, tf, point.kind, level, dist, True, state=state)
+            if state == "BROKEN":
+                return IDMContext(0, tf, point.kind, level, dist, False, state=state)
+            near = float(getattr(cfg, "IDM_NEAR_ATR", 1.25))
+            return IDMContext(-1 if dist <= near else 0, tf, point.kind, level, dist, False, state=state)
         if swept:
             return IDMContext(1, tf, point.kind, level, dist, True)
         near = float(getattr(cfg, "IDM_NEAR_ATR", 1.25))
@@ -76,7 +107,9 @@ def describe(ctx: IDMContext | None) -> str:
     if ctx is None:
         return "IDM: подтверждённый inducement не определён"
     label = "минимум" if ctx.kind == "low" else "максимум"
-    if ctx.alignment > 0:
+    if ctx.state == "BROKEN":
+        state = "уровень пробит закрытием — inducement уже не работает"
+    elif ctx.alignment > 0:
         state = "ликвидность снята и возвращена — подтверждает вход"
     elif ctx.alignment < 0:
         state = "близкий inducement ещё не снят — риск преждевременного входа"

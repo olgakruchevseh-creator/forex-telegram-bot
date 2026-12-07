@@ -20,8 +20,15 @@ def analyze_symbol(symbol, by_tf, side):
         dist=(target-last.close)/a if side>0 else (last.close-target)/a
         # Positive distance means external liquidity is still ahead of candidate direction.
         align=1 if dist>0 else (-1 if dist < -float(getattr(cfg,"ERL_OVERSHOOT_ATR",0.20)) else 0)
-        score=(2 if tf=="H4" else 1)+(2 if 0 < dist <= 4 else 0)
         reason="внешняя ликвидность остаётся целью" if align>0 else ("внешняя цель уже пройдена" if align<0 else "цена у внешней границы")
+        # Stage65: the target is the extreme of the bars BEFORE the last one;
+        # the last bar's wick could already have taken it and closed back
+        # (5% of H1 / 2% of H4 «цель впереди» on the replay). Taken = not ahead.
+        taken=(last.high>=target) if side>0 else (last.low<=target)
+        if getattr(cfg,"STAGE65_ERL_WICK_TAKEN",True) and align>0 and taken:
+            align=0; reason="внешняя ликвидность снята тенью последней свечи"
+        open_route=(align>0) if getattr(cfg,"STAGE65_ERL_WICK_TAKEN",True) else True
+        score=(2 if tf=="H4" else 1)+(2 if open_route and 0 < dist <= 4 else 0)
         out.append(ERLContext(align,score,tf,target,dist,reason))
     return max(out,key=lambda x:x.score) if out else None
 def describe(c):

@@ -85,6 +85,12 @@
 | F64-3 | Stage64 | trade_lifecycle.evaluate, master_direction (вызов) | C62-1: сессия Lifecycle по времени снимка now_utc, а не по часам сервера (Master передавал datetime.now). Вживую одно и то же, в реплее/бэкфилле сессия была от текущего времени | — | ЗАКРЫТО |
 | F64-4 | Stage64 | trade_lifecycle.evaluate / _REASON_RU | причины early_entry_check «fresh_impulse_already_extended» / «multi_bar_move_already_extended» шли в журнал как НАБЛЮДЕНИЕ с английским кодом в тексте; это «направление живо, вход поздний» → СОПРОВОЖДЕНИЕ, текст по-русски; добавлен текст «small_route» | decision_journal (trade_lifecycle_status/reason) | ЗАКРЫТО |
 
+| F65-1 | Stage65 | propulsion_block._one_tf | «ретест подтвердил продолжение» был следующей свечой после блока (она почти всегда перекрывает тело блока): 1565 из 1884 H1-состояний +1 (83%) имели возраст 1. Теперь ретест только после ухода цены за дальний край блока на ≥ 0.25 ATR; последняя свеча больше не участвует в проверке отмены, поэтому закрытие сквозь блок на ретесте = встречная реакция (−1), а не исчезновение зоны. Реплей 4×160 дней: H1 +1 1884 → 100, −1 48 → 168 (из ~4200) | master_direction (только −1 → −4), echo_projection (+1 = голос structure/LTF) | ЗАКРЫТО: Master читает только alignment<0; echo теряет ложный голос «structure» |
+| F65-2 | Stage65 | idm._candidate_level / analyze_symbol (новое поле state) | уровнем IDM был формирующийся свинг ZigZag (final=False) в 50% вызовов — текущий экстремум, перерисовывается; уровень, пробитый закрытием, давал расстояние 0 → «близкий inducement не снят» (−3 в Master). Теперь только окончательный свинг; цена за уровнем = BROKEN (0), wick+возврат = SWEPT_RECLAIMED (+1), иначе UNTOUCHED. Реплей: −1 3104 → 277, +1 968 → 1956 из 10040 | master_direction (−3), ict_liquidity_route (idm_ok / conflict), continuation_liquidity_context (форма IDM), next_pivot_projection, echo_projection | ЗАКРЫТО: все читают только alignment (или «не None»); ict_liquidity_route — см. C65-4 |
+| F65-3 | Stage65 | htf_irl.analyze_symbol (+ _ltf_after) | расстояние и сторона IRL мерились от закрытия последней H4 (до 4 ч) / D1 (до суток), а FVG, уже заполненный H1-свечами после неё, считался свежим. Теперь цена — последняя закрытая M15/H1 (как liquidity_context, Stage62), заполнение — и по H1 после закрытия H4/D1. Реплей: alignment другой в 31% вызовов | liquidity_context (маршрут IRL→ERL — теперь та же цена), master_direction (текст), briefing (голос dealing range), echo_projection (SMC-zone) | ЗАКРЫТО |
+| F65-4 | Stage65 | erl.analyze_symbol | цель = экстремум свечей ДО последней; если тень последней свечи уже сняла её и закрытие вернулось, цель оставалась «впереди» (+1, бонус +2 к выбору ТФ): 5% H1 / 2% H4 таких случаев. Теперь 0 «снята тенью последней свечи» | next_pivot_projection, briefing, echo_projection | ЗАКРЫТО |
+| F65-5 | Stage65 | inside_bar_context._scan_tf / analyze_symbol | свежесть сравнивалась по времени ОТКРЫТИЯ свечи события: H4 и M5, закрывшиеся в одну минуту, различались на 3 ч 55 мин, выигрывала M5; внутри ТФ старая Mother Bar с большим числом inside-баров побеждала более новую. Теперь — по времени закрытия, внутри ТФ — самое новое событие | killer_engine (COMPRESSION −1/−3, correlated ±2), market_state | ЗАКРЫТО |
+
 ## Найдено, не исправлено (ждёт реплея на журнале)
 
 | ID | Где | Суть | Затронет |
@@ -147,6 +153,15 @@
 | C64-3 | trade_lifecycle.evaluate | SURPRISE_WITH сразу после релиза (0–30 мин) разрешает новый вход; активный маршрут той же пары в ОБРАТНУЮ сторону не мешает новому входу. Политика, не расчёт — решать по журналу | Navigator/Master |
 | C64-4 | trade_lifecycle.evaluate (session) | фаза сессии оценивается уже по 2 закрытым H1 (Азия 00–02 → «НАКОПЛЕНИЕ» почти всегда); правило «накопление/баланс → наблюдение» не действует для Европы, действует для Азии и Америки. Политика | новые входы Master/Navigator |
 
+| C65-1 | exhaustion_engine | ATR для Giant Exhaustion включает саму гигантскую свечу и следующую; порог 1.55 ATR фактически выше на ~5–7% | killer_trap_guard, market_state (−6 в Master) |
+| C65-2 | displacement.detect | поле follow_through = «предыдущая свеча той же стороны», а комментарий обещает отсекать повторный импульс — код не отсекает; поле никто не читает | — |
+| C65-3 | ohlc_movement.early_entry_check | travel ≤ 0.40 ATR включает и сильно отрицательный ход (цена далеко за началом импульса против стороны) — пропуск верный, но метка «retest_of_origin» неточная. В остальном модуль ошибок расчёта не содержит | только метка журнала |
+| C65-4 | ict_liquidity_route | ROUTE_CONFLICT в 75% синтетических снимков (в основном Premium/Discount против стороны и остаток ERL LOW), READY — 0.3%: штраф −3 в Master почти постоянный. Политика, решать по журналу | Master (−3), Killer |
+| C65-5 | imd | называется «Intermarket Divergence», но это большинство USD по пирам; последние свечи пиров не сверяются по времени (у SMT это сделано в Stage32) | Master (±4) |
+| C65-6 | auction_context | берётся ближайший пул по расстоянию независимо от того, когда он снят/возвращён: статус reclaimed старого пула даёт REJECTION_RECLAIM сейчас | Master/Killer (±2) |
+| C65-7 | inside_bar_context | подтверждённое событие живёт до 8 свечей ТФ (H4 — 32 ч, D1 — 8 дней) без проверки, не вернулась ли цена сквозь Mother Bar | Killer (±2) |
+| C65-8 | candle_context.analyze_symbol | direction=0 читается как SHORT (`1 if >0 else -1`); все нынешние вызовы передают ±1 | — |
+
 ## Раунды
 
 | № | Модули | Статус |
@@ -164,3 +179,4 @@
 | 8 | master_direction, killer_engine (+ перепроверка F53-1, F54-1, F59-5, F59-6; затронуты demand_supply_context, liquidity_context, path_quality_context) | Stage62 |
 | 9 | signal_navigator, signal_release_guard (+ signal_contract, pattern_entry_m15 — общий парсер отмены; signal_journal — совместимость) | Stage63 |
 | 10 | movement_progress, trade_lifecycle (+ signal_navigator: лестница целей и «встречный пул»; master_direction: часы Lifecycle; закрыт C62-1) | Stage64 |
+| 11 | ohlc_movement, displacement, erl, premium_discount, htf_irl, idm, imd, exhaustion_engine, candle_context, inside_bar_context, ltf_confirmation, decision_quality_context, market_state, auction_context, direction_consistency, propulsion_block, divergence_context, weekly_bias_context | Stage65 |

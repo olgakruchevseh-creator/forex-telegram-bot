@@ -23,6 +23,35 @@ _MINUTES={"H4":240,"D1":1440}
 def _bars(by_tf, tf):
     return closed_candles((by_tf or {}).get(tf) or [], _MINUTES[tf])
 
+def _ltf_after(by_tf, htf_bar, tf):
+    """Stage65: current price and closed H1 bars after the last closed HTF bar.
+
+    The last closed H4 may be 4 h old (D1 — up to a day): distance and side
+    of the IRL were measured from that stale close and an FVG already filled
+    by later H1 bars still looked «fresh». Same reference as
+    liquidity_context._current_price (Stage62): latest closed M15, else H1.
+    """
+    from datetime import timedelta
+    from stage27a_event_integrity import _parse
+    opened = _parse(getattr(htf_bar, "dt", ""))
+    closed_at = opened + timedelta(minutes=_MINUTES[tf]) if opened else None
+    price = float(htf_bar.close)
+    for ltf, mins in (("M15", 15), ("H1", 60)):
+        xs = closed_candles((by_tf or {}).get(ltf) or [], mins)
+        if not xs:
+            continue
+        ref = _parse(xs[-1].dt)
+        if opened is None or ref is None or ref >= opened:
+            price = float(xs[-1].close)
+            break
+    h1_after = []
+    if closed_at is not None:
+        for c in closed_candles((by_tf or {}).get("H1") or [], 60):
+            t = _parse(c.dt)
+            if t is not None and t >= closed_at:
+                h1_after.append(c)
+    return price, h1_after
+
 def _fresh_fvgs(bars:list[Candle]):
     out=[]
     for i in range(2,len(bars)):
@@ -41,9 +70,11 @@ def analyze_symbol(symbol:str, by_tf:dict, candidate_side:int)->IRLContext|None:
         if av<=0: continue
         dealing_high=max(c.high for c in bars[-20:]); dealing_low=min(c.low for c in bars[-20:])
         if (dealing_high-dealing_low)/av < float(getattr(cfg,"HTF_IRL_MIN_RANGE_ATR",1.5)): continue
-        px=bars[-1].close; choices=[]
+        px=bars[-1].close; choices=[]; ltf_later=[]
+        if getattr(cfg,"STAGE65_IRL_CURRENT_PRICE",True):
+            px,ltf_later=_ltf_after(by_tf,bars[-1],tf)
         for i,kind,lo,hi in _fresh_fvgs(bars):
-            later=bars[i+1:]
+            later=bars[i+1:]+ltf_later
             # Filled gaps are no longer IRL targets.
             filled=any(c.low<=lo if kind=="bullish" else c.high>=hi for c in later)
             if filled: continue

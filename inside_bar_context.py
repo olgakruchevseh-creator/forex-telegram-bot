@@ -6,6 +6,8 @@ back inside is classified as a directional *context* event. Downstream trade
 logic still owns structure/MSS/BOS, zone reaction, OHLC and late-entry guards.
 """
 from dataclasses import dataclass, asdict
+from datetime import datetime, timedelta, timezone
+import config as cfg
 from analysis import atr, closed_candles
 
 _TF_MIN={"D1":1440,"H4":240,"H1":60,"M15":15,"M5":5}
@@ -66,7 +68,12 @@ def _scan_tf(bars,tf):
             else:
                 reason="выход не подтверждён закрытием; остаётся compression context"
         ctx=InsideBarContext(tf,state,direction,mother.high,mother.low,round(ratio,2) if ratio is not None else None,count,count>=2,confirmed,reason,event_dt=(b[j].dt if j<len(b) else b[-1].dt))
-        rank=(1 if ctx.confirmed else 0,count,i)
+        if getattr(cfg,"STAGE65_INSIDE_BAR_CLOSE_TIME",True):
+            # Stage65: «freshest» really means the newest event. The old rank
+            # preferred more inside bars, so an older Mother Bar beat a newer one.
+            rank=(1 if ctx.confirmed else 0,min(j,len(b)-1),count)
+        else:
+            rank=(1 if ctx.confirmed else 0,count,i)
         if best is None or rank>best[0]: best=(rank,ctx)
     return best[1] if best else None
 
@@ -81,7 +88,21 @@ def analyze_symbol(symbol,by_tf,direction=0):
     pool=confirmed or found
     # Freshness wins. TF is only a tie-breaker, never a reason to return an older event.
     priority={"H4":5,"H1":4,"M15":3,"M5":2,"D1":1}
+    if getattr(cfg,"STAGE65_INSIDE_BAR_CLOSE_TIME",True):
+        # Stage65: compare when the event bar CLOSED. Bar dt is the OPEN time,
+        # so an H4 and an M5 that close at the same minute differed by 3h55m
+        # and M5 «won» (M5 was chosen in 55% of scans, H4 in 6%).
+        return max(pool,key=lambda c:(_close_key(c),priority.get(c.timeframe,0)))
     return max(pool,key=lambda c:(str(c.event_dt or ""),priority.get(c.timeframe,0)))
+
+def _close_key(ctx):
+    raw=str(ctx.event_dt or "").strip().replace("Z","+00:00")
+    try:
+        t=datetime.fromisoformat(raw)
+    except (ValueError,TypeError):
+        return datetime.min.replace(tzinfo=timezone.utc)
+    t=t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t.astimezone(timezone.utc)
+    return t+timedelta(minutes=_TF_MIN.get(ctx.timeframe,0))
 
 def score_delta(ctx,direction:int)->int:
     """Tiny bounded context adjustment; never an independent confirmation family."""
