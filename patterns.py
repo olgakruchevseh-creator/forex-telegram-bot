@@ -251,14 +251,29 @@ def candlestick_patterns(tf: str, bars: list[Candle]) -> list[Pattern]:
 
     body_sequence_ok = (_opens_within_previous_body(a, b)
                         and _opens_within_previous_body(b, c))
+
+    def _three_line(x: Candle, y: Candle, z: Candle, bull: bool) -> bool:
+        if not (_opens_within_previous_body(x, y) and _opens_within_previous_body(y, z)):
+            return False
+        if not all((_bull(q) if bull else _bear(q)) for q in (x, y, z)):
+            return False
+        ordered = (x.close < y.close < z.close) if bull else (x.close > y.close > z.close)
+        return ordered and min(_body(q) / max(_range(q), 1e-12) for q in (x, y, z)) >= .55
+
+    # Stage60: three soldiers/crows is ONE three-candle unit.  A 4th candle of
+    # the same advance made (prev, a, b, c) a «new» pattern one bar later — a
+    # second card for the same move (16 of 65 H1 soldiers on the replay).
+    first_only = bool(getattr(cfg, "STAGE60_PATTERN_SOLDIERS_FIRST_ONLY", True)) and len(bars) >= 9
+    soldiers_prev = first_only and _three_line(bars[-4], a, b, True) and _prior(4)[1]
+    crows_prev = first_only and _three_line(bars[-4], a, b, False) and _prior(4)[2]
     # Classical reversals (Nison): soldiers after a decline, crows after a rally.
-    if (fell_before and body_sequence_ok and all(_bull(x) for x in (a, b, c))
+    if (fell_before and not soldiers_prev and body_sequence_ok and all(_bull(x) for x in (a, b, c))
             and a.close < b.close < c.close
             and min(_body(x) / _range(x) for x in (a, b, c)) >= .55):
         add("Три белых солдата", "LONG", 86, 82,
             "Три сильные бычьи свечи: открытия внутри предыдущих тел, закрытия последовательно выше.",
             min(a.low, b.low, c.low), .8)
-    if (rose_before and body_sequence_ok and all(_bear(x) for x in (a, b, c))
+    if (rose_before and not crows_prev and body_sequence_ok and all(_bear(x) for x in (a, b, c))
             and a.close > b.close > c.close
             and min(_body(x) / _range(x) for x in (a, b, c)) >= .55):
         add("Три чёрные вороны", "SHORT", 86, 82,
@@ -429,8 +444,14 @@ def structural_patterns(tf: str, bars: list[Candle]) -> list[Pattern]:
     # the closed candle must clear the level by an ATR buffer.
     from analysis import swing_character
     prior_structure = swing_character(bars[:-1], tf)
-    allow_bull_bos = prior_structure is None or bool(prior_structure.get("prior_bullish"))
-    allow_bear_bos = prior_structure is None or bool(prior_structure.get("prior_bearish"))
+    # Stage60 (П3 Stage44): with no established HH/HL or LH/LL (fewer than two
+    # swing highs/lows) a break is not «continuation of the structure», and the
+    # old rule released it in BOTH directions.  It stays internal now.
+    unknown_ok = not getattr(cfg, "STAGE60_PATTERN_BOS_REQUIRES_STRUCTURE", True)
+    allow_bull_bos = (unknown_ok if prior_structure is None
+                      else bool(prior_structure.get("prior_bullish")))
+    allow_bear_bos = (unknown_ok if prior_structure is None
+                      else bool(prior_structure.get("prior_bearish")))
     # "Впервые" means: no close beyond this level since the pivot was formed.
     if allow_bull_bos and highs:
         level_i, level = highs[-1]
@@ -1089,6 +1110,10 @@ def _strength_confirms(symbol: str, side: str, strength: dict[str, float]) -> bo
         base, quote = symbol.split("/")
         gap = float(strength[base]) - float(strength[quote])
     except (KeyError, TypeError, ValueError):
+        # Stage60 (П2 Stage44): «no strength data» was indistinguishable from
+        # «strength against» — the harmonic vanished without a log line.
+        log.warning("PATTERN_HARMONIC_NO_STRENGTH pair=%s side=%s have=%d",
+                    symbol, side, len(strength or {}))
         return False
     minimum = float(getattr(cfg, "HARMONIC_MIN_STRENGTH_GAP", .05))
     return gap >= minimum if side == "LONG" else gap <= -minimum
@@ -1141,7 +1166,7 @@ def harmonic_confirmation(symbol: str, side: str, by_tf: dict, strength: dict[st
     if not _strength_confirms(symbol, side, strength):
         return False
     h1 = closed_candles(by_tf.get("H1") or [], TF_MINUTES["H1"])
-    d_open = _harmonic_d_open(pattern) if getattr(cfg, "HARMONIC_CONFIRM_FROM_D", False) else None
+    d_open = _harmonic_d_open(pattern) if getattr(cfg, "HARMONIC_CONFIRM_FROM_D", True) else None
     if d_open is not None:
         opens = [_parse_utc(bar.dt) for bar in h1]
         first_i = next((i for i, opened in enumerate(opens)
@@ -1360,6 +1385,14 @@ def senior_figure_state(pattern: Pattern, by_tf: dict) -> dict:
     if (tf not in _STAGE30_HTF_ORDER or pattern.name in CANDLE_PATTERN_NAMES
             or pattern.side not in ("LONG", "SHORT")):
         return {"active": False, "reason": "unsupported_pattern"}
+    # Stage60: a harmonic is a reaction at D, not a breakout figure with a
+    # measured move.  _pattern_origin() returns D itself for it, so the state
+    # fell back to an invented ±1 ATR target/invalidation, and the replayed
+    # pool also contained harmonics that never passed harmonic_confirmation()
+    # (H1 break + strength) — the card could be relabelled «ОТКАТ» by them.
+    if (pattern.name.startswith("Гармонический")
+            and getattr(cfg, "STAGE60_PATTERN_HARMONIC_NOT_SENIOR", True)):
+        return {"active": False, "reason": "harmonic_reaction_not_figure"}
     bars = closed_candles(by_tf.get(tf) or [], TF_MINUTES[tf])
     if not bars or not _validated_ohlc(bars):
         return {"active": False, "reason": "missing_closed_data"}
@@ -1384,7 +1417,8 @@ def senior_figure_state(pattern: Pattern, by_tf: dict) -> dict:
         # The original geometry cannot be recovered reliably: conservative
         # ATR fallback from the same confirming TF, never from current H1.
         origin = level - direction * av
-    measured = max(abs(level - origin), av * .45)
+    card_height = _measured_height(pattern, bars[:idx + 1])
+    measured = max(card_height if card_height is not None else abs(level - origin), av * .45)
     target = level + direction * measured
     later = bars[idx + 1:]
     if any((float(bar.close) - origin) * direction < 0 for bar in later):
@@ -1550,6 +1584,9 @@ def _residual_potential(pattern: Pattern, by_tf: dict) -> dict:
     current = float(bars[-1].close)
     direction = 1 if pattern.side == "LONG" else -1
     measured = abs(trigger - origin)
+    card_height = _measured_height(pattern, bars[:confirmation_i + 1])
+    if card_height is not None:
+        measured = card_height
     if measured < av * .45:
         measured = av * .45
     realized = max(0.0, (current - trigger) * direction)
@@ -1689,32 +1726,29 @@ def _chart_geometry_anchors(pattern: Pattern, bars: list[Candle]) -> list[tuple[
     return []
 
 
-def _measured_figure_card_line(symbol: str, pattern: Pattern, by_tf: dict | None) -> str:
-    """Export the detector's original geometry; NEVER synthesize it from ZigZag.
+_MEASURED_FIGURES = {"Двойная вершина", "Двойное дно", "Голова и плечи",
+                     "Перевёрнутая голова и плечи"}
 
-    For H&S the neckline is sloping: ``pattern.level`` is its value on the
-    confirming close, not either individual shoulder low/high.
+
+def _figure_measurement(pattern: Pattern, bars: list[Candle]) -> dict | None:
+    """Detector geometry of DT/DB/H&S: far extreme, neck, measured height.
+
+    ``bars`` must end at the confirming close.  ONE definition for the card
+    («высота»), the late-entry guard and the senior-figure target (Stage60:
+    the last two used the right shoulder / second top as origin, so the
+    printed height and the guard's measured move differed).
     """
-    if pattern.name not in {"Двойная вершина", "Двойное дно", "Голова и плечи",
-                            "Перевёрнутая голова и плечи"}:
-        return ""
-    if not (by_tf and getattr(cfg, "STAGE27B_PATTERN_ANCHORS_FROM_CARD", True)):
-        return ""
-    tf = pattern.tf
-    bars = closed_candles(by_tf.get(tf) or [], TF_MINUTES[tf])
-    # Do not look forward into bars acquired after the detector's observation.
-    event_index = next((i for i, b in enumerate(bars) if str(b.dt) == str(pattern.dt)), -1)
-    if event_index < 0:
-        return ""
-    anchors = _chart_geometry_anchors(pattern, bars[:event_index + 1])
+    if pattern.name not in _MEASURED_FIGURES or not bars:
+        return None
+    anchors = _chart_geometry_anchors(pattern, bars)
     if pattern.name in {"Двойная вершина", "Двойное дно"}:
         if len(anchors) != 3 or [x[2] for x in anchors] != ["1", "шея", "2"]:
-            return ""
+            return None
         extreme = (max(anchors[0][1], anchors[2][1]) if pattern.side == "SHORT"
                    else min(anchors[0][1], anchors[2][1]))
     else:
         if len(anchors) != 5 or [x[2] for x in anchors] != ["ЛП", "Ш1", "Г", "Ш2", "ПП"]:
-            return ""
+            return None
         extreme = anchors[2][1]
     neck = float(pattern.level)
     # For a sloping H&S neckline the *vertical* distance is measured beneath
@@ -1726,14 +1760,46 @@ def _measured_figure_card_line(symbol: str, pattern: Pattern, by_tf: dict | None
         ih, _, _ = anchors[2]
         i2, v2, _ = anchors[3]
         if i1 >= ih or ih >= i2:
-            return ""
+            return None
         head_neck = v1 + (v2-v1) * (ih-i1)/(i2-i1)
     measuring_neck = head_neck if head_neck is not None else neck
     height = abs(measuring_neck - extreme)
     direction = 1 if pattern.side == "LONG" else -1
     if (not all(math.isfinite(v) and v > 0 for v in (neck, extreme, height, measuring_neck))
             or (measuring_neck - extreme) * direction <= 0):
+        return None
+    return {"extreme": float(extreme), "neck": neck, "height": float(height),
+            "head_neck": head_neck}
+
+
+def _measured_height(pattern: Pattern, bars: list[Candle]) -> float | None:
+    """Card height for DT/DB/H&S on the prefix ending at the confirming close."""
+    if not getattr(cfg, "STAGE60_PATTERN_MEASURED_HEIGHT_FROM_CARD", True):
+        return None
+    geo = _figure_measurement(pattern, bars)
+    return float(geo["height"]) if geo else None
+
+
+def _measured_figure_card_line(symbol: str, pattern: Pattern, by_tf: dict | None) -> str:
+    """Export the detector's original geometry; NEVER synthesize it from ZigZag.
+
+    For H&S the neckline is sloping: ``pattern.level`` is its value on the
+    confirming close, not either individual shoulder low/high.
+    """
+    if pattern.name not in _MEASURED_FIGURES:
         return ""
+    if not (by_tf and getattr(cfg, "STAGE27B_PATTERN_ANCHORS_FROM_CARD", True)):
+        return ""
+    tf = pattern.tf
+    bars = closed_candles(by_tf.get(tf) or [], TF_MINUTES[tf])
+    # Do not look forward into bars acquired after the detector's observation.
+    event_index = next((i for i, b in enumerate(bars) if str(b.dt) == str(pattern.dt)), -1)
+    if event_index < 0:
+        return ""
+    geo = _figure_measurement(pattern, bars[:event_index + 1])
+    if geo is None:
+        return ""
+    extreme, neck, height, head_neck = geo["extreme"], geo["neck"], geo["height"], geo["head_neck"]
     # Printed geometry is the source of truth for downstream Navigator.
     fmt = '.3f' if 'JPY' in symbol else '.5f'
     # Keep the original flat-neckline card exactly unchanged, so older parsers

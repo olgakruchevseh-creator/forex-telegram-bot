@@ -737,7 +737,7 @@ HARMONIC_CONFIRM_LOOKBACK = 8
 # почти всегда дальше 2 ATR от D и запрещено HARMONIC_MAX_REACTION_ATR.
 # Тело, ATR и сила валют не меняются. По умолчанию ВЫКЛЮЧЕНО: H1-гармоник
 # станет примерно в 15 раз больше (синтетика), сначала сравнить на истории.
-HARMONIC_CONFIRM_FROM_D = False
+HARMONIC_CONFIRM_FROM_D = True  # Stage60: было False — подтверждение по 8 H1 ДО D и запрет «>2 ATR от D» исключали друг друга (H1: 1 из 45 гармоник достижима; стало 12 из 45)
 
 RETEST_CHART_ENABLED = True
 ORDER_BLOCK_CHART_IMAGES_ENABLED = True
@@ -2045,3 +2045,10 @@ STAGE59_DS_FLIP_RETEST_AFTER_BREAK_CLOSE = True # Demand/Supply flip: первы
 STAGE59_DS_SPENT_FLIP_NOT_BLOCKING = True       # Demand/Supply: использованный/проваленный flip не скрывает свежую зону той же стороны
 STAGE59_DS_SPENT_FLIP_FALLTHROUGH = True        # ... и не возвращается как «актуальная зона», если свежей зоны на этом ТФ нет
 STAGE59_LIQUIDITY_NEAREST_DIRECTIONAL = True    # Liquidity map: «ближайший BSL» только выше цены, «ближайший SSL» только ниже (было по модулю расстояния)
+
+# ── Stage60 (07.12.2026): контрольный аудит Stage53–59 + раунд 6 (Patterns) ──
+STAGE60_SWEPT_CONTEXT_FRESH_POOL_ONLY = True    # Liquidity map → ICT route/Silver Bullet/Echo: пул, уже снятый ДО окна статуса, не «sweep» (как карточка Liquidity Sweep Stage59)
+STAGE60_PATTERN_BOS_REQUIRES_STRUCTURE = True   # Patterns: BOS только при установленной HH/HL или LH/LL; без структуры пробой не выпускается в обе стороны
+STAGE60_PATTERN_SOLDIERS_FIRST_ONLY = True      # Patterns: «Три солдата/вороны» — одна карточка на движение; 4-я свеча той же серии не даёт новую фигуру
+STAGE60_PATTERN_MEASURED_HEIGHT_FROM_CARD = True  # Patterns: поздний вход и цель старшей фигуры считают ту же высоту, что карточка (шея→голова/дальняя вершина)
+STAGE60_PATTERN_HARMONIC_NOT_SENIOR = True      # Patterns: гармоника не «старшая фигура» (у неё нет измеренной цели; раньше подставлялось ±1 ATR)

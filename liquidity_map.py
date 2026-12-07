@@ -187,10 +187,57 @@ def nearest(symbol,by_tf,side,include_invalid=False):
     return min(valid,key=lambda p:p.distance_atr,default=None)
 
 
+def _naive_utc(text):
+    from datetime import datetime, timezone
+    try:
+        d=datetime.fromisoformat(str(text or "").strip().replace("Z","+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return d.astimezone(timezone.utc).replace(tzinfo=None) if d.tzinfo is not None else d
+
+
+def _raided_before_status_window(pool,h1,window_open,buffer):
+    """Stage60: the pool was already traded through BEFORE the current status window.
+
+    Liquidity Sweep (Stage59) accepts only the FIRST raid of a pool.  The map
+    status, however, looks only at the last 16 M15, so a 2nd–nth poke of an
+    already raided high/low was still «swept/reclaimed» here and reached the
+    ICT route (SWEPT_RECLAIMED → READY), Silver Bullet and Echo: 42% of picks
+    on the replay.  Only H1 bars that opened at/after the pool's formation and
+    closed before the status window are read; pools without a formation time
+    (S/R zones) keep the old behaviour.
+    """
+    from datetime import timedelta
+    start=_naive_utc(getattr(pool,"formed_dt","") or "")
+    if start is None or window_open is None:
+        return False
+    upper=pool.zone_high if pool.zone_high is not None else pool.level
+    lower=pool.zone_low if pool.zone_low is not None else pool.level
+    for bar in h1:
+        opened=_naive_utc(bar.dt)
+        if opened is None or opened<start:
+            continue
+        if opened+timedelta(minutes=60)>window_open:
+            break
+        if pool.side=="BSL" and bar.high>upper+buffer:
+            return True
+        if pool.side=="SSL" and bar.low<lower-buffer:
+            return True
+    return False
+
+
 def swept_context(symbol,by_tf,direction):
     """For LONG seek swept/reclaimed SSL; for SHORT seek BSL."""
     side="SSL" if direction in (1,"LONG") else "BSL"
     hits=[p for p in build_map(symbol,by_tf) if p.side==side and p.status in ("swept","reclaimed")]
+    if hits and getattr(cfg,"STAGE60_SWEPT_CONTEXT_FRESH_POOL_ONLY",True):
+        h1=_bars(by_tf,"H1"); m15=_bars(by_tf,"M15")
+        look=int(getattr(cfg,"LIQUIDITY_MAP_STATUS_LOOKBACK_M15",16))
+        recent=m15[-look:] if m15 else []
+        window_open=_naive_utc(recent[0].dt) if recent else None
+        av=atr(h1,14) if len(h1)>=15 else 0.0
+        buffer=av*float(getattr(cfg,"LIQUIDITY_MIN_SWEEP_ATR",.08))
+        hits=[p for p in hits if not _raided_before_status_window(p,h1,window_open,buffer)]
     return max(hits,key=lambda p:(p.rank,-p.distance_atr),default=None)
 
 

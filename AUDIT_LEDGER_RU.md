@@ -49,6 +49,13 @@
 | F59-5 | Stage59 | liquidity_map.nearest | BSL только выше цены, SSL только ниже (16% / 13% снимков возвращали пул не с той стороны) | liquidity_context (ERL-цель, residual OPEN/LOW → score ±), ict_liquidity_route, continuation_liquidity_context | ОТКРЫТО: Master/Killer (раунд 8) |
 | F59-6 | Stage59 | demand_supply_context._flip_context | первый ретест flip-зоны — после закрытия пробойной свечи (94% «ретестов» были внутри неё → реальный ретест всегда CONSUMED). FLIP_CONFIRMED 18 → 14 (4 были реакцией внутри пробоя) | killer_engine, master_direction, continuation_liquidity_context (score ±2) | ЗАКРЫТО для continuation; Master/Killer — раунд 8 |
 | F59-7 | Stage59 | demand_supply_context.analyze_symbol | использованный/проваленный flip больше не возвращается и не скрывает свежую зону той же стороны | те же | ЗАКРЫТО |
+| F60-1 | Stage60 | liquidity_map.swept_context | контрольный аудит F59-4: карточка Liquidity Sweep брала только первое снятие пула, а swept_context (статус по последним 16 M15) — любое. 162 из 389 выборов (42%) были пулом, снятым ещё до окна статуса; стало 5 из 248 (остаток — граница окна). Теперь пул, пробитый H1 между образованием и окном статуса, не «sweep» | liquidity_context (sweep_side/reclaimed), ict_liquidity_route (SWEPT_RECLAIMED → READY → +Master), silver_bullet_ict, echo_projection | ОТКРЫТО: silver_bullet_ict, echo (их раунды) |
+| F60-2 | Stage60 | config.HARMONIC_CONFIRM_FROM_D False → True | П1 Stage44: подтверждение гармоники по 8 H1 ДО D и запрет «реакция > 2 ATR от D» исключали друг друга. Реплей 4×200 дней: достижимо H1 1 из 45 геометрий → 12 из 45; H4 без изменений (2 из 8) | patterns.process_market | ЗАКРЫТО |
+| F60-3 | Stage60 | patterns.structural_patterns (BOS) | П3 Stage44: без установленной структуры (swing_character=None) BOS выпускался в обе стороны; теперь не выпускается (H1: 6 из 268 BOS) | patterns_mtf, pattern_failure_context (видит structural) | ЗАКРЫТО |
+| F60-4 | Stage60 | patterns.candlestick_patterns | «Три солдата/вороны»: 4-я свеча той же серии давала вторую карточку через 1 бар (H1 16 из 65 солдат). Солдаты H1 65 → 49, вороны 51 → 44, H4 48 → 36, 37 → 32, повторов 0 | — | ЗАКРЫТО |
+| F60-5 | Stage60 | patterns._figure_measurement / _residual_potential / senior_figure_state | П5 Stage44: карточка печатала высоту шея→голова (дальняя вершина), а поздний вход и цель старшей фигуры мерили до правого плеча (второй вершины). Г&П: медиана расхождения ×1.6–1.8; двойные — 23 из 122 >15%. Теперь одна высота | navigator (читает высоту из карточки — не меняется), stage30b роль «ОТКАТ/СЛОМ» | ЗАКРЫТО |
+| F60-6 | Stage60 | patterns.senior_figure_state | П4 Stage44: гармоника была «старшей фигурой». _pattern_origin возвращал саму D → подставлялись выдуманные цель/отмена ±1 ATR; в пул попадали гармоники без H1-подтверждения и силы. Гармоника больше не старшая фигура | patterns_mtf (витрина брифинга), stage30b_card_role | ЗАКРЫТО |
+| F60-7 | Stage60 | patterns._strength_confirms | П2 Stage44: нет данных силы = лог PATTERN_HARMONIC_NO_STRENGTH (раньше молча как «сила против») | — | ЗАКРЫТО |
 
 ## Найдено, не исправлено (ждёт реплея на журнале)
 
@@ -85,6 +92,11 @@
 | C59-3 | liquidity_sweep.liquidity_levels | не вызывается ни одним модулем; помечает формирующийся свинг H4 как «подтверждённый экстремум» | — |
 | C59-4 | demand_supply_context._candidate | зона не проверяется на свежесть: реакция на 2-е…n-е касание в пределах 12 баров поиска засчитывается как на первое | D/S (±2) |
 | C59-5 | zigzag_scanner (строки «Последний максимум/минимум», extrema) | показывают формирующийся свинг; это текущий экстремум, не подтверждённый — только текст | — |
+| C60-1 | patterns._chart_figure | П6 Stage44: «плоская» граница = наклон ≤0.015 ATR на свечу; за окно H1 (60) это до 0.9 ATR, D1 (120) — 1.8 ATR. Сходимость меряется от фиксированных 18 баров. На синтетике фигур-пробоев почти нет (H1: 2 за 800 дней), поэтому порог не подобрать без живой истории | классификация прямоугольник/треугольник |
+| C60-2 | patterns._pattern_allowed | П7 Stage44: свечная фигура W1/D1 допускается по большинству D1/H4/H1 — младшие ТФ решают судьбу недельной свечи. Политика, не ошибка расчёта | свечи W1/D1 |
+| C60-3 | patterns._flag_pennant_patterns | П8: окна жёсткие (древко 7, консолидация 9), нет geometry_id; на синтетике 3–5 флагов на 800 дней | флаги/вымпелы |
+| C60-4 | patterns.structural_patterns | уровень BOS берётся из _pivots, а разрешение (структура) — из ZigZag swing_character: разные системы пивотов. Двойная вершина/дно не требует тела пробойной свечи в сторону (BOS, Г&П, фигуры требуют) | BOS, DT/DB |
+| C60-5 | pattern_failure_context | П10: провал ищется только среди structural (двойные, BOS, Г&П) | Killer/Navigator/Master (провал фигуры) |
 
 ## Раунды
 
@@ -97,3 +109,5 @@
 | 3 | математические слои 15, 26–45 (+ mathematical_consensus_bridge, проводка в signal_context) | Stage57 |
 | 4 | order_block, breaker_block, mitigation_block, bpr, imbalance, crt_candle_range, quasimodo_engine, po3_fvg_context (+ zone_reaction_confirmation) | Stage58 |
 | 5 | zigzag_scanner, liquidity_sweep, liquidity_map, liquidity_context, ict_liquidity_route, demand_supply_context, structure_context, continuation_liquidity_context, manipulation_leg_projection, swing_profile (F54-1) | Stage59 |
+| контроль | повторная проверка Stage53–59: все 36 флагов STAGE53–59 на месте и читаются своими модулями; 2255 тестов; перепроверка F59-4 в соседних модулях → F60-1 | Stage60 |
+| 6 | patterns (свечи, структура, фигуры, 1-2-3, гармоники, старшая фигура, поздний вход), patterns_mtf; pattern_entry_m15 — в раунде 0 | Stage60 |
