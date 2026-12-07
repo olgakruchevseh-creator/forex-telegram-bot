@@ -550,7 +550,12 @@ def analyze_symbol(
             life = trade_lifecycle.evaluate(
                 symbol, side, by_tf, events or [], now_utc,
                 regime_name=getattr(regime_ctx, "name", "") if regime_ctx else "",
-                now_local=datetime.now(local_tz),
+                # Stage64 (C62-1): the session clock follows the snapshot
+                # time, not the host clock (identical live, correct in replay).
+                now_local=(now_utc.astimezone(local_tz)
+                           if getattr(cfg, "STAGE64_LIFECYCLE_SNAPSHOT_CLOCK", True)
+                           and now_utc is not None and now_utc.tzinfo is not None
+                           else datetime.now(local_tz)),
             )
         except Exception:
             log.exception("TRADE_LIFECYCLE_MASTER %s", symbol)

@@ -2083,3 +2083,8 @@ STAGE63_GUARD_SHARED_INVALIDATION = True   # Release Guard читает «Отм
 STAGE63_NAV_SHARED_INVALIDATION = True     # Navigator: стоп модуля → край зоны → ключевой уровень
 STAGE63_NAV_PIVOT_MIN_TR1 = True           # Next Pivot ближе NAVIGATOR_MIN_TR1_ATR не становится TR1
 STAGE63_NAV_CARD_FIELDS = True             # прогресс и режим маршрута читаются из карточки правильно
+
+# Stage64 — раунд 10: movement_progress / trade_lifecycle (07.12.2026)
+STAGE64_MOVEMENT_FRESH_TARGETS = True      # цели TR H4/D1 и «встречный пул» — только не пройденные ценой экстремумы
+STAGE64_LIFECYCLE_SNAPSHOT_CLOCK = True    # сессия Lifecycle по времени снимка, а не по часам сервера (C62-1)
+STAGE64_LIFECYCLE_LATE_REASONS = True      # «движение уже растянуто» → СОПРОВОЖДЕНИЕ с русским текстом

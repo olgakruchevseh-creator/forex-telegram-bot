@@ -57,6 +57,11 @@ _REASON_RU = {
     "correlated_usd_exposure": "та же ставка на USD уже открыта в другой паре",
     "manage_active_route": "направление живо, новый вход не нужен",
     "watch_context_only": "контекст есть, готового входа нет",
+    # Stage64: reasons that ohlc_movement.early_entry_check passes through
+    # the significance gate; they used to be shown as raw English codes.
+    "fresh_impulse_already_extended": "свежий импульс уже растянут",
+    "multi_bar_move_already_extended": "многосвечное движение уже растянуто",
+    "small_route": "маршрут слишком короткий",
 }
 
 
@@ -256,6 +261,10 @@ def evaluate(
         side_i = int(side or 0)
         side_s = "LONG" if side_i > 0 else "SHORT" if side_i < 0 else ""
 
+    if (now_local is None and now_utc is not None and now_utc.tzinfo is not None
+            and getattr(cfg, "STAGE64_LIFECYCLE_SNAPSHOT_CLOCK", True)):
+        # Stage64 (C62-1): an explicit snapshot time also drives the session clock.
+        now_local = now_utc.astimezone(_LOCAL_TZ)
     now_utc = now_utc or datetime.now(timezone.utc)
     news_info = classify_news(symbol, side_i, events or [], now_utc)
     sess = session_character(symbol, by_tf or {}, now_local)
@@ -293,6 +302,10 @@ def evaluate(
         "late_after_impulse", "displacement_already_consumed",
         "stale_source", "short_horizon",
     }
+    if getattr(cfg, "STAGE64_LIFECYCLE_LATE_REASONS", True):
+        # Stage64: an already-extended move means «direction may live, the
+        # entry is late» exactly like late_after_impulse → MANAGE, not WATCH.
+        late_reasons |= {"fresh_impulse_already_extended", "multi_bar_move_already_extended"}
     if significance is not None and not sig_eligible and sig_reason in late_reasons:
         return Lifecycle(MANAGE, sig_reason, mode, sess["session"], sess["phase"], False, True, detail)
     if significance is not None and not sig_eligible and sig_reason == "confirmed_structural_reversal":

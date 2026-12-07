@@ -80,6 +80,11 @@
 | F63-5 | Stage63 | signal_navigator._route_with_next_pivot | Next Pivot «near» = до 0.55 ATR, шлюз значимости требует TR1 ≥ 0.60 ATR: Pivot-цель всегда отклоняла сигнал (insufficient_room_to_tr1), хотя контракт «Pivot никогда не veto». Синтетика: Pivot стал TR1 у 7 из 414 маршрутов, 6 из них отклонены. Теперь точка Pivot ближе NAVIGATOR_MIN_TR1_ATR целью не становится, строка Pivot в карточке остаётся | assess_new_signal_significance, build_source_companion, build_confirmed | ЗАКРЫТО |
 | F63-6 | Stage63 | signal_navigator._scenario_from_card / _route_progress_from_card | режим «ПОДТВЕРЖДЁННЫЙ ОТКАТ ПРОТИВ HTF/ОСНОВНОГО …» сохранялся как LOCAL; прогресс «Общий маршрут до TRn пройден» не читался (всегда 0) | build_source_companion (same_active) | ЗАКРЫТО |
 
+| F64-1 | Stage64 | movement_progress.analyze_progress / analyze_for_side (новые level_taken, _target_candidates) | цели TR1–TR3 — экстремумы H4/D1 впереди цены, но без проверки, проходила ли цена через них после образования: старый максимум, который позже перекрыл более высокий, оставался «ближайшей целью». Синтетика 6×160 дней: TR1 уже снятый пул в 748 из 1497 маршрутов (50%), хотя бы одна TR — в 942 (63%). Теперь только не пройденные экстремумы (по свечам того же ТФ и H1 после закрытия свечи свинга; равный максимум/минимум не считается снятым). Маршрутов 1497 → 1347 | signal_navigator (analyze_for_side/analyze_progress — маршрут карточки), signal_context | ЗАКРЫТО |
+| F64-2 | Stage64 | signal_navigator._trigger_route / _module_targets | та же лестница H4/D1 в маршруте модульного сигнала; «встречный пул» Liquidity Sweep / Daily High/Low брал ahead[0] — самый СТАРЫЙ свинг впереди (свинги идут по времени), а не ближайший, в том числе уже снятый. Теперь ближайший не пройденный | assess_new_signal_significance (TR1 ≥ 0.6 ATR), build_source_companion, signal_journal (цели) | ЗАКРЫТО |
+| F64-3 | Stage64 | trade_lifecycle.evaluate, master_direction (вызов) | C62-1: сессия Lifecycle по времени снимка now_utc, а не по часам сервера (Master передавал datetime.now). Вживую одно и то же, в реплее/бэкфилле сессия была от текущего времени | — | ЗАКРЫТО |
+| F64-4 | Stage64 | trade_lifecycle.evaluate / _REASON_RU | причины early_entry_check «fresh_impulse_already_extended» / «multi_bar_move_already_extended» шли в журнал как НАБЛЮДЕНИЕ с английским кодом в тексте; это «направление живо, вход поздний» → СОПРОВОЖДЕНИЕ, текст по-русски; добавлен текст «small_route» | decision_journal (trade_lifecycle_status/reason) | ЗАКРЫТО |
+
 ## Найдено, не исправлено (ждёт реплея на журнале)
 
 | ID | Где | Суть | Затронет |
@@ -126,7 +131,7 @@
 | C61-4 | pair_character_matrix | метки «ТРЕНДОВЫЙ/ВОЗВРАТНЫЙ» относительны истории самой пары (терцили): постоянно трендовая пара получит «ТРЕНДОВЫЙ» не чаще ≈1/3 времени. Это дизайн, но название метки читается как абсолютное | текст брифинга |
 | C61-5 | precision_entry._facts | sweep/displacement/structure определяются по подстрокам текста карточек («SWEEP», «ИМПУЛЬС», «BOS»…), а не по данным модулей | Precision Entry (±4/−2) |
 
-| C62-1 | master_direction → trade_lifecycle.evaluate | now_local = datetime.now() (часы), а now_utc — время снимка; вживую совпадает, в реплее/бэкфилле сессия считается по текущему времени | только реплей |
+| C62-1 | master_direction → trade_lifecycle.evaluate | now_local = datetime.now() (часы), а now_utc — время снимка; вживую совпадает, в реплее/бэкфилле сессия считается по текущему времени — ЗАКРЫТО F64-3 | только реплей |
 | C62-2 | killer_engine._tier_verdict | вычитание LTF-семейств и голосов M15/M5 идёт из уже обрезанного до 100 score | KILLER-3/4 только при score >100 |
 | C62-3 | killer_engine / master_direction | один и тот же снимок прогоняют Master, Killer и Navigator по 20–30 контекстов каждый (structure, liquidity, D/S, path…): ~3× повторных расчётов за H1. Не ошибка, но время Railway | производительность |
 
@@ -136,6 +141,11 @@
 | C63-4 | signal_release_guard.review | считает bias W1 и D1, но использует только H4/H1 | время Railway |
 | C63-5 | signal_navigator.remember_candidates | все незарегистрированные источники имеют метку «Другой модуль»: встречное событие одного удаляет кандидата другого | только неизвестные источники |
 | C63-6 | signal_navigator.build_source_companion / validate_final_trade_route | повторный источник того же маршрута почти всегда отклоняется как дубль (TR1 совпадает); если Next Pivot сдвинул TR1, карточка уходит, но mark_delivered сохраняет старые цели | редкий случай |
+
+| C64-1 | movement_progress.process_market / mark_delivered / format_message | отдельная карточка «НАВИГАТОР ДВИЖЕНИЯ» не вызывается ни одним модулем (bot.py её не планирует); живы только analyze_progress / analyze_for_side и помощники. Ветки IMPULSE и LOCAL в выборе min_gap одинаковые | — (мёртвый код) |
+| C64-2 | trade_lifecycle.classify_news | у PRE_EVENT и POST_DIRECTION_UNCONFIRMED одинаковый ранг 3: при двух событиях в окне побеждает последнее в списке; на вход не влияет (оба закрывают новый вход), меняется только статус ПАУЗА/НАБЛЮДЕНИЕ. Речь (speech) без Actual 30 мин после начала тоже подписана «до важного события» | только статус/текст |
+| C64-3 | trade_lifecycle.evaluate | SURPRISE_WITH сразу после релиза (0–30 мин) разрешает новый вход; активный маршрут той же пары в ОБРАТНУЮ сторону не мешает новому входу. Политика, не расчёт — решать по журналу | Navigator/Master |
+| C64-4 | trade_lifecycle.evaluate (session) | фаза сессии оценивается уже по 2 закрытым H1 (Азия 00–02 → «НАКОПЛЕНИЕ» почти всегда); правило «накопление/баланс → наблюдение» не действует для Европы, действует для Азии и Америки. Политика | новые входы Master/Navigator |
 
 ## Раунды
 
@@ -153,3 +163,4 @@
 | 7 | silver_bullet_ict, echo_projection (F60-1), pair_character_matrix (F54-2/4), amd_power_of_three (F53-2/3), pullback_regime, precision_entry, inducement (+ market_regime: 0.0-score) | Stage61 |
 | 8 | master_direction, killer_engine (+ перепроверка F53-1, F54-1, F59-5, F59-6; затронуты demand_supply_context, liquidity_context, path_quality_context) | Stage62 |
 | 9 | signal_navigator, signal_release_guard (+ signal_contract, pattern_entry_m15 — общий парсер отмены; signal_journal — совместимость) | Stage63 |
+| 10 | movement_progress, trade_lifecycle (+ signal_navigator: лестница целей и «встречный пул»; master_direction: часы Lifecycle; закрыт C62-1) | Stage64 |

@@ -348,6 +348,15 @@ def _module_targets(symbol: str, side: str, by_tf: dict, source_text: str, ancho
         _append_target(targets, explicit_tr1, f"TR1 источника {tf}", anchor, direction, tolerance)
     swings = movement_progress._swings(tf, bars)
     ahead = [s for s in swings if (s.kind == ("high" if direction > 0 else "low")) and (s.price - anchor) * direction > 0]
+    if movement_progress.fresh_targets_enabled():
+        # Stage64: «встречный пул» is the NEAREST pool ahead that price has not
+        # already traded through; swings are chronological, so ahead[0] was the
+        # oldest one, often far away or already swept.
+        tf_bars = bars if movement_progress._bars(by_tf, tf) else movement_progress._bars(by_tf, "H1")
+        tf_key = tf if movement_progress._bars(by_tf, tf) else "H1"
+        ahead = sorted((s for s in ahead
+                        if not movement_progress.level_taken(by_tf, tf_key, tf_bars, s, direction)),
+                       key=lambda s: abs(s.price - anchor))
     behind = [s for s in swings if (s.price - anchor) * direction < 0]
     if family == "Patterns" and key > 0:
         label = source_text.upper()
@@ -453,16 +462,11 @@ def _trigger_route(symbol: str, side: str, by_tf: dict, source_text: str) -> dic
     mode = movement_progress._movement_mode(
         direction, d1_view.bias if d1_view else 0, h4_view.bias if h4_view else 0, by_tf, symbol)
 
-    candidates = []
-    target_kind = "high" if direction > 0 else "low"
-    for tf in ("H4", "D1"):
-        bars = movement_progress._bars(by_tf, tf)
-        if len(bars) < 20:
-            continue
-        for swing in movement_progress._swings(tf, bars):
-            if swing.kind == target_kind and ((direction > 0 and swing.price > current) or
-                                               (direction < 0 and swing.price < current)):
-                candidates.append((abs(swing.price-current), float(swing.price), tf))
+    frames = [(tf, movement_progress._bars(by_tf, tf)) for tf in ("H4", "D1")]
+    # Stage64: the same senior ladder as movement_progress, without pools
+    # that price already traded through after they formed.
+    candidates = [(d, float(p), tf) for d, p, tf in movement_progress._target_candidates(
+        by_tf, [(tf, bars) for tf, bars in frames if len(bars) >= 20], direction, current)]
     candidates.sort(key=lambda item: item[0])
     targets = []
     # Navigator targets must be meaningfully separated. Very close structural

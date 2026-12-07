@@ -5,6 +5,7 @@ import json
 import hashlib
 import logging
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import config as cfg
@@ -50,6 +51,64 @@ def _swings(tf: str, bars: list[Candle]):
         float((getattr(cfg, "ZIGZAG_PCT", {'W1': 1.2, 'D1': 0.7, 'H4': 0.35, 'H1': 0.18, 'M15': 0.12, 'M5': 0.08}) or {}).get(tf, .18)),
         int(getattr(cfg, "ZIGZAG_MIN_BARS", 3)),
     )
+
+
+def _parse_dt(raw):
+    try:
+        x = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return x.replace(tzinfo=timezone.utc) if x.tzinfo is None else x.astimezone(timezone.utc)
+
+
+def level_taken(by_tf: dict | None, tf: str, bars: list[Candle], swing, direction: int) -> bool:
+    """Stage64: was a swing extreme already traded through after it formed?
+
+    A swing high that price later exceeded (a higher high in a later leg) is
+    a swept pool, not an open liquidity target, even after price falls back
+    below it.  Checked on the closed bars of the same timeframe after the
+    swing bar and on closed H1 bars that opened after that bar closed (they
+    cover the newest hours that the last closed H4/D1 does not yet include).
+    Equal highs/lows do not count as taken: the liquidity is still there.
+    """
+    price = float(swing.price)
+    index = getattr(swing, "index", None)
+    if not isinstance(index, int) or not 0 <= index < len(bars or []):
+        return False  # unknown position: never drop a level on missing data
+    beyond = (lambda value: value > price) if direction > 0 else (lambda value: value < price)
+    later = bars[index + 1:]
+    if any(beyond(b.high if direction > 0 else b.low) for b in later):
+        return True
+    opened = _parse_dt(bars[index].dt)
+    if opened is None or not by_tf:
+        return False
+    closed_at = opened + timedelta(minutes=TF_MINUTES.get(tf, 60))
+    for bar in closed_candles(by_tf.get("H1") or [], 60):
+        start = _parse_dt(bar.dt)
+        if start is not None and start >= closed_at and beyond(bar.high if direction > 0 else bar.low):
+            return True
+    return False
+
+
+def fresh_targets_enabled() -> bool:
+    return bool(getattr(cfg, "STAGE64_MOVEMENT_FRESH_TARGETS", True))
+
+
+def _target_candidates(by_tf: dict | None, frames, direction: int, current: float) -> list[tuple]:
+    """Senior H4/D1 extremes ahead of price that are still untaken pools."""
+    kind = "high" if direction > 0 else "low"
+    fresh = fresh_targets_enabled()
+    out = []
+    for tf, bars in frames:
+        for swing in _swings(tf, bars):
+            if swing.kind != kind:
+                continue
+            if not ((direction > 0 and swing.price > current) or (direction < 0 and swing.price < current)):
+                continue
+            if fresh and level_taken(by_tf, tf, bars, swing, direction):
+                continue
+            out.append((abs(swing.price-current), swing.price, tf))
+    return out
 
 
 def _strength_ok(symbol: str, side: str, strength: dict[str, float]) -> tuple[bool, float]:
@@ -113,14 +172,7 @@ def analyze_progress(symbol: str, by_tf: dict, strength: dict[str, float]) -> di
     av = atr(h1, 14)
     if av <= 0:
         return None
-    wanted_target = "high" if direction > 0 else "low"
-    candidates = []
-    for tf, bars in (("H4", h4), ("D1", d1)):
-        for swing in _swings(tf, bars):
-            if swing.kind != wanted_target:
-                continue
-            if (direction > 0 and swing.price > current) or (direction < 0 and swing.price < current):
-                candidates.append((abs(swing.price-current), swing.price, tf))
+    candidates = _target_candidates(by_tf, (("H4", h4), ("D1", d1)), direction, current)
     if not candidates:
         return None
     candidates.sort(key=lambda item: item[0])
@@ -181,13 +233,7 @@ def analyze_for_side(symbol: str, by_tf: dict, strength: dict[str, float], side:
     av = atr(h1, 14)
     if av <= 0:
         return None
-    target_kind = "high" if direction > 0 else "low"
-    candidates = []
-    for tf, bars in (("H4", h4), ("D1", d1)):
-        for swing in _swings(tf, bars):
-            if swing.kind == target_kind and ((direction > 0 and swing.price > current) or
-                                               (direction < 0 and swing.price < current)):
-                candidates.append((abs(swing.price-current), swing.price, tf))
+    candidates = _target_candidates(by_tf, (("H4", h4), ("D1", d1)), direction, current)
     if not candidates:
         return None
     candidates.sort(key=lambda item: item[0])
