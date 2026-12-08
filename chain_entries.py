@@ -212,6 +212,7 @@ def confirm_entry(setup: Setup, bars: list[Candle], by_tf: dict, strength: dict[
     break_quality = structure_break_quality.assess(
         by_tf, setup.side, setup.level, setup.bos_dt,
         break_tf=setup.tf, retest_dt=current.dt,
+        retest_tolerance=(tolerance if getattr(cfg, "STAGE73_RETEST_TOLERANCE_IN_CONTRACT", True) else 0.0),
     )
     if setup.quality_contract_version >= 1 and not break_quality.confirmed:
         return None

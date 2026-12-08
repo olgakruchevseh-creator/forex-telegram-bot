@@ -141,6 +141,7 @@ def assess(
     *,
     break_tf: str = "H1",
     retest_dt: str = "",
+    retest_tolerance: float = 0.0,
 ) -> StructureBreakQuality:
     s = 1 if side in (1, "LONG", "ЛОНГ") else -1 if side in (-1, "SHORT", "ШОРТ") else 0
     side_name = "LONG" if s > 0 else "SHORT" if s < 0 else ""
@@ -173,7 +174,11 @@ def assess(
             ri = _index_at_or_before(h1, retest_dt)
         if 0 <= ri < len(h1):
             r = h1[ri]
-            touched = r.low <= float(level) if s > 0 else r.high >= float(level)
+            # Stage73 (C69-1): the caller's own retest tolerance (0.18–0.22 ATR
+            # in Chain Entries / Structural Retest).  H1 rarely prints the exact
+            # level; a strict touch silently rejected 40 of 102 module retests.
+            tol = max(0.0, float(retest_tolerance or 0.0))
+            touched = r.low <= float(level) + tol if s > 0 else r.high >= float(level) - tol
             reclaimed = r.close > float(level) if s > 0 else r.close < float(level)
             retest_reclaim = bool(touched and reclaimed and (r.close - r.open) * s > 0)
 

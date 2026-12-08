@@ -8,6 +8,7 @@ M15/M5 только за подтверждение тайминга. Кратк
 from dataclasses import dataclass, asdict, field
 from analysis import closed_candles, analyze_tf
 import pullback_regime
+import config as cfg
 
 TF={'W1':10080,'D1':1440,'H4':240,'H1':60,'M15':15,'M5':5}
 WEIGHTS={'W1':5,'D1':4,'H4':3,'H1':2,'M15':1,'M5':1}
@@ -24,6 +25,7 @@ class Narrative:
     cascade_conflict:bool=False
     pullback_only:bool=False
     role_map:dict=field(default_factory=dict)
+    m15_trigger_only:bool=False
     def as_dict(self):return asdict(self)
 
 def _view(by_tf, tf, mins):
@@ -35,6 +37,12 @@ def analyze_symbol(symbol,by_tf,direction):
     if not d:return None
     views={tf:_view(by_tf,tf,mins) for tf,mins in TF.items()}
     htf_names=('W1','D1','H4','H1'); trigger_names=('M15','M5')
+    # Stage73 (C72-1): signals are decided on H4/H1; M15 is the entry trigger.
+    # One closed M5 must not move the Master/Killer score 0<->-5 / 0<->+3 in
+    # five minutes, so M5 is shown in the text but does not vote.
+    m15_only=bool(getattr(cfg,'STAGE73_NARRATIVE_M15_TRIGGER_ONLY',True))
+    if m15_only: trigger_names=('M15',)
+    vote_tfs=htf_names+trigger_names
     htf=sum(views[x]==d for x in htf_names)
     trg=sum(views[x]==d for x in trigger_names)
     htf_opp=sum(views[x]==-d for x in htf_names)
@@ -42,7 +50,7 @@ def analyze_symbol(symbol,by_tf,direction):
     conflicts=htf_opp+trg_opp
 
     # Иерархия важнее простого количества голосов: W1/D1 не равны M5.
-    weighted=sum(WEIGHTS[tf] * (1 if views[tf]==d else -1 if views[tf]==-d else 0) for tf in TF)
+    weighted=sum(WEIGHTS[tf] * (1 if views[tf]==d else -1 if views[tf]==-d else 0) for tf in vote_tfs)
     htf_score=sum(WEIGHTS[tf] * (1 if views[tf]==d else -1 if views[tf]==-d else 0) for tf in htf_names)
     trigger_score=sum(WEIGHTS[tf] * (1 if views[tf]==d else -1 if views[tf]==-d else 0) for tf in trigger_names)
 
@@ -76,10 +84,13 @@ def analyze_symbol(symbol,by_tf,direction):
         'H1':'рабочее подтверждение',
         'M15_M5':'триггер/тайминг, не самостоятельное направление',
     }
+    if m15_only:
+        roles.pop('M15_M5'); roles['M15']='триггер входа'; roles['M5']='только текст, в балл не идёт'
     return Narrative(d,state,htf,trg,conflicts,alignment,views,
                      weighted_score=weighted, htf_score=htf_score, trigger_score=trigger_score,
                      htf_opposite=htf_opp, trigger_opposite=trg_opp,
-                     cascade_conflict=cascade, pullback_only=pullback, role_map=roles)
+                     cascade_conflict=cascade, pullback_only=pullback, role_map=roles,
+                     m15_trigger_only=m15_only)
 
 def score_delta(ctx,direction):
     if not ctx:return 0
@@ -101,6 +112,12 @@ def describe(ctx):
         'CONFLICT':'КОНФЛИКТ',
         'MIXED':'СМЕШАННЫЙ',
     }
+    if getattr(ctx,'m15_trigger_only',False):
+        m5=(ctx.views or {}).get('M5',0)*ctx.direction
+        m5txt='по ходу' if m5>0 else 'против' if m5<0 else 'нейтр.'
+        trig=f"M15 {ctx.trigger_aligned}/1 · M5 {m5txt} (без балла)"
+    else:
+        trig=f"M15/M5 {ctx.trigger_aligned}/2"
     return (f"Мульти-ТФ контекст: {names.get(ctx.state,ctx.state)} · "
-            f"W1/D1/H4/H1 {ctx.htf_aligned}/4 · M15/M5 {ctx.trigger_aligned}/2 · "
+            f"W1/D1/H4/H1 {ctx.htf_aligned}/4 · {trig} · "
             f"взвешенный баланс {ctx.weighted_score:+d}")

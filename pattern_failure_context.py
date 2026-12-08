@@ -61,8 +61,19 @@ def analyze_symbol(symbol, by_tf, direction):
                 av=atr(hist,14) or abs(hist[-1].high-hist[-1].low) or 1e-12
                 tol=av*float(getattr(cfg,"PATTERN_FAILURE_RECLAIM_ATR",.08))
                 trigger=float(p.level)
-                reclaimed=[x for x in after if (x.close<trigger-tol if original>0 else x.close>trigger+tol)]
-                closes=len(reclaimed)
+                beyond=[(x.close<trigger-tol if original>0 else x.close>trigger+tol) for x in after]
+                if getattr(cfg,"STAGE73_PF_CONSECUTIVE_RUN",True):
+                    # Stage73: «2 closes» must mean the failure HELD for two
+                    # closes now.  The old total also counted an earlier
+                    # reclaim that the pattern later overcame again, so one
+                    # fresh close after a resumed pattern already read as a
+                    # confirmed failure (+2 to Master/Killer).
+                    closes=0
+                    for b in reversed(beyond):
+                        if not b: break
+                        closes+=1
+                else:
+                    closes=sum(beyond)
                 last=after[-1]
                 body=abs(last.close-last.open)
                 disp=body>=av*float(getattr(cfg,"PATTERN_FAILURE_DISPLACEMENT_ATR",.40)) and ((last.close-last.open)*failure>0)

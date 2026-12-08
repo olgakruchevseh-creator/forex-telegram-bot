@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, asdict
 from analysis import atr, closed_candles
 import candle_context, auction_context, market_regime, ohlc_movement
+import config as cfg
 
 _TF_MIN={"W1":10080,"D1":1440,"H4":240,"H1":60,"M15":15,"M5":5}
 
@@ -51,6 +52,7 @@ def analyze_symbol(symbol:str, by_tf:dict, direction:int, source_tf:str="H1") ->
     elif approach=="КОНТРОЛИРУЕМЫЙ": pa+=5; facts.append("подход цены контролируемый")
     elif approach=="СЖАТЫЙ/БОКОВОЙ": pa-=5; facts.append("подход цены сжатый/боковой")
     else: pa-=9; facts.append("последний подход цены против направления")
+    own_pa=max(0,min(100,pa))   # approach only: TI's own evidence
     if candle.wick_reclaim: pa+=8; facts.append("есть снятие экстремума с возвратом")
     if candle.pattern_failure: pa+=5; facts.append("противоположная свечная идея провалилась")
     if candle.balance_shift: pa+=6; facts.append("баланс нескольких свечей смещён по направлению")
@@ -74,7 +76,14 @@ def analyze_symbol(symbol:str, by_tf:dict, direction:int, source_tf:str="H1") ->
     elif rn in ("TREND","EXPANSION") and directional<.15: condition="ОТКАТ"
     cm=max(0,min(100,cm))
 
-    score=round(pa*.58+cm*.42)
+    # Stage73: wick-reclaim / failure / balance shift / extension are scored by
+    # Candle Context and auction alignment by Auction Context; Master and
+    # Killer add those deltas themselves.  Paying them again here (+8/+5/+6/
+    # +7/−8/−10 → up to ±2 more) contradicted this module's own contract
+    # («не дублирует Candle Context, Auction»).  They stay in the text and in
+    # «качество цены», but the delta is built from the approach + regime match.
+    score_pa=own_pa if getattr(cfg,"STAGE73_TI_NO_DOUBLE_COUNT",True) else pa
+    score=round(score_pa*.58+cm*.42)
     delta=max(-5,min(5,round((score-50)/10)))
     return TradingIntelligence(side,score,delta,pa,cm,condition,approach,candle.extended,tuple(facts[:6]) or ("нейтральный контекст качества",))
 
