@@ -24,6 +24,7 @@ class Setup:
     id:str; symbol:str; side:str; extreme:float; trigger:float; created_dt:str
     age:int=0; last_dt:str=''; sent:bool=False; invalid:bool=False
     wick_anomaly:float=0.0; rejection_class:str='ОБЫЧНЫЙ REJECTION'
+    structure:float=0.0; trigger_kind:str='STRUCTURE'
 
 def _path():
     root=os.getenv('STATE_DIR','').strip()
@@ -80,6 +81,18 @@ def _candidate(symbol,h4,h1):
     elif c.low<min(lows)-buf and c.close>min(lows) and wick_dn>=wick_need and true_low:
         side='LONG'; extreme=c.low; trigger=max(x.high for x in _window(lp.index)); selected_wick=wick_dn
     if not side:return None
+    structure=trigger; trigger_kind='STRUCTURE'
+    if getattr(cfg,'STAGE71_ATS_REJECTION_BAR_TRIGGER',True):
+        # Stage71 (C70-1): the structure level (extreme of the pullback after
+        # the swept pivot) sat a median 1.8 ATR from the sweep close and had to
+        # be closed through within 2 H1 — 0 of 46 replay candidates made it.
+        # The classic confirmation of a rejection (kangaroo-tail) bar is a
+        # close beyond the OPPOSITE edge of that bar; it is used when it is
+        # nearer than the structure level. The structure level stays on the
+        # card as the next milestone.
+        bar_level=c.low if side=='SHORT' else c.high
+        if (side=='SHORT' and bar_level>trigger) or (side=='LONG' and bar_level<trigger):
+            trigger=bar_level; trigger_kind='REJECTION_BAR'
     # Разворот должен иметь смысл относительно H4: не принимаем сигнал,
     # если H4 уже движется в новую сторону — это скорее продолжение, не reversal point.
     wanted=1 if side=='LONG' else -1
@@ -89,7 +102,8 @@ def _candidate(symbol,h4,h1):
     anomaly=(selected_wick/typical_wick) if typical_wick>0 else 0.0
     strong_at=float(getattr(cfg,'ATS_REVERSAL_WICK_ANOMALY_RATIO',1.8))
     rejection='ЭКСТРЕМАЛЬНЫЙ KANGAROO REJECTION' if anomaly>=strong_at else ('СИЛЬНЫЙ REJECTION' if anomaly>=1.25 else 'ОБЫЧНЫЙ REJECTION')
-    return Setup(sid,symbol,side,extreme,trigger,c.dt,last_dt=c.dt,wick_anomaly=round(anomaly,2),rejection_class=rejection)
+    return Setup(sid,symbol,side,extreme,trigger,c.dt,last_dt=c.dt,wick_anomaly=round(anomaly,2),rejection_class=rejection,
+                 structure=structure,trigger_kind=trigger_kind)
 
 def _confirm(s,h4,h1,m15,m5,strength,by_tf=None):
     """Confirm an ATS setup on a *later closed H1 candle*.
@@ -185,6 +199,7 @@ def _confirm(s,h4,h1,m15,m5,strength,by_tf=None):
     # Stage34: the old floor of 70 lifted weak reversals (score 70 -> conf 70, not 66).
     conf=min(91,score-4) if getattr(cfg,'STAGE34_ATS_NO_CONF_FLOOR',True) else max(70,min(91,score-4))
     return {'symbol':s.symbol,'side':s.side,'extreme':s.extreme,'trigger':s.trigger,'close':c.close,'dt':c.dt,
+            'trigger_kind':getattr(s,'trigger_kind','STRUCTURE'),'structure':float(getattr(s,'structure',0.0) or 0.0),
             'quality':score,'confidence':conf,'gap':gap,'strength_ok':strength_ok,'tf':'H1',
             'wick_anomaly':s.wick_anomaly,'rejection_class':s.rejection_class,
             'pullback_mode':pb.mode,'pullback_bars':pb.bars,'pullback_move_atr':pb.move_atr,
@@ -210,15 +225,28 @@ def _micro_line(e):
         word='СОГЛАСОВАНО' if m15 in (0,w) and m5 in (0,w) else 'НЕЙТРАЛЬНО'
     return f"M15/M5: {word} · только подтверждение"
 
+def _rejection_bar(e): return e.get('trigger_kind')=='REJECTION_BAR'
+def _trigger_lines(e):
+    """Stage71: say honestly which level released the card."""
+    if _rejection_bar(e):
+        out=[f"Подтверждение: закрытая {e['tf']}-свеча за краем sweep-свечи (пробой rejection-свечи)"]
+        if 'invalidation' in e:
+            out.append(f"Край sweep-свечи (trigger): {_price(e['symbol'],e['trigger'])}")
+            if e.get('structure'):
+                out.append(f"Следующая отметка — слом H1-структуры: {_price(e['symbol'],e['structure'])}")
+        return out
+    out=[f"Подтверждение: закрытая {e['tf']}-свеча + слом внутренней H1-структуры"]
+    if 'invalidation' in e: out.append(f"Слом структуры (trigger): {_price(e['symbol'],e['trigger'])}")
+    return out
+
 def _price(sym,x): return f'{x:.3f}' if 'JPY' in sym else f'{x:.5f}'
 def _format(e):
     return '\n'.join([
       '━━━━━━━━━━━━━━━━━━','🎯 ATS REVERSAL POINT — РАЗВОРОТ ПОДТВЕРЖДЁН','━━━━━━━━━━━━━━━━━━','',
       f"Пара: {e['symbol']}",f"Направление разворота: {e['side']}",
       f"Экстремум разворота: {_price(e['symbol'],e['extreme'])}",
-      f"Подтверждение: закрытая {e['tf']}-свеча + слом внутренней H1-структуры",
-      *([f"Слом структуры (trigger): {_price(e['symbol'],e['trigger'])}",
-         f"Отмена: закрытие/экстремум за {_price(e['symbol'],e['invalidation'])} · до отмены {float(e.get('risk_atr') or 0):.2f} ATR"]
+      *_trigger_lines(e),
+      *([f"Отмена: закрытие/экстремум за {_price(e['symbol'],e['invalidation'])} · до отмены {float(e.get('risk_atr') or 0):.2f} ATR"]
         if 'invalidation' in e else []),
       f"Цена подтверждения: {_price(e['symbol'],e['close'])}",
       f"Хвост H1: {e.get('rejection_class','ОБЫЧНЫЙ REJECTION')} · {float(e.get('wick_anomaly') or 0):.2f}× типичного хвоста",
@@ -227,7 +255,7 @@ def _format(e):
       *([_h1_bias_line(e)] if getattr(cfg,'STAGE32_ATS_H1_BIAS_SCORE',True) and 'h1_bias' in e else []),
       _micro_line(e),
       f"Разница силы валют: {e['gap']:+.2f}",f"Качество: {e['quality']}/100",score_line(e['confidence']),'',
-      ('✅ Факт: цена сняла предыдущий H1-экстремум, вернулась за него и '+(f"{int(e['confirm_bar'])}-й закрытой H1-свечой после sweep" if e.get('confirm_bar') else 'следующей закрытой H1-свечой')+' подтвердила смену внутренней структуры.'),
+      ('✅ Факт: цена сняла предыдущий H1-экстремум, вернулась за него и '+(f"{int(e['confirm_bar'])}-й закрытой H1-свечой после sweep" if e.get('confirm_bar') else 'следующей закрытой H1-свечой')+(' закрылась за краем sweep-свечи; слом H1-структуры ещё впереди.' if _rejection_bar(e) else ' подтвердила смену внутренней структуры.')),
       'ℹ️ ATS не создаёт сигнал принудительно: без подтверждённого разворота карточка не отправляется.'
     ])
 
@@ -280,7 +308,8 @@ def render_chart(e,by_tf):
       ax.vlines(i,c.low,c.high,linewidth=1); b=min(c.open,c.close); h=max(abs(c.close-c.open),(c.high-c.low)*.015)
       ax.add_patch(Rectangle((i-.32,b),.64,h,fill=False,linewidth=1.1))
     ax.axhline(e['extreme'],linestyle='--',linewidth=1.3,label='ATS reversal extreme')
-    if e.get('trigger'): ax.axhline(e['trigger'],linestyle=':',linewidth=1.1,label='H1 trigger')
+    if e.get('trigger'): ax.axhline(e['trigger'],linestyle=':',linewidth=1.1,label=('sweep-bar edge (trigger)' if _rejection_bar(e) else 'H1 trigger'))
+    if _rejection_bar(e) and e.get('structure'): ax.axhline(e['structure'],linestyle='-.',linewidth=.9,alpha=.7,label='H1 structure (next)')
     ax.annotate(e['side'],(len(bars)-1,e['close']),xytext=(-55,25),textcoords='offset points',arrowprops={'arrowstyle':'->'})
     ax.set_title(f"{e['symbol']} · ATS REVERSAL POINT · {e['side']}"+(" · H1" if getattr(cfg,'STAGE33_ATS_H1_CHART',True) else "")); ax.grid(True,alpha=.2); ax.legend(); fig.tight_layout()
     buf=io.BytesIO(); fig.savefig(buf,format='png',dpi=150,bbox_inches='tight'); plt.close(fig); buf.seek(0); return buf

@@ -66,7 +66,16 @@ def analyze_symbol(symbol, by_tf, direction):
     d=_side(direction)
     m15=closed_candles((by_tf or {}).get("M15") or [],15)
     h1=closed_candles((by_tf or {}).get("H1") or [],60)
-    bars=m15 if len(m15)>=20 else h1
+    if getattr(cfg,"STAGE71_TURTLE_H1_LIFECYCLE",True):
+        # Stage71 (C70-2): the breakout lifecycle (two-close acceptance,
+        # reclaim, Plus One, Wyckoff test) moves the Master/Killer/Navigator
+        # score (+3/−4), so it is judged on closed H1 — the project rule is
+        # «H1/H4 decide, M15 is entry only». On M15 two closes = 30 minutes
+        # and the 32-bar memory = 8 hours: an intrabar poke on M15 used to
+        # cancel or confirm a reversal thesis that H1 never saw.
+        bars=h1
+    else:
+        bars=m15 if len(m15)>=20 else h1
     if not d or len(bars)<12:return None
     av=atr(h1,14) if len(h1)>=15 else atr(bars,14)
     if not av:return None

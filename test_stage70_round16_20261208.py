@@ -23,6 +23,8 @@ def _bar(minutes, o, h, l, c):
 def _market():
     """Price drifts around 1.1000 for the last 40 M15; earlier it traded near 1.1100."""
     h1 = [_bar(60 * i, 1.1000, 1.1006, 1.0994, 1.1001) for i in range(30)]
+    # Stage71: the lifecycle is judged on H1, so the last H1 carries the same sweep+reclaim
+    h1[-1] = _bar(60 * 29, 1.0999, 1.1003, 1.0985, 1.1001)
     m15 = [_bar(15 * i, 1.1000, 1.1004, 1.0996, 1.1001 if i % 2 else 1.0999) for i in range(40)]
     # the last two M15 swept 1.0990 and closed back above it (reclaim)
     m15[-2] = _bar(15 * 38, 1.0999, 1.1000, 1.0986, 1.0993)

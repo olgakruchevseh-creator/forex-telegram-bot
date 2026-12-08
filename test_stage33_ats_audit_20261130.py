@@ -37,7 +37,9 @@ def test_true_sweep_is_accepted_and_trigger_from_structure_after_pivot(monkeypat
     h1[-1] = Candle(h1[-1].dt, 1.1030, 1.1060, 1.1020, 1.1025)
     s = _cand(monkeypatch, h1, _swings())
     assert s and s.side == 'SHORT' and s.extreme == 1.1060
-    assert s.trigger == 1.0990                                      # internal low after pivot, not 1.0900
+    assert s.structure == 1.0990                                    # internal low after pivot, not 1.0900
+    # Stage71: the nearer opposite edge of the sweep bar releases the card
+    assert s.trigger_kind == 'REJECTION_BAR' and s.trigger == 1.1020
 
 
 def _setup(h1, created=-3):
