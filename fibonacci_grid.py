@@ -108,6 +108,15 @@ def detect_reaction(symbol: str, by_tf: dict, strength: dict[str, float]) -> dic
         wanted = -1
     if not reacted or not body_ok:
         return None
+    if getattr(cfg, "STAGE77_FIB_INVALIDATE_BEYOND_START", True):
+        # Stage77: a Fibonacci grid is void once the pullback passes 100% of
+        # the impulse (a new low below the LONG start / high above the SHORT
+        # start). The reaction candle itself is part of the pullback.
+        pull = h1[end.index + 1:]
+        extreme = (min(bar.low for bar in pull) if side == "LONG"
+                   else max(bar.high for bar in pull))
+        if (extreme < start.price) if side == "LONG" else (extreme > start.price):
+            return None
     # Shared pullback-vs-flat classifier owns correction geometry project-wide.
     # Evaluate the route BEFORE the reaction candle: one/two opposite candles or
     # RANGE/COMPRESSION can no longer masquerade as a Fibonacci pullback.
@@ -276,7 +285,7 @@ def _pending_is_fresh(event: dict) -> bool:
     """Do not replay a previous H1 Fibonacci setup after a delayed restart.
 
     Candle timestamps from Twelve Data are H1 bar *open* times in UTC.
-    Allow at most 30 minutes after that bar's close for recovery.
+    Allow at most 30 minutes after that bar's close (90 min after its open).
     """
     try:
         raw = str(event.get("reaction_dt") or "").strip().replace("Z", "+00:00")

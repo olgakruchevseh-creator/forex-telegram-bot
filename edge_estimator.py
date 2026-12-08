@@ -162,9 +162,7 @@ def fit_edge(returns: list[float], embargo: int, train: int) -> tuple[float, flo
         return None
     b = sum((x - mx) * (y - my) for x, y in zip(x_train, y_train)) / var
     a = my - b * mx
-    hold_mean = _mean([(a + b * x) * (1 if y >= 0 else -1) for x, y in zip(x_hold, y_hold)])
-    # hold_mean выше — это не доходность, а согласованность знака прогноза с фактом,
-    # взвешенная модулем прогноза. Для фильтра используем знаковый средний pnl.
+    # Для фильтра используем знаковый средний pnl holdout: sign(прогноз) * факт.
     signed = []
     for x, y in zip(x_hold, y_hold):
         pred = a + b * x
@@ -173,7 +171,14 @@ def fit_edge(returns: list[float], embargo: int, train: int) -> tuple[float, flo
 
 
 def predict(returns: list[float], a: float, b: float) -> float:
-    scale = _std(returns[-24:]) or _std(returns) or 1e-8
+    if getattr(cfg, "STAGE77_EDGE_CAUSAL_PREDICT_SCALE", True) and len(returns) >= 3:
+        # Stage77: the same normalisation as in fit_edge - x_t = r_t divided
+        # by the volatility of the 24 returns BEFORE t. The old scale included
+        # r_t itself, so a large last return shrank its own x (median -8%
+        # on moves over 2 sigma) and the forecast came from a different x.
+        scale = _historical_scale(returns, len(returns) - 1) or _std(returns) or 1e-8
+    else:
+        scale = _std(returns[-24:]) or _std(returns) or 1e-8
     return a + b * (returns[-1] / scale)
 
 

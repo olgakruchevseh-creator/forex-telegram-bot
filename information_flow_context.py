@@ -71,7 +71,12 @@ def observe(pair: str, side: str, texts: list[str]) -> dict:
         f=_family(t,i); weighted[f]=max(weighted.get(f,0.0),_quality(t))
     families=sorted(weighted)
     fingerprint=hashlib.sha256((pair+'|'+side+'|'+','.join(families)+'|'+str(sorted(round(v,2) for v in weighted.values()))).encode()).hexdigest()[:20]
-    state=_load(); pairs=state.setdefault('pairs',{}); node=pairs.setdefault(pair,{'history':[],'last_fingerprint':''})
+    # Stage77: one history per pair AND side. A shared pair history mixed the
+    # LONG and SHORT batches of the same scan, so "family A in the previous
+    # batch -> B in the next" measured the opposite side of the same hour, and
+    # the alternating fingerprints re-appended an unchanged batch every scan.
+    node_key=f"{pair}|{side}" if getattr(cfg,'STAGE77_TELEMETRY_PER_SIDE',True) else pair
+    state=_load(); pairs=state.setdefault('pairs',{}); node=pairs.setdefault(node_key,{'history':[],'last_fingerprint':''})
     history=list(node.get('history') or [])
     stats=_lag_stats(history)
     min_support=int(getattr(cfg,'INFORMATION_FLOW_MIN_SUPPORT',6))

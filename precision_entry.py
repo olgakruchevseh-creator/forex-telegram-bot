@@ -105,6 +105,14 @@ def analyze(pair: str, side: str, by_tf: dict, texts: list[str] | None) -> Preci
     if start is None:
         return PrecisionEntryContext(side=side,price=price,reason="matching_impulse_missing")
     move=abs(float(end.price)-float(start.price))
+    if getattr(cfg,"STAGE77_PRECISION_OTE_INVALIDATE",True):
+        # Stage77 (class F77-1): OTE of an impulse whose start was already
+        # passed after its end (lower low for LONG / higher high for SHORT)
+        # is no longer a retracement of that impulse.
+        after=h1[end.index+1:]
+        if after and ((side=="LONG" and min(c.low for c in after)<float(start.price))
+                      or (side=="SHORT" and max(c.high for c in after)>float(start.price))):
+            return PrecisionEntryContext(side=side,price=price,reason="impulse_invalidated")
     if move < av*float(getattr(cfg,"PRECISION_ENTRY_MIN_IMPULSE_ATR",1.2)):
         return PrecisionEntryContext(side=side,price=price,reason="impulse_too_small")
     lo_r=float(getattr(cfg,"PRECISION_ENTRY_OTE_MIN",.618)); hi_r=float(getattr(cfg,"PRECISION_ENTRY_OTE_MAX",.786))

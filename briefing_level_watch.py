@@ -216,22 +216,31 @@ def _update_one(conn, state, bars, *, now: datetime) -> int:
         buffer = levels.breakout_buffer(zone, av) if av > 0 else max(zone.width * .20, levels.estimated_spread_price(state["symbol"]))
         down_break = candle.close < low - buffer and candle.close < candle.open
         up_break = candle.close > high + buffer and candle.close > candle.open
+        # Stage77: the second H1 confirms by its CLOSE beyond the zone (+buffer)
+        # whatever its body colour - the card says "две закрытые H1 за зоной".
+        # The first crossing H1 still needs a directional body.
+        close_confirm = bool(getattr(cfg, "STAGE77_LEVEL_WATCH_CLOSE_CONFIRM", True))
         if state["kind"] == "support":
             crossed = down_break
+            confirm = (candle.close < low - buffer) if close_confirm else down_break
             piercing = candle.low < low and candle.close >= low
             recovered = candle.close > high
             holding_role = candle.close < low
         elif state["kind"] == "resistance":
             crossed = up_break
+            confirm = (candle.close > high + buffer) if close_confirm else up_break
             piercing = candle.high > high and candle.close <= high
             recovered = candle.close < low
             holding_role = candle.close > high
         else:
             # Z1 is monitored for contacts only; direction cannot be assumed.
-            crossed = piercing = recovered = holding_role = False
+            crossed = piercing = recovered = holding_role = confirm = False
         event = None
         if not broken and candidate is not None:
-            if crossed and opened - candidate == timedelta(hours=1):
+            if close_confirm and confirm and opened - candidate > timedelta(hours=1):
+                # Data gap: re-arm from this bar (the crossing memory is kept).
+                candidate = None
+            elif confirm and opened - candidate == timedelta(hours=1):
                 if candidate_crossed:
                     broken, break_h1, hold_reported = True, opened, False
                     event = ("break", "Подтверждённый новый пробой: две закрытые H1 за зоной",
@@ -242,7 +251,7 @@ def _update_one(conn, state, bars, *, now: datetime) -> int:
                     event = ("hold", f"Удержание цены {direction_text}: две закрытые H1",
                              "Цена оставалась за зоной; нового пересечения после брифинга не установлено.")
                 candidate, candidate_crossed = None, False
-            elif not crossed and opened > candidate:
+            elif not confirm and opened > candidate:
                 # A non-directional candle still outside the zone is NOT a return.
                 back_to_zone = low <= candle.close <= high
                 back_to_origin = ((state['kind'] == 'support' and candle.close > high)
@@ -262,7 +271,12 @@ def _update_one(conn, state, bars, *, now: datetime) -> int:
                         event = ("hold_end", title,
                                  "Ранее удерживалась цена за зоной, но нового пробоя не фиксировалось.")
                     hold_reported = False
-                candidate_crossed = False
+                    candidate_crossed = False
+                elif not close_confirm:
+                    candidate_crossed = False
+                # else (Stage77): still beyond the zone without a confirming
+                # close - the post-briefing crossing stays remembered, the next
+                # crossing H1 is not reported as a mere "hold".
         if broken and break_h1 is not None and opened > break_h1:
             if touched and holding_role and not role:
                 role = True
@@ -279,13 +293,22 @@ def _update_one(conn, state, bars, *, now: datetime) -> int:
                 event = ("false_wick", "Ложный прокол: закрытие подтвердило возврат",
                          "Прокол был зафиксирован ранее; новое закрытие осталось по исходную сторону зоны.")
             pending_wick = ""
+        if (close_confirm and not broken and candidate is None and candidate_crossed
+                and state["kind"] in ("support", "resistance")
+                and ((low <= candle.close <= high)
+                     or (state["kind"] == "support" and candle.close > high)
+                     or (state["kind"] == "resistance" and candle.close < low))):
+            # Back in the zone / on the original side: the remembered crossing
+            # is over; a new break needs its own crossing again.
+            candidate_crossed = False
         if not broken and not candidate and crossed:
             candidate = opened
             # A new breakout needs a preceding H1 close on the original side.
             previous = bars[idx - 1] if idx > 0 else None
             contiguous = previous is not None and previous[0] + timedelta(hours=1) == opened
             previous_close = float(previous[1].close) if contiguous else None
-            candidate_crossed = bool(previous_close is not None and (
+            carried = candidate_crossed if close_confirm else False
+            candidate_crossed = carried or bool(previous_close is not None and (
                 (state['kind'] == 'support' and previous_close >= low) or
                 (state['kind'] == 'resistance' and previous_close <= high)))
             # First close beyond is not independently a confirmed breakout.

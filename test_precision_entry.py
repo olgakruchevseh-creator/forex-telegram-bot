@@ -23,7 +23,9 @@ class PrecisionEntryTests(unittest.TestCase):
         self.assertEqual(x.reason,"iofed_ready")
 
     def test_touch_without_reaction_is_not_ready(self):
-        bars=[c(i,1.1,1.101,1.099,1.1) for i in range(30)]; bars[-1]=c(29,1.1028,1.1034,1.1025,1.1030)
+        # Stage77: bars after the impulse must not pass its start (1.1000),
+        # otherwise the OTE is void (impulse_invalidated) before any reaction check.
+        bars=[c(i,1.101,1.102,1.1005,1.101) for i in range(30)]; bars[-1]=c(29,1.1028,1.1034,1.1025,1.1030)
         piv=[SimpleNamespace(kind="low",price=1.1000,index=10),SimpleNamespace(kind="high",price=1.1100,index=20)]
         text="LONG EUR/USD\nMSS BOS · LIQUIDITY SWEEP · DISPLACEMENT\nFVG зона: 1.10280–1.10320"
         with patch.object(precision_entry,"closed_candles",return_value=bars), patch.object(precision_entry,"zigzag",return_value=piv), patch.object(precision_entry,"atr",return_value=.0010), patch.object(precision_entry.ohlc_movement,"guard_event",return_value={"allow":True,"weak_reversal":False}), patch.object(precision_entry.ohlc_movement,"early_entry_check",return_value={"allow":True}):

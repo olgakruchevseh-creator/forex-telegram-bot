@@ -395,25 +395,29 @@ def prepare(alerts: list[str], market: dict, strength: dict) -> tuple[list[dict]
                 )
             except Exception:
                 log.exception("EVIDENCE_RELIABILITY_CONTEXT_SKIPPED pair=%s", pair)
+        # Stage77: layers 11-13 learn one history per pair AND side (the batch
+        # and its ctx are side-specific; a shared pair history alternated the
+        # LONG/SHORT snapshots of the same scan).
+        tele_key = f"{pair}|{side}" if getattr(cfg, "STAGE77_TELEMETRY_PER_SIDE", True) else pair
         # Layer 11: persistent concept-drift / change-point telemetry. OBSERVE_ONLY.
         if getattr(cfg, "LAYER11_CHANGE_POINT_ENABLED", True):
             try:
                 ctx["change_point"] = layer11_change_point_context.assess(
-                    pair, ctx, ctx.get("evidence_reliability")
+                    tele_key, ctx, ctx.get("evidence_reliability")
                 )
             except Exception:
                 log.exception("LAYER11_CHANGE_POINT_SKIPPED pair=%s", pair)
         # Layer 12: recurring-context memory. OBSERVE_ONLY; consumes Layer 11, never trades.
         if getattr(cfg, "LAYER12_REGIME_MEMORY_ENABLED", True):
             try:
-                ctx["regime_memory"] = layer12_regime_memory.assess(pair, ctx, ctx.get("change_point"))
+                ctx["regime_memory"] = layer12_regime_memory.assess(tele_key, ctx, ctx.get("change_point"))
             except Exception:
                 log.exception("LAYER12_REGIME_MEMORY_SKIPPED pair=%s", pair)
         # Layer 13: drift attribution + sparse context-transition memory. OBSERVE_ONLY.
         if getattr(cfg, "LAYER13_DRIFT_ATTRIBUTION_ENABLED", True):
             try:
                 ctx["drift_attribution"] = layer13_drift_attribution.assess(
-                    pair, ctx, ctx.get("change_point"), ctx.get("regime_memory")
+                    tele_key, ctx, ctx.get("change_point"), ctx.get("regime_memory")
                 )
             except Exception:
                 log.exception("LAYER13_DRIFT_ATTRIBUTION_SKIPPED pair=%s", pair)

@@ -283,7 +283,8 @@ def compact_ru(record: Mapping[str, Any]) -> str:
     if not record.get("available"):
         return "Ливермор H1: недостаточно закрытых данных"
     state = str(record.get("state_ru") or "—")
-    digits = 2 if record.get("symbol") == "SPY" else 5
+    symbol = str(record.get("symbol") or "")
+    digits = 2 if symbol == "SPY" else (3 if "JPY" in symbol else 5)
     levels = []
     for field, label in (("pivot_up", "верх"), ("pivot_down", "низ")):
         p = record.get(field)

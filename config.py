@@ -2201,3 +2201,10 @@ POC_NAKED_MIN_DAY_H1 = 12                    # ... день короче 12 за
 STAGE76_NARRATIVE_W1_ONLY = True             # Narrative (C72-2): в балл Master/Killer идёт только W1. Согласие D1/H4/H1 и M15 Master и Killer уже считают сами (senior/junior); +3 «согласован» / −4 «конфликт» / −5 «каскад» платили за него второй раз. Состояние и текст остаются прежними
 NARRATIVE_W1_WITH_DELTA = 1                  # ... W1 по направлению сигнала
 NARRATIVE_W1_AGAINST_DELTA = -2              # ... W1 против направления (штраф сильнее бонуса, как было и раньше: +3 против −4/−5)
+
+# ── Stage77 · Раунд 20: fibonacci_grid, edge_estimator, briefing_level_watch, information_flow, livermore ──
+STAGE77_FIB_INVALIDATE_BEYOND_START = True    # Fibonacci: сетка недействительна, если откат прошёл 100% импульса (лой ниже начала LONG / хай выше начала SHORT), в том числе тенью свечи реакции
+STAGE77_EDGE_CAUSAL_PREDICT_SCALE = True      # EDGE: x последнего часа нормируется так же, как при подгонке (σ 24 доходностей ДО него); раньше σ включала сам последний доход
+STAGE77_LEVEL_WATCH_CLOSE_CONFIRM = True      # Сопровождение брифинга: вторая H1 подтверждает пробой закрытием за зоной (+буфер) любого цвета; пересечение после брифинга не теряется, если промежуточная H1 осталась за зоной
+STAGE77_TELEMETRY_PER_SIDE = True             # Телеметрия Layer 9 (information_flow) и Layer 11–13: история отдельно для пары+стороны (раньше LONG и SHORT одного скана чередовались в одной истории пары)
+STAGE77_PRECISION_OTE_INVALIDATE = True      # Precision Entry (класс F77-1): OTE импульса, начало которого уже пройдено после его конца, не считается (reason impulse_invalidated, балл 0)
