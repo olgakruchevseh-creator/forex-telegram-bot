@@ -57,8 +57,30 @@ class Verdict:
         return ",".join(self.reasons) or "ok"
 
 
+# Stage78 (N78-1): bot.py hashes the STAMPED primary. The appended
+# «—— контекст соседних модулей ——» block carries the live currency gap
+# («сила в сторону LONG: +0.37») and route progress, which change every scan,
+# so TEXT_DUP could never match a re-emitted card. The score lines below are
+# the same volatile set that signal_context.event_fingerprint ignores.
+_CONTEXT_MARKER = "—— контекст соседних модулей ——"
+_VOLATILE_SCORE = re.compile(
+    r"^[^\w\n]*(?:Качество|Вероятность|Оценка сценария|Killer Score|Уверенность(?: модели)?|"
+    r"Статус решения|Currency Strength|Контекст младших ТФ|Сила валют W1/D1/H4/H1)\s*:[^\n]*$",
+    re.M | re.I)
+
+
+def _stable_body(text: str) -> str:
+    body = text or ""
+    if getattr(cfg, "STAGE78_NOISE_HASH_STABLE", True):
+        cut = body.find(_CONTEXT_MARKER)
+        if cut >= 0:
+            body = body[:cut]
+        body = _VOLATILE_SCORE.sub("", body)
+    return body
+
+
 def text_hash(text: str) -> str:
-    body = _VOLATILE.sub("", text or "")
+    body = _VOLATILE.sub("", _stable_body(text))
     body = _ISO.sub("", body)
     body = _CLOCK.sub("", body)
     body = re.sub(r"\s+", " ", body).strip().lower()

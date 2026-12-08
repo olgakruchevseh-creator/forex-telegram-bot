@@ -1945,6 +1945,68 @@ async def _deliver_trade_card(app: Application, chat_id: int, text: str, image=N
     return False
 
 
+async def _deliver_trade_card_isolated(app: Application, chat_id: int, text: str, image=None,
+                                       companion_text: str | None = None) -> tuple[bool, bool]:
+    """Stage78 (F78-1): one failed Telegram send must not abort the whole scan.
+
+    Returns (delivered, navigator_inline). On failure the card stays in the
+    durable source outbox (enqueued before the send) and is re-arbitrated by
+    the next scan through the same gates; other pairs, Navigator lifecycle
+    and session projections of THIS scan still run.
+    """
+    try:
+        inline = await _deliver_trade_card(app, chat_id, text, image, companion_text=companion_text)
+        return True, bool(inline)
+    except Exception:
+        log.exception("TRADE_CARD_SEND_FAILED pair=%s source=%s retry=outbox",
+                      _alert_pair(text), signal_context.source_name(text))
+        return False, False
+
+
+def _m15_entry_outbox_fresh(state: dict, now: float) -> list[dict]:
+    ttl = max(60, int(getattr(cfg, "STAGE78_M15_ENTRY_RETRY_TTL_SECONDS", 600)))
+    fresh = []
+    for item in state.get("m15_entry_outbox") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str) or not item["text"]:
+            continue
+        try:
+            age = now - float(item.get("saved_at") or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if 0 <= age <= ttl:
+            fresh.append(item)
+        else:
+            log.warning("M15_ENTRY_RETRY_DISCARDED reason=stale age_s=%.0f", age)
+    return fresh
+
+
+async def _deliver_m15_entries(app: Application, chat_id: int, state: dict, texts: list[str],
+                               now: float | None = None) -> int:
+    """Stage78 (F78-4): pattern_entry_m15.process() resolves its watches BEFORE
+    the caller sends. A Telegram error lost the ENTRY/CANCEL message for good.
+    Failed and not-yet-tried messages wait in state for one more attempt
+    (TTL STAGE78_M15_ENTRY_RETRY_TTL_SECONDS); order is preserved."""
+    now = time.time() if now is None else now
+    queue = _m15_entry_outbox_fresh(state, now)
+    known = {item["text"] for item in queue}
+    for text in texts or []:
+        if text and text not in known:
+            queue.append({"text": text, "saved_at": now})
+            known.add(text)
+    sent = 0
+    while queue:
+        try:
+            await _send_parts(app, int(chat_id), queue[0]["text"])
+        except Exception:
+            log.exception("M15_ENTRY_SEND_FAILED pending=%d retry=next_scan", len(queue))
+            break
+        queue.pop(0)
+        sent += 1
+    state["m15_entry_outbox"] = queue[-20:]
+    save_state(state)
+    return sent
+
+
 async def _deliver_observation_card(app: Application, chat_id: int, text: str, image=None) -> None:
     """Stage39: observation card as is — no «⚡ РЕШЕНИЕ» trade header."""
     display_text = localize_telegram(text)
@@ -2419,7 +2481,14 @@ async def _briefing_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
         # Independent scheduler path: even if scan_job later fails inside a
         # scanner, the session briefing still has its own chance to publish.
         if coverage["complete"]:
-            await _maybe_send_session_briefing(context, state, market, strength, rank)
+            try:
+                await _maybe_send_session_briefing(context, state, market, strength, rank)
+            except Exception:
+                # Stage78 (F78-2): news warnings / released figures below must
+                # still go out when the session briefing itself fails.
+                if not getattr(cfg, "STAGE78_BRIEFING_ISOLATED", True):
+                    raise
+                log.exception("SESSION_BRIEFING_MONITOR_FAILED job=briefing")
             try:
                 await _maybe_send_live_briefing(context, state, market)
             except Exception:
@@ -2431,6 +2500,7 @@ async def _briefing_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
         usd_score_for_news = event_strength.scores.get('USD') if event_strength.ok else None
         all_events = newsmod.load_events()
         now_utc = datetime.now(timezone.utc)
+        fresh_snapshot = None
         for event in all_events:
             if not newsmod.needs_advance_warning(event):
                 continue
@@ -2438,13 +2508,20 @@ async def _briefing_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             if 50 <= left <= cfg.NEWS_WARN_MINUTES + 8:
                 if event.event_id in state["news_warned"]:
                     continue
-                fresh_m = fetch_market(api_key, force=True)
-                fresh_check = briefing.briefing_strength_verified.calculate(fresh_m)
-                fresh_s = fresh_check.scores if fresh_check.ok else {}
-                fresh_r = rank_currencies(fresh_s) if fresh_check.ok else []
-                if not fresh_check.ok:
-                    log.warning('NEWS_STRENGTH_UNAVAILABLE reason=%s', fresh_check.reason)
-                fresh_dxy = briefing.collect_extras(api_key, market=fresh_m)
+                # Stage78 (F78-3): one forced refetch per job, not per event.
+                # Three releases at 13:30 used to cost three full baskets of
+                # Twelve Data credits within the same second.
+                if fresh_snapshot is None or not getattr(cfg, "STAGE78_NEWS_ONE_FRESH_FETCH", True):
+                    fresh_m = fetch_market(api_key, force=True)
+                    fresh_check = briefing.briefing_strength_verified.calculate(fresh_m)
+                    if not fresh_check.ok:
+                        log.warning('NEWS_STRENGTH_UNAVAILABLE reason=%s', fresh_check.reason)
+                    fresh_snapshot = (
+                        fresh_check.scores if fresh_check.ok else {},
+                        rank_currencies(fresh_check.scores) if fresh_check.ok else [],
+                        briefing.collect_extras(api_key, market=fresh_m),
+                    )
+                fresh_s, fresh_r, fresh_dxy = fresh_snapshot
                 await _send_parts(
                     context.application,
                     int(chat_id),
@@ -2670,7 +2747,14 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
         rank = rank_currencies(strength)
         h1 = h1_series(market)
         closed_dt = last_closed_h1_dt(h1)
-        await _maybe_send_session_briefing(context, state, market, strength, rank)
+        try:
+            await _maybe_send_session_briefing(context, state, market, strength, rank)
+        except Exception:
+            # Stage78 (F78-2): a briefing failure OUTSIDE its own try (strength
+            # check, SQLite issue claim) aborted every module scan of the minute.
+            if not getattr(cfg, "STAGE78_BRIEFING_ISOLATED", True):
+                raise
+            log.exception("SESSION_BRIEFING_MONITOR_FAILED job=scan")
         try:
             await _maybe_send_live_briefing(context, state, market)
         except Exception:
@@ -2964,8 +3048,12 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
         # when the Patterns scanner is off, because 45b watches cards of ALL modules.
         try:
             import pattern_entry_m15
-            for text in pattern_entry_m15.process(market):
-                await _send_parts(context.application, int(chat_id), text)
+            m15_texts = list(pattern_entry_m15.process(market))
+            if getattr(cfg, "STAGE78_M15_ENTRY_RETRY", True):
+                await _deliver_m15_entries(context.application, int(chat_id), state, m15_texts)
+            else:
+                for text in m15_texts:
+                    await _send_parts(context.application, int(chat_id), text)
         except Exception:
             log.exception("PATTERN_M15_PROCESS_FAILED")
 
@@ -3433,8 +3521,22 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                 continue
             # Final source-specific revalidation: even the highest-ranked
             # primary and every attached allied source must still be eligible.
-            final_reviews = [signal_release_guard.review(item, market, candidate_alerts, source_ids, cache=trap_cache)
-                             for item in allied_texts]
+            try:
+                final_reviews = [signal_release_guard.review(item, market, candidate_alerts, source_ids, cache=trap_cache)
+                                 for item in allied_texts]
+            except Exception:
+                # Stage78 (F78-1, same class): a code error in ONE pair's final
+                # recheck blocked every remaining pair of the scan. Fail closed
+                # for this card only.
+                if not getattr(cfg, "STAGE78_TRADE_SEND_ISOLATED", True):
+                    raise
+                log.exception("UNIFIED_FINAL_RECHECK_FAILED pair=%s", pair)
+                try:
+                    decision_journal.record_stage(source_text, market, strength, "BLOCKED",
+                                                  reason="final_unified_recheck_error")
+                except Exception:
+                    log.exception("UNIFIED_FINAL_JOURNAL_FAILED")
+                continue
             if any(not verdict.allowed for verdict in final_reviews):
                 for verdict in final_reviews:
                     signal_release_guard.journal(verdict, _source_event_id(source_text))
@@ -3473,7 +3575,13 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                 except Exception:
                     log.exception("FINAL_NAVIGATOR_BUILD_FAILED pair=%s", pair)
                     companion = None
-            final_route_gate = signal_navigator.validate_final_trade_route(source_text, market, companion)
+            try:
+                final_route_gate = signal_navigator.validate_final_trade_route(source_text, market, companion)
+            except Exception:
+                if not getattr(cfg, "STAGE78_TRADE_SEND_ISOLATED", True):
+                    raise
+                log.exception("FINAL_ROUTE_GATE_FAILED pair=%s", pair)
+                final_route_gate = {"eligible": False, "reason": "gate_error"}
             if not final_route_gate.get("eligible"):
                 log.warning("FINAL_ROUTE_BLOCK pair=%s side=%s reason=%s", pair, direct_side,
                             final_route_gate.get("reason"))
@@ -3532,8 +3640,17 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             if (patterns is not None and "🧩 ПАТТЕРН ПОДТВЕРЖДЁН" in source_text
                     and source_image is None):
                 log.warning("PATTERN_ALERT_IMAGE_UNAVAILABLE pair=%s source=original_pattern", pair)
-            navigator_inline = await _deliver_trade_card(context.application, int(chat_id), text, source_image,
-                                                         companion_text=(companion[0] if companion and _thread_enabled() else None))
+            companion_inline = companion[0] if companion and _thread_enabled() else None
+            if getattr(cfg, "STAGE78_TRADE_SEND_ISOLATED", True):
+                card_delivered, navigator_inline = await _deliver_trade_card_isolated(
+                    context.application, int(chat_id), text, source_image, companion_text=companion_inline)
+                if not card_delivered:
+                    # Outbox keeps the source; no ACK, cooldown or noise memory.
+                    save_state(state)
+                    continue
+            else:
+                navigator_inline = await _deliver_trade_card(context.application, int(chat_id), text, source_image,
+                                                             companion_text=companion_inline)
             # Stage45b: every delivered trade card (Killer, OB, Levels, QM …) gets
             # the same H4 → card → M15 entry watch. Patterns register themselves.
             try:
