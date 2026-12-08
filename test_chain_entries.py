@@ -30,7 +30,9 @@ class ChainEntryTests(unittest.TestCase):
         else:
             os.environ["STATE_DIR"] = self.old
 
-    @patch.object(chain, "_pivots", return_value=[(20, 1.1020, "H"), (25, 1.0990, "L")])
+    # Stage69 F69-9: свинг должен стоять после последнего закрытия за уровнем
+    # (в этой синтетике закрытия 1.1025 идут до бара 73), иначе это не первый BOS.
+    @patch.object(chain, "_pivots", return_value=[(25, 1.0990, "L"), (73, 1.1020, "H")])
     def test_bos_up_creates_long_setup(self, _pivots):
         bars = series()
         bars[-2] = Candle(bars[-2].dt, 1.1010, 1.1020, 1.1008, 1.1018)

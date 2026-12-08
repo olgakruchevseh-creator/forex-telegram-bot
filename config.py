@@ -2123,3 +2123,19 @@ STAGE68_FIBSMC_CONFIRMED_PULLBACK_LEG = True  # Fib+SMC: импульс = пре
 STAGE68_FIBSMC_DEEP_SINCE_END = True       # Fib+SMC: закрытие за 85% с конца импульса отменяет сетап (было: только последние 4 H1)
 STAGE68_FIBSMC_OB_IN_LEG = True            # Fib+SMC: OB — встречная свеча внутри импульса, перекрывающая OTE (было: свеча самого отката)
 STAGE68_FIBSMC_H1_KEY = True               # Fib+SMC: ключ сетапа по подтверждающей H1 (было: по M15 — новый ключ каждые 15 минут)
+# --- Stage69 · раунд 15: consolidation_zone / accumulation_distribution / chain_entries / retest_confirmation
+STAGE69_CZ_AGE_FROM_LAST_SEEN = True        # Consolidation: возраст зоны — от последнего подтверждения сканером, а не от первого (85% выходов отсекались как «старая зона»)
+STAGE69_CZ_ARMED_H1_CONFIRM = True          # Consolidation: M15-выход в начале часа ждёт закрытия своей H1 (раньше подтверждались только выходы последней M15 часа)
+STAGE69_CZ_QUALITY_ON_SUCCESS = True        # Consolidation: бонус ликвидности к качеству — только при отправке (раньше копился при каждой отклонённой попытке)
+STAGE69_CZ_REARM_H1_INSIDE = True           # Consolidation: зона снова «заряжена» только после закрытия H1 внутри коробки (2 M15 внутри — обычный ретест; повтор той же карточки через 1–5 ч)
+STAGE69_CZ_ONE_CARD_PER_EXIT = True         # Consolidation: перекрывающиеся зоны одного выхода дают одну карточку (старший ТФ/качество)
+STAGE69_PHASE_INVALIDATE_OPPOSITE = True    # Накопление/распределение: фаза снимается, когда цена закрепилась за ПРОТИВОПОЛОЖНОЙ границей (44% выходов приходили из коробки, пробитой в другую сторону сотни часов назад)
+PHASE_INVALID_OPPOSITE_H1 = 3               # столько закрытых H1 подряд за противоположной границей = фаза сломана (1–2 — допустимый spring/UTAD)
+PHASE_INVALID_OPPOSITE_WIDTH = 1.0          # или одно закрытие H1 дальше 1.0 ширины диапазона за противоположной границей
+STAGE69_PHASE_AGE_FROM_LAST_SEEN = True     # Накопление/распределение: выход — только пока сканер видит фазу; через PHASE_MAX_AGE_H1 после последнего подтверждения фаза закрывается
+PHASE_MAX_AGE_H1 = 72
+STAGE69_CHAIN_BOS_FIRST_CLOSE = True        # Chain Entries: BOS — первое закрытие за свингом (23% BOS были повторным закрытием после уже состоявшегося пробоя)
+STAGE69_CHAIN_RETEST_AFTER_BOS_CLOSE = True # Chain Entries: для H4-структуры ретест — только H1 после закрытия H4-свечи BOS (6 из 8 H4-входов были самой пробойной свечой)
+STAGE69_RETEST_BOS_FIRST_CLOSE = True       # Structural Retest: тот же BOS, что Chain Entries — только первое закрытие за свингом (21% BOS были повторными)
+STAGE69_RETEST_AFTER_BOS_CLOSE = True       # Structural Retest: для H4 «удержание» и ретест — только H1 после закрытия H4-свечи BOS; возраст — по закрытым H1, а не по числу сканов
+STAGE69_RETEST_ONE_PENDING = True           # Structural Retest: пока карточка сетапа не доставлена, тот же сетап не выдаёт вторую карточку

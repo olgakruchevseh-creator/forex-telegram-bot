@@ -87,16 +87,26 @@ def detect_bos(symbol: str, tf: str, bars: list[Candle]) -> Setup | None:
     pivots = _pivots(bars[:-1], int(getattr(cfg, "CHAIN_PIVOT_BARS", 3)))
     highs = [price for _i, price, kind in pivots if kind == "H"]
     lows = [price for _i, price, kind in pivots if kind == "L"]
+    high_i = [i for i, _price, kind in pivots if kind == "H"]
+    low_i = [i for i, _price, kind in pivots if kind == "L"]
     buffer = av * float(getattr(cfg, "CHAIN_BOS_BUFFER_ATR", 0.08))
     body_min = av * float(getattr(cfg, "CHAIN_BOS_BODY_ATR", 0.45))
     body = abs(current.close - current.open)
-    side, level = "", 0.0
+    side, level, pivot_i = "", 0.0, -1
     if highs and prev.close <= highs[-1] + buffer < current.close and current.close > current.open and body >= body_min:
-        side, level = "LONG", highs[-1]
+        side, level, pivot_i = "LONG", highs[-1], high_i[-1]
     elif lows and prev.close >= lows[-1] - buffer > current.close and current.close < current.open and body >= body_min:
-        side, level = "SHORT", lows[-1]
+        side, level, pivot_i = "SHORT", lows[-1], low_i[-1]
     if not side:
         return None
+    if getattr(cfg, "STAGE69_CHAIN_BOS_FIRST_CLOSE", True) and pivot_i >= 0:
+        # Stage69 F69-9: если после свинга уже было закрытие за уровнем, структура
+        # сломана раньше; возврат и новое закрытие — не новый BOS (как F53-2/F68-2).
+        between = bars[pivot_i + 1:len(bars) - 1]
+        if side == "LONG" and any(c.close > level + buffer for c in between):
+            return None
+        if side == "SHORT" and any(c.close < level - buffer for c in between):
+            return None
     precision = 3 if "JPY" in symbol else 5
     setup_id = f"{symbol}|{tf}|{side}|{level:.{precision}f}|{current.dt}"
     return Setup(setup_id, symbol, tf, side, level, current.dt, current.dt, quality_contract_version=1)
@@ -126,6 +136,20 @@ def _h1_bars_since(h1: list[Candle], dt: str) -> int:
     return sum(1 for bar in h1 if bar.dt > dt)
 
 
+def _last_h1_inside(h1: list[Candle], bos_dt: str, tf_minutes: int) -> str:
+    """dt of the last H1 opening inside the senior BOS candle (bos_dt is its open)."""
+    from datetime import datetime, timedelta
+    try:
+        opened = datetime.fromisoformat(str(bos_dt).replace("Z", "+00:00"))
+    except ValueError:
+        return bos_dt
+    last = opened + timedelta(minutes=max(60, tf_minutes) - 60)
+    text = last.strftime("%Y-%m-%d %H:%M:%S")
+    if "T" in str(bos_dt):
+        text = last.isoformat()
+    return max(bos_dt, text)
+
+
 def confirm_entry(setup: Setup, bars: list[Candle], by_tf: dict, strength: dict[str, float],
                   previous_leg: dict | None = None) -> dict | None:
     """Confirm one continuation leg on a CLOSED H1 candle.
@@ -142,8 +166,15 @@ def confirm_entry(setup: Setup, bars: list[Candle], by_tf: dict, strength: dict[
     current = h1[-1]
     if current.dt <= setup.bos_dt or current.dt == setup.last_dt:
         return None
+    bos_close_anchor = setup.bos_dt
+    if getattr(cfg, "STAGE69_CHAIN_RETEST_AFTER_BOS_CLOSE", True) and setup.tf != "H1":
+        # Stage69 F69-8: H1 внутри H4-свечи BOS — это сам пробой, а не ретест.
+        # Ретест начинается с первой H1 после закрытия свечи BOS.
+        bos_close_anchor = _last_h1_inside(h1, setup.bos_dt, TF_MINUTES.get(setup.tf, 60))
+        if current.dt <= bos_close_anchor:
+            return None
     setup.last_dt = current.dt
-    setup.age = _h1_bars_since(h1, setup.bos_dt)
+    setup.age = _h1_bars_since(h1, bos_close_anchor)
     if setup.age > int(getattr(cfg, "CHAIN_MAX_RETEST_H1_BARS", getattr(cfg, "CHAIN_MAX_RETEST_BARS", 12))):
         setup.invalid = True
         return None

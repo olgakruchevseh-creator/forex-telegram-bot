@@ -58,6 +58,15 @@ class Zone:
     failed_breakout_dt: str = ""
     failed_reclaim_dt: str = ""
     raw_quality: int = 0  # Этап 29C, только журнал, не сигнальная шкала.
+    # Stage69: последнее подтверждение зоны сканером (dt последней свечи коробки)
+    # и M15-выход, ожидающий закрытия своей H1.
+    seen_dt: str = ""
+    armed_side: str = ""
+    armed_dt: str = ""
+    armed_price: float = 0.0
+    armed_hour: str = ""
+    armed_body_ratio: float = 0.0
+    armed_expansion: float = 0.0
 
 
 def _path() -> Path:
@@ -182,7 +191,21 @@ def _compression_percentile(bars: list[Candle], window: int) -> float:
     return 100.0*sum(v <= cur for v in vals)/len(vals)
 
 def _age_in_tf_bars(zone: Zone, bars: list[Candle]) -> int:
-    return sum(1 for c in bars if c.dt > zone.created_dt)
+    # Stage69 F69-1: зона, которую сканер снова подтвердил, не «стареет» с момента
+    # первого обнаружения — иначе выход из длинного флэта всегда отсекался.
+    anchor = zone.created_dt
+    if getattr(cfg, "STAGE69_CZ_AGE_FROM_LAST_SEEN", True) and zone.seen_dt:
+        anchor = max(anchor, zone.seen_dt)
+    return sum(1 for c in bars if c.dt > anchor)
+
+
+def _hour_key(dt: str) -> str:
+    return f"{dt[:13]}:00:00" if len(dt) >= 13 else dt
+
+
+def _disarm(zone: Zone) -> None:
+    zone.armed_side = ""; zone.armed_dt = ""; zone.armed_price = 0.0
+    zone.armed_hour = ""; zone.armed_body_ratio = 0.0; zone.armed_expansion = 0.0
 
 def _track_failed_breakout_reclaim(zone: Zone, bars: list[Candle], buffer: float) -> None:
     """Record fast failed excursions/reclaims as internal evidence; never emits a separate alert."""
@@ -197,13 +220,15 @@ def _track_failed_breakout_reclaim(zone: Zone, bars: list[Candle], buffer: float
         zone.failed_breakouts += 1; zone.failed_breakout_side="SHORT"; zone.failed_breakout_dt=a.dt; zone.failed_reclaim_dt=b.dt
 
 
-def _closed_h1_break_confirm(zone: Zone, by_tf: dict, wanted: int, buffer: float) -> bool:
+def _closed_h1_break_confirm(zone: Zone, by_tf: dict, wanted: int, buffer: float, hour: str = "") -> bool:
     """Primary alert confirmation: a CLOSED H1 candle must accept outside the box."""
     h1 = _bars(by_tf, "H1")
     if len(h1) < 20:
         return False
     cur = h1[-1]
     if cur.dt <= zone.created_dt:
+        return False
+    if hour and cur.dt != hour:
         return False
     if wanted > 0:
         return cur.close > zone.high + buffer and cur.close > cur.open and _bias("H1", h1) == wanted
@@ -229,7 +254,15 @@ def _refresh_broken_state(zone: Zone, by_tf: dict) -> None:
     if len(bars) < 2:
         return
     # Two closed M15 candles back inside the original box are a deliberate reset.
-    if all(zone.low <= c.close <= zone.high for c in bars[-2:]):
+    inside = all(zone.low <= c.close <= zone.high for c in bars[-2:])
+    if inside and getattr(cfg, "STAGE69_CZ_REARM_H1_INSIDE", True):
+        # Stage69 F69-4: две M15 внутри — обычный ретест границы после выхода.
+        # Выход считается несостоявшимся, только когда H1 после него закрылась
+        # обратно в коробке.
+        h1 = _bars(by_tf, "H1")
+        out_hour = _hour_key(zone.breakout_dt)
+        inside = any(c.dt >= out_hour and zone.low <= c.close <= zone.high for c in h1[-48:])
+    if inside:
         zone.breakout_sent = False
         zone.breakout_side = ""
         zone.breakout_dt = ""
@@ -296,29 +329,55 @@ def detect_breakout(zone: Zone, by_tf: dict, strength: dict[str, float]) -> bool
     zone.age_bars = _age_in_tf_bars(zone, bars)
     max_age = int(getattr(cfg, "CONSOLIDATION_MAX_AGE_M15_BARS", 96))
     if zone.age_bars > max_age:
+        _disarm(zone)
         return False
-    body = abs(cur.close-cur.open) / max(av, 1e-12)
-    if body < float(getattr(cfg, "CONSOLIDATION_BREAK_MIN_BODY_ATR", 0.35)):
-        return False
-    if prev.close <= zone.high + buffer and cur.close > zone.high + buffer and cur.close > cur.open:
-        side, wanted = "LONG", 1
-    elif prev.close >= zone.low - buffer and cur.close < zone.low - buffer and cur.close < cur.open:
-        side, wanted = "SHORT", -1
-    else:
-        return False
-    candle_range = max(cur.high - cur.low, 1e-12)
-    body_ratio = abs(cur.close - cur.open) / candle_range
-    if body_ratio < float(getattr(cfg, "CONSOLIDATION_BREAK_MIN_BODY_RATIO", 0.60)):
-        return False
-    prev_trs = [_true_range(bars[i], bars[i-1].close) for i in range(max(1, len(bars)-9), len(bars)-1)]
-    baseline_tr = sum(prev_trs) / len(prev_trs) if prev_trs else av
-    expansion_ratio = _true_range(cur, prev.close) / max(baseline_tr, 1e-12)
-    if expansion_ratio < float(getattr(cfg, "CONSOLIDATION_BREAK_MIN_EXPANSION_RATIO", 1.15)):
-        return False
-    # M15 is the early detector only. The actual alert requires acceptance by a CLOSED H1 candle.
+    armed_mode = bool(getattr(cfg, "STAGE69_CZ_ARMED_H1_CONFIRM", True))
     h1_buffer = av * float(getattr(cfg, "CONSOLIDATION_H1_BREAK_BUFFER_ATR", 0.04))
-    if not _closed_h1_break_confirm(zone, by_tf, wanted, h1_buffer):
-        return False
+    if armed_mode and zone.armed_side:
+        # Stage69 F69-2: M15-выход уже найден раньше в этом часе; решает закрытие
+        # именно этой H1. Новые M15 не создают второй выход.
+        side = zone.armed_side; wanted = 1 if side == "LONG" else -1
+        h1 = _bars(by_tf, "H1")
+        last_h1 = h1[-1].dt if h1 else ""
+        if last_h1 < zone.armed_hour:
+            return False
+        if last_h1 != zone.armed_hour or not _closed_h1_break_confirm(zone, by_tf, wanted, h1_buffer, zone.armed_hour):
+            _disarm(zone)
+            return False
+        cross_dt, cross_price = zone.armed_dt, zone.armed_price
+        body_ratio, expansion_ratio = zone.armed_body_ratio, zone.armed_expansion
+        _disarm(zone)
+    else:
+        body = abs(cur.close-cur.open) / max(av, 1e-12)
+        if body < float(getattr(cfg, "CONSOLIDATION_BREAK_MIN_BODY_ATR", 0.35)):
+            return False
+        if prev.close <= zone.high + buffer and cur.close > zone.high + buffer and cur.close > cur.open:
+            side, wanted = "LONG", 1
+        elif prev.close >= zone.low - buffer and cur.close < zone.low - buffer and cur.close < cur.open:
+            side, wanted = "SHORT", -1
+        else:
+            return False
+        candle_range = max(cur.high - cur.low, 1e-12)
+        body_ratio = abs(cur.close - cur.open) / candle_range
+        if body_ratio < float(getattr(cfg, "CONSOLIDATION_BREAK_MIN_BODY_RATIO", 0.60)):
+            return False
+        prev_trs = [_true_range(bars[i], bars[i-1].close) for i in range(max(1, len(bars)-9), len(bars)-1)]
+        baseline_tr = sum(prev_trs) / len(prev_trs) if prev_trs else av
+        expansion_ratio = _true_range(cur, prev.close) / max(baseline_tr, 1e-12)
+        if expansion_ratio < float(getattr(cfg, "CONSOLIDATION_BREAK_MIN_EXPANSION_RATIO", 1.15)):
+            return False
+        cross_dt, cross_price = cur.dt, cur.close
+        # M15 is the early detector only. The actual alert requires acceptance by a CLOSED H1 candle.
+        hour = _hour_key(cur.dt)
+        h1 = _bars(by_tf, "H1")
+        if armed_mode and (not h1 or h1[-1].dt < hour):
+            # Своя H1 ещё не закрыта: запоминаем выход и ждём её закрытия.
+            zone.armed_side = side; zone.armed_dt = cur.dt; zone.armed_price = cur.close
+            zone.armed_hour = hour; zone.armed_body_ratio = body_ratio
+            zone.armed_expansion = expansion_ratio
+            return False
+        if not _closed_h1_break_confirm(zone, by_tf, wanted, h1_buffer):
+            return False
     confirms = 0
     for tf in ("H1", "M15", "M5"):
         tb = _bars(by_tf, tf)
@@ -334,6 +393,8 @@ def detect_breakout(zone: Zone, by_tf: dict, strength: dict[str, float]) -> bool
     zone.expansion_ratio = expansion_ratio
     zone.breakout_body_ratio = body_ratio
     lifecycle = _liquidity_lifecycle(zone, by_tf, wanted)
+    on_success = bool(getattr(cfg, "STAGE69_CZ_QUALITY_ON_SUCCESS", True))
+    base_quality, base_raw = zone.quality, zone.raw_quality
     if lifecycle:
         zone.liquidity_lifecycle = "SWEEP_RECLAIM_RETEST_EXPANSION"
         zone.liquidity_source = lifecycle["source"]
@@ -352,13 +413,17 @@ def detect_breakout(zone: Zone, by_tf: dict, strength: dict[str, float]) -> bool
         zone.reclaim_dt = ""
         zone.retest_dt = ""
     og = ohlc_movement.guard_event(by_tf, side, zone.quality)
-    if not og.get("allow", True): return False
+    if not og.get("allow", True):
+        if on_success:
+            # Stage69 F69-3: отклонённая попытка не меняет качество хранимой зоны.
+            zone.quality, zone.raw_quality = base_quality, base_raw
+        return False
     cap = 95 if getattr(cfg, "STAGE29E_CONSOLIDATION_QUALITY_CAP95", True) else 100
     zone.quality = min(cap, ohlc_movement.capped_event_quality(og, zone.quality, cap))
     zone.breakout_sent = True
     zone.breakout_side = side
-    zone.breakout_dt = cur.dt
-    zone.breakout_price = cur.close
+    zone.breakout_dt = cross_dt
+    zone.breakout_price = cross_price
     return True
 
 
@@ -464,8 +529,19 @@ def process_market(market: dict, strength: dict[str, float]) -> list[str]:
             # two closed M15 candles re-enter the original box.
             for z in [z for z in stored.values() if z.symbol==symbol]:
                 _refresh_broken_state(z, by_tf)
-            for z in [z for z in stored.values() if z.symbol==symbol and not z.breakout_sent]:
-                if detect_breakout(z, by_tf, strength) and not first:
+            fired=[z for z in stored.values() if z.symbol==symbol and not z.breakout_sent
+                   and detect_breakout(z, by_tf, strength)]
+            if getattr(cfg, "STAGE69_CZ_ONE_CARD_PER_EXIT", True) and len(fired) > 1:
+                # Stage69 F69-5: перекрывающиеся коробки одного и того же выхода —
+                # одна карточка; остальные зоны помечены пробитыми без отправки.
+                best={}
+                for z in fired:
+                    key=(z.breakout_side, z.breakout_dt)
+                    if key not in best or (TF_RANK[z.tf], z.quality) > (TF_RANK[best[key].tf], best[key].quality):
+                        best[key]=z
+                fired=list(best.values())
+            for z in fired:
+                if not first:
                     saved_h1=stage27a.closed_h1_iso(by_tf)
                     text=stage27a.stamp(format_message(z), saved_h1); event_id=_event_id(z)
                     if (event_id not in pending
@@ -484,7 +560,8 @@ def process_market(market: dict, strength: dict[str, float]) -> list[str]:
                            abs(q.low-z.low)<=max(q.high-q.low,z.high-z.low,1e-12)*.30 and
                            abs(q.high-z.high)<=max(q.high-q.low,z.high-z.low,1e-12)*.30),None)
                 if same:
-                    if not same.breakout_sent:
+                    same.seen_dt = max(same.seen_dt or same.created_dt, z.created_dt)
+                    if not same.breakout_sent and not same.armed_side:
                         same.low=z.low; same.high=z.high; same.quality=max(same.quality,z.quality)
                         same.touches_low=z.touches_low; same.touches_high=z.touches_high
                         same.width_atr=z.width_atr; same.efficiency=z.efficiency
@@ -492,6 +569,7 @@ def process_market(market: dict, strength: dict[str, float]) -> list[str]:
                         same.boundary_score=max(same.boundary_score,z.boundary_score)
                     same.last_dt=max(same.last_dt, z.last_dt)
                 else:
+                    z.seen_dt = z.created_dt
                     stored[z.zone_id]=z
         except Exception:
             log.exception("Consolidation Zone %s",symbol)

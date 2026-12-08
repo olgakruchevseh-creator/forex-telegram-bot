@@ -69,14 +69,14 @@ def _bars(by_tf: dict, tf: str) -> list[Candle]:
     return closed_candles(by_tf.get(tf) or [], TF_MINUTES[tf])
 
 
-def _pivots(bars: list[Candle], n: int) -> list[tuple[float, str]]:
+def _pivots(bars: list[Candle], n: int, with_index: bool = False) -> list[tuple]:
     result = []
     for i in range(n, len(bars) - n):
         area = bars[i - n:i + n + 1]
         if bars[i].high >= max(c.high for c in area):
-            result.append((bars[i].high, "H"))
+            result.append((bars[i].high, "H", i) if with_index else (bars[i].high, "H"))
         if bars[i].low <= min(c.low for c in area):
-            result.append((bars[i].low, "L"))
+            result.append((bars[i].low, "L", i) if with_index else (bars[i].low, "L"))
     return result[-16:]
 
 
@@ -88,9 +88,11 @@ def detect_bos(symbol: str, tf: str, bars: list[Candle]) -> RetestSetup | None:
     av = atr(bars, 14)
     if av <= 0:
         return None
-    pivots = _pivots(bars[:-1], int(getattr(cfg, "RETEST_PIVOT_BARS", 3)))
-    highs = [price for price, kind in pivots if kind == "H"]
-    lows = [price for price, kind in pivots if kind == "L"]
+    pivots = _pivots(bars[:-1], int(getattr(cfg, "RETEST_PIVOT_BARS", 3)), with_index=True)
+    highs = [price for price, kind, _i in pivots if kind == "H"]
+    lows = [price for price, kind, _i in pivots if kind == "L"]
+    high_i = [i for _p, kind, i in pivots if kind == "H"]
+    low_i = [i for _p, kind, i in pivots if kind == "L"]
     buffer = av * float(getattr(cfg, "RETEST_BOS_BUFFER_ATR", 0.08))
     min_body = av * float(getattr(cfg, "RETEST_BOS_BODY_ATR", 0.50))
     body = abs(current.close - current.open)
@@ -101,6 +103,15 @@ def detect_bos(symbol: str, tf: str, bars: list[Candle]) -> RetestSetup | None:
         side, level = "SHORT", lows[-1]
     if not side:
         return None
+    if getattr(cfg, "STAGE69_RETEST_BOS_FIRST_CLOSE", True):
+        # Stage69 F69-10 (= F69-9 Chain Entries): закрытие за свингом уже было —
+        # это не новый BOS.
+        pivot_i = (high_i if side == "LONG" else low_i)[-1]
+        between = bars[pivot_i + 1:len(bars) - 1]
+        if side == "LONG" and any(c.close > level + buffer for c in between):
+            return None
+        if side == "SHORT" and any(c.close < level - buffer for c in between):
+            return None
     precision = 3 if "JPY" in symbol else 5
     setup_id = f"{symbol}|{tf}|{side}|{level:.{precision}f}|{current.dt}"
     return RetestSetup(setup_id, symbol, tf, side, level, current.dt, current.dt,
@@ -128,8 +139,21 @@ def confirm_retest(setup: RetestSetup, h1: list[Candle], by_tf: dict,
     current = h1[-1]
     if current.dt <= setup.bos_dt or current.dt == setup.last_h1_dt:
         return None
-    setup.last_h1_dt = current.dt
-    setup.age += 1
+    if getattr(cfg, "STAGE69_RETEST_AFTER_BOS_CLOSE", True):
+        # Stage69 F69-8/10: H1 внутри H4-свечи BOS — сам пробой; удержание и
+        # ретест — только после её закрытия. Возраст — закрытые H1 с того момента.
+        import chain_entries
+        anchor = setup.bos_dt
+        if setup.tf != "H1":
+            anchor = chain_entries._last_h1_inside(h1, setup.bos_dt, TF_MINUTES.get(setup.tf, 60))
+        if current.dt <= anchor:
+            return None
+        setup.last_h1_dt = current.dt
+        # закрытые H1 после якоря; не меньше счётчика (пропущенный скан не молодит сетап)
+        setup.age = max(setup.age + 1, sum(1 for c in h1 if c.dt > anchor))
+    else:
+        setup.last_h1_dt = current.dt
+        setup.age += 1
     if setup.age > int(getattr(cfg, "RETEST_MAX_H1_BARS", 12)):
         setup.invalid = True
         setup.status = "EXPIRED"
@@ -274,7 +298,10 @@ def process_market(market: dict, strength: dict[str, float]) -> list[str]:
             for tf in SCAN_TFS:
                 key = f"{symbol}|{tf}"
                 existing = setups.get(key)
-                if existing and not existing.invalid:
+                waiting = (getattr(cfg, "STAGE69_RETEST_ONE_PENDING", True) and existing is not None
+                           and any(isinstance(item, dict) and item.get("setup_id") == existing.setup_id
+                                   for item in pending.values()))
+                if existing and not existing.invalid and not waiting:
                     event = confirm_retest(existing, h1, by_tf, strength)
                     if event and not first:
                         saved_h1=stage27a.closed_h1_iso(by_tf)

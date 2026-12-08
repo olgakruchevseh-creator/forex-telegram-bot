@@ -49,6 +49,9 @@ class Phase:
     exit_dt: str = ""
     exit_price: float = 0.0
     raw_quality: int = 0  # Этап 29C: только наблюдение.
+    seen_dt: str = ""      # Stage69: последняя свеча коробки, на которой сканер снова видел фазу
+    invalid_dt: str = ""   # Stage69: H1, на которой фаза снята (противоположная граница / возраст)
+    invalid_reason: str = ""
 
 
 def _path() -> Path:
@@ -132,6 +135,38 @@ def _bias(tf: str, bars: list[Candle]) -> int:
     return view.bias if view else 0
 
 
+def _invalidate_reason(phase: Phase, bars: list[Candle], buffer: float) -> str:
+    """Stage69 F69-6/7: why a stored phase can no longer produce an exit ('' = alive).
+
+    Opposite acceptance: accumulation (LONG) whose H1 closes stayed below the
+    range low for PHASE_INVALID_OPPOSITE_H1 bars in a row — or one close more
+    than PHASE_INVALID_OPPOSITE_WIDTH widths below — is a breakdown, not a
+    spring. Distribution mirrors this above the high. Closed H1 only.
+    """
+    if getattr(cfg, "STAGE69_PHASE_INVALIDATE_OPPOSITE", True):
+        width = max(phase.high - phase.low, 1e-12)
+        need = max(1, int(getattr(cfg, "PHASE_INVALID_OPPOSITE_H1", 3)))
+        far = float(getattr(cfg, "PHASE_INVALID_OPPOSITE_WIDTH", 1.0)) * width
+        after = [c for c in bars if c.dt > phase.created_dt]
+        if phase.side == "LONG":
+            beyond = [phase.low - buffer - c.close for c in after]
+        else:
+            beyond = [c.close - phase.high - buffer for c in after]
+        run = 0
+        for value in beyond:
+            run = run + 1 if value > 0 else 0
+            if run >= need:
+                return "цена закрепилась за противоположной границей"
+            if value > far:
+                return "закрытие H1 далеко за противоположной границей"
+    if getattr(cfg, "STAGE69_PHASE_AGE_FROM_LAST_SEEN", True):
+        anchor = max(phase.created_dt, phase.seen_dt or "")
+        age = sum(1 for c in bars if c.dt > anchor)
+        if age > int(getattr(cfg, "PHASE_MAX_AGE_H1", 72)):
+            return f"фаза не подтверждалась {age} H1"
+    return ""
+
+
 def detect_exit(phase: Phase, bars: list[Candle], by_tf: dict, strength: dict[str, float]) -> bool:
     if phase.exit_sent or phase.invalid or len(bars) < 2:
         return False
@@ -141,6 +176,13 @@ def detect_exit(phase: Phase, bars: list[Candle], by_tf: dict, strength: dict[st
     phase.last_dt = current.dt
     av = atr(bars, 14) or max(phase.high-phase.low, 1e-12)
     buffer = av * float(getattr(cfg, "PHASE_BREAK_BUFFER_ATR", getattr(cfg, "AMD_FAMILY_BREAK_BUFFER_ATR", .08)))
+    reason = _invalidate_reason(phase, bars, buffer)
+    if reason:
+        phase.invalid = True
+        phase.invalid_dt = current.dt
+        phase.invalid_reason = reason
+        phase.status = "ФАЗА СНЯТА"
+        return False
     wanted = 1 if phase.side == "LONG" else -1
     if wanted > 0:
         crossed = prev.close <= phase.high + buffer and current.close > phase.high + buffer and current.close > current.open
@@ -393,7 +435,8 @@ def process_market(market: dict, strength: dict[str, float]) -> list[str]:
         try:
             by_tf = market.get(symbol) or {}
             # Existing ranges: only a newly crossed boundary can create exit.
-            active = sorted([p for p in stored.values() if p.symbol == symbol and not p.exit_sent],
+            active = sorted([p for p in stored.values() if p.symbol == symbol and not p.exit_sent
+                             and not p.invalid],
                             key=lambda p: (TF_RANK.get(p.tf, 0), p.quality), reverse=True)
             emitted: list[Phase] = []
             for phase in active:
@@ -482,6 +525,18 @@ def process_market(market: dict, strength: dict[str, float]) -> list[str]:
                     # A matching higher-TF phase replaces the unconfirmed lower-TF copy.
                     stored.pop(same.phase_id, None)
                     stored[phase.phase_id] = phase
+                elif same and same.invalid and not same.exit_sent:
+                    # Stage69: снятая фаза не обновляется и не держит ценовую полосу.
+                    # Новая фаза в той же полосе — только из окна, начавшегося
+                    # после снятия (сломанная коробка не возвращается под старым id).
+                    tf_bars = _bars(by_tf, phase.tf)
+                    window = max(1, int(getattr(cfg, "PHASE_RANGE_BARS", 24)))
+                    start = tf_bars[-window].dt if len(tf_bars) >= window else ""
+                    if start and same.invalid_dt and start > same.invalid_dt:
+                        phase.phase_id = phase.phase_id + "|" + str(phase.created_dt)
+                        if phase.phase_id not in stored:
+                            phase.seen_dt = phase.created_dt
+                            stored[phase.phase_id] = phase
                 elif same:
                     if (same.exit_sent
                             and getattr(cfg, "STAGE27C_PHASE_CROSS_TF_DEDUP", True)
@@ -497,6 +552,7 @@ def process_market(market: dict, strength: dict[str, float]) -> list[str]:
                         if phase.last_dt > same.last_dt:
                             same.last_dt = phase.last_dt
                     else:
+                        same.seen_dt = max(same.seen_dt or same.created_dt, phase.created_dt)
                         same.low, same.high = phase.low, phase.high
                         same.quality = max(same.quality, phase.quality)
                         same.raw_quality = max(same.raw_quality, phase.raw_quality)
@@ -504,8 +560,10 @@ def process_market(market: dict, strength: dict[str, float]) -> list[str]:
                 else:
                     # Rounded phase IDs can coincide even if ranges differ.
                     # A terminal lifecycle may never be overwritten.
-                    if phase.phase_id in stored and stored[phase.phase_id].exit_sent:
+                    if phase.phase_id in stored and (stored[phase.phase_id].exit_sent
+                                                     or stored[phase.phase_id].invalid):
                         continue
+                    phase.seen_dt = phase.created_dt
                     stored[phase.phase_id] = phase
                     # A range after a prior move is context, not a confirmed
                     # trading direction. Notify only after a closed-candle exit.
