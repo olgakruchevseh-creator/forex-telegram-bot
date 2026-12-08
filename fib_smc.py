@@ -121,6 +121,36 @@ def _smc_zone_overlap(h1: list[Candle], side: str, zone_low: float, zone_high: f
     return True, ob_low, ob_high, "Order Block + FVG" if fvg else "Order Block"
 
 
+def _leg_ob_overlap(h1: list[Candle], start_i: int, end_i: int, side: str, zone_low: float, zone_high: float, av: float) -> tuple[bool, float, float, str]:
+    """Stage68: Order Block = opposite-colour candle INSIDE the impulse leg
+    whose body overlaps OTE (the candle the displacement left from).
+
+    The old proxy searched the last 8 bars of «leg + last 4 H1», i.e. it
+    usually picked a pullback candle that was itself sitting in OTE.
+    """
+    leg = h1[start_i:end_i+1]
+    chosen = None
+    for c in reversed(leg[:-1]):
+        opposite = c.close < c.open if side == "LONG" else c.close > c.open
+        if not opposite:
+            continue
+        lo, hi = min(c.open, c.close), max(c.open, c.close)
+        if max(zone_low, lo) <= min(zone_high, hi):
+            chosen = c
+            break
+    if chosen is None:
+        return False, 0.0, 0.0, ""
+    ob_low, ob_high = min(chosen.open, chosen.close), max(chosen.open, chosen.close)
+    fvg = False
+    for i in range(max(start_i + 2, 2), end_i + 1):
+        a, c = h1[i-2], h1[i]
+        if side == "LONG" and c.low > a.high + av*.03:
+            fvg = True; break
+        if side == "SHORT" and c.high < a.low - av*.03:
+            fvg = True; break
+    return True, ob_low, ob_high, "Order Block + FVG" if fvg else "Order Block"
+
+
 def _h1_confirmation(h1: list[Candle], side: str, av_h1: float) -> tuple[bool, float, float]:
     """Closed-H1 owns delivery.  Confirm a real close through recent structure."""
     if len(h1) < 10:
@@ -151,29 +181,45 @@ def detect_setup(symbol: str, by_tf: dict, strength: dict[str, float], events=No
     swings = zigzag(h1, float((getattr(cfg, "ZIGZAG_PCT", {'W1': 1.2, 'D1': 0.7, 'H4': 0.35, 'H1': 0.18, 'M15': 0.12, 'M5': 0.08}) or {}).get("H1", .18)), int(getattr(cfg, "ZIGZAG_MIN_BARS", 3)))
     if len(swings) < 2:
         return None
-    start, end = swings[-2], swings[-1]
-    if start.kind == end.kind or end.index >= len(h1)-1:
-        return None
-    side = "LONG" if (start.kind, end.kind) == ("low", "high") else "SHORT" if (start.kind, end.kind) == ("high", "low") else ""
-    if not side:
-        return None
     av = atr(h1, 14)
-    move = abs(end.price-start.price)
-    if av <= 0 or move < av*float(getattr(cfg, "FIB_SMC_MIN_IMPULSE_ATR", 2.2)):
+    if av <= 0:
         return None
-    # OTE is measured only on a genuine displacement leg, not on a slow grind.
-    leg = h1[start.index:end.index+1]
-    if len(leg) < 2:
-        return None
-    path = sum(abs(leg[i].close-leg[i-1].close) for i in range(1,len(leg)))
-    efficiency = move/path if path > 0 else 0.0
-    if efficiency < float(getattr(cfg, "FIB_SMC_MIN_IMPULSE_EFFICIENCY", .55)):
-        return None
-    wanted = 1 if side == "LONG" else -1
-    # D1/H4: запрет только на одновременное сильное противоречие; H4 должен поддерживать setup.
     h4_bias, d1_bias = _bias("H4", h4), _bias("D1", d1)
-    if h4_bias != wanted or d1_bias == -wanted:
+    # Stage68: the newest ZigZag swing is the one still forming. Once the
+    # pullback into OTE is deep enough, ZigZag records it as that newest
+    # swing; the impulse is then the previous leg (swings[-3] -> swings[-2]).
+    # The old code then read the pullback itself as the "impulse" and the
+    # setup was rejected by H4: Fib+SMC fired almost only on shallow pullbacks.
+    legs = [(swings[-2], swings[-1])]
+    if getattr(cfg, "STAGE68_FIBSMC_CONFIRMED_PULLBACK_LEG", True) and len(swings) >= 3:
+        legs.append((swings[-3], swings[-2]))
+    picked = None
+    for start, end in legs:
+        if start.kind == end.kind or end.index >= len(h1)-1:
+            continue
+        side = "LONG" if (start.kind, end.kind) == ("low", "high") else "SHORT" if (start.kind, end.kind) == ("high", "low") else ""
+        if not side:
+            continue
+        move = abs(end.price-start.price)
+        if move < av*float(getattr(cfg, "FIB_SMC_MIN_IMPULSE_ATR", 2.2)):
+            continue
+        # OTE is measured only on a genuine displacement leg, not on a slow grind.
+        leg = h1[start.index:end.index+1]
+        if len(leg) < 2:
+            continue
+        path = sum(abs(leg[i].close-leg[i-1].close) for i in range(1,len(leg)))
+        efficiency = move/path if path > 0 else 0.0
+        if efficiency < float(getattr(cfg, "FIB_SMC_MIN_IMPULSE_EFFICIENCY", .55)):
+            continue
+        wanted = 1 if side == "LONG" else -1
+        # D1/H4: запрет только на одновременное сильное противоречие; H4 должен поддерживать setup.
+        if h4_bias != wanted or d1_bias == -wanted:
+            continue
+        picked = (start, end, side, move, efficiency, wanted)
+        break
+    if picked is None:
         return None
+    start, end, side, move, efficiency, wanted = picked
 
     fib_a = float(getattr(cfg, "FIB_SMC_RETRACE_MIN", 0.618))
     fib_b = float(getattr(cfg, "FIB_SMC_RETRACE_MAX", .786))
@@ -190,14 +236,20 @@ def detect_setup(symbol: str, by_tf: dict, strength: dict[str, float], events=No
     # Invalidate a body-close beyond the impulse origin / excessive retracement.
     deep = float(getattr(cfg, "FIB_SMC_DEEP_RETRACE_MAX", .85))
     invalid = (end.price-move*deep) if side == "LONG" else (end.price+move*deep)
-    if (side == "LONG" and any(c.close < invalid for c in recent)) or (side == "SHORT" and any(c.close > invalid for c in recent)):
+    # Stage68: any close beyond the deep level since the impulse end voids it,
+    # not only one inside the last 4 H1.
+    since = h1[end.index+1:] if getattr(cfg, "STAGE68_FIBSMC_DEEP_SINCE_END", True) else recent
+    if (side == "LONG" and any(c.close < invalid for c in since)) or (side == "SHORT" and any(c.close > invalid for c in since)):
         return None
     # Shared route classifier prevents RANGE/COMPRESSION from masquerading as a pullback.
     pb = pullback_regime.classify(symbol, -wanted, d1_bias, h4_bias, by_tf)
     if pb.mode in ("RANGE", "COMPRESSION"):
         return None
 
-    ob_ok, ob_low, ob_high, smc_zone = _smc_zone_overlap(h1[:end.index+1] + recent, side, zone_low, zone_high, av)
+    if getattr(cfg, "STAGE68_FIBSMC_OB_IN_LEG", True):
+        ob_ok, ob_low, ob_high, smc_zone = _leg_ob_overlap(h1, start.index, end.index, side, zone_low, zone_high, av)
+    else:
+        ob_ok, ob_low, ob_high, smc_zone = _smc_zone_overlap(h1[:end.index+1] + recent, side, zone_low, zone_high, av)
     sweep_ok, sweep_price = _recent_liquidity_sweep(h1, side, zone_low, zone_high, av)
     # Требуем реальную SMC-конфлюэнцию: OB overlap ИЛИ liquidity sweep; лучше оба.
     if not (ob_ok or sweep_ok):
@@ -222,7 +274,11 @@ def detect_setup(symbol: str, by_tf: dict, strength: dict[str, float], events=No
     confirmations = 3 + int(ob_ok) + int(sweep_ok) + int(h4_bias == wanted) + int(d1_bias == wanted)
     quality = min(97, 70 + confirmations*3 + min(7, int(move/av)) + min(6, int(max(0.0, gap * wanted)*35)) + int(og.get('quality_delta',0)))
     return {
-        "key": f"{symbol}|{side}|{h1[end.index].dt}|{end.price:.6f}|{m15[-1].dt}",
+        # Stage68: one setup = one confirming H1. The M15 time in the key
+        # produced a new key every 15 minutes for the same card.
+        "key": (f"{symbol}|{side}|{h1[end.index].dt}|{end.price:.6f}|{h1[-1].dt}"
+                if getattr(cfg, "STAGE68_FIBSMC_H1_KEY", True)
+                else f"{symbol}|{side}|{h1[end.index].dt}|{end.price:.6f}|{m15[-1].dt}"),
         "symbol": symbol, "side": side, "zone_low": zone_low, "zone_high": zone_high,
         "fib_min": fib_a, "fib_max": fib_b, "fib_reference": fib_ref, "impulse_start": start.price, "impulse_end": end.price,
         "impulse_start_dt": h1[start.index].dt, "impulse_end_dt": h1[end.index].dt,

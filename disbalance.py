@@ -83,7 +83,7 @@ def _closed_map(by_tf: dict) -> dict[str, list[Candle]]:
     }
 
 
-def _structural_bos_level(tf: str, bars: list[Candle], side_i: int, lookback: int) -> float:
+def _structural_bos_level(tf: str, bars: list[Candle], side_i: int, lookback: int) -> float | None:
     """Return the latest confirmed structural swing level for BOS.
 
     Prefer the project's existing ZigZag geometry (confirmed on bars before the
@@ -99,6 +99,23 @@ def _structural_bos_level(tf: str, bars: list[Candle], side_i: int, lookback: in
         swings = []
     wanted = "H" if side_i > 0 else "L"
     structural = [x for x in swings if str(getattr(x, "kind", "")).upper().startswith(wanted)]
+    if getattr(cfg, "STAGE68_DISBALANCE_FINAL_SWING_BOS", True):
+        # Stage68: the newest ZigZag swing is still extending (final=False).
+        # Breaking it is the same leg going on, not a BOS (51% of candidates).
+        # A confirmed swing already closed through earlier = BOS was earlier.
+        confirmed = [x for x in structural if getattr(x, "final", True)]
+        if confirmed:
+            last = confirmed[-1]
+            idx = int(getattr(last, "index", -1))
+            after = history[idx + 1:] if 0 <= idx < len(history) else []
+            price = float(last.price)
+            if any((b.close > price) if side_i > 0 else (b.close < price) for b in after):
+                return None
+            return price
+        # No confirmed swing yet (flat/short history): conservative rolling
+        # extreme, as the docstring promises, not the still-forming swing.
+        previous = history[-lookback:]
+        return max(x.high for x in previous) if side_i > 0 else min(x.low for x in previous)
     if structural:
         return float(structural[-1].price)
     previous = history[-lookback:]
@@ -124,13 +141,13 @@ def _candidate(symbol: str, tf: str, bars: list[Candle]) -> Signal | None:
         return None
     if side_i > 0:
         bos = _structural_bos_level(tf, bars, side_i, lookback)
-        if c.close <= bos + av * 0.04 or bars[-2].close > bos:
+        if bos is None or c.close <= bos + av * 0.04 or bars[-2].close > bos:
             return None
         zone_low, zone_high = c.open, c.open + body * 0.5
         side = "LONG"
     else:
         bos = _structural_bos_level(tf, bars, side_i, lookback)
-        if c.close >= bos - av * 0.04 or bars[-2].close < bos:
+        if bos is None or c.close >= bos - av * 0.04 or bars[-2].close < bos:
             return None
         zone_low, zone_high = c.open - body * 0.5, c.open
         side = "SHORT"

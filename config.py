@@ -2111,3 +2111,15 @@ STAGE67_KAMA_FILTER = True                 # Adaptive Direction (KAMA): напр
 KAMA_FILTER_F = 0.5                        # ... множитель фильтра (Кауфман: 0.1 быстрый … 1.0 медленный)
 STAGE67_CONTEXT_OPPOSITE_TIE = True        # Signal Context: точная ничья LONG/SHORT одной пары (структура, ТФ, качество) — обе стороны снимаются, а не первая по порядку сканеров
 STAGE67_CONTEXT_OPPOSITE_JOURNAL = True    # Signal Context: союзники вытесненной стороны тоже записываются в журнал как BLOCKED/opposite_weaker
+
+# Stage68 — раунд 14: smart_money_62_26 / daily_high_low / disbalance / fib_smc (08.12.2026)
+STAGE68_SMC6226_POOL_PIVOT = True          # 62-26: снятый уровень = подтверждённый свинг (фрактал 2+2), а не лой/хай соседней свечи (было 67% сетапов)
+STAGE68_SMC6226_BOS_FIRST_CLOSE = True     # 62-26: MSS — первое закрытие за уровнем; если структуру сломала свеча без displacement, сетапа нет
+STAGE68_PDHL_SWEEP_FIRST_TAKE = True       # PDH/PDL: «СНЯТИЕ И ВОЗВРАТ» только если уровень ещё не снимали после закрытия дня (79% карточек были повторными)
+STAGE68_PDHL_FRESH_TR1 = True              # PDH/PDL: TR1 — только H4/D1 экстремум, который цена ещё не проходила (60% TR1 были пройдены)
+STAGE68_PDHL_CONTEXT_STATE = True          # PDH/PDL контекст Master: «возвращён» — пока цена по ту сторону; пройденный уровень не «не снят»
+STAGE68_DISBALANCE_FINAL_SWING_BOS = True  # Disbalance: BOS только через подтверждённый свинг, ещё не пробитый закрытием (51% — формирующийся свинг)
+STAGE68_FIBSMC_CONFIRMED_PULLBACK_LEG = True  # Fib+SMC: импульс = предыдущая нога, когда откат уже записан ZigZag как новый свинг
+STAGE68_FIBSMC_DEEP_SINCE_END = True       # Fib+SMC: закрытие за 85% с конца импульса отменяет сетап (было: только последние 4 H1)
+STAGE68_FIBSMC_OB_IN_LEG = True            # Fib+SMC: OB — встречная свеча внутри импульса, перекрывающая OTE (было: свеча самого отката)
+STAGE68_FIBSMC_H1_KEY = True               # Fib+SMC: ключ сетапа по подтверждающей H1 (было: по M15 — новый ключ каждые 15 минут)

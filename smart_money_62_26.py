@@ -95,6 +95,27 @@ def _pivots(bars: list[Candle], n: int = 2) -> list[tuple[int, float, str]]:
     return out[-30:]
 
 
+def _confirmed_pool(h1: list[Candle], j: int, before: list[Candle], kind: str, n: int = 2) -> bool:
+    """Stage68: the swept level must be a confirmed swing (fractal n=2).
+
+    The 12-H1 extreme was very often the low/high of the candle right before
+    the sweep: a lower low in a falling sequence, not resting liquidity.
+    """
+    if not before:
+        return False
+    pick = (min if kind == "low" else max)
+    key = (lambda x: before[x].low) if kind == "low" else (lambda x: before[x].high)
+    pi = pick(range(len(before)), key=key)
+    gi = j - len(before) + pi
+    if gi - n < 0 or j - gi <= n:
+        return False
+    lvl = h1[gi].low if kind == "low" else h1[gi].high
+    left = h1[gi-n:gi]
+    if kind == "low":
+        return all(c.low > lvl for c in left)
+    return all(c.high < lvl for c in left)
+
+
 def _strength_ok(symbol: str, side: str, strength: dict[str, float]) -> tuple[bool, float]:
     base, quote = split_pair(symbol)
     gap = strength.get(base, 0.0) - strength.get(quote, 0.0)
@@ -131,12 +152,15 @@ def _find_setup(symbol: str, d1: list[Candle], h4: list[Candle], h1: list[Candle
         if len(before) < 6: continue
         prior_high = max(c.high for c in before)
         prior_low = min(c.low for c in before)
+        pool_ok = (lambda kind: True)
+        if getattr(cfg, "STAGE68_SMC6226_POOL_PIVOT", True):
+            pool_ok = (lambda kind, _j=j, _b=before: _confirmed_pool(h1, _j, _b, kind))
         # Sweep opposite the intended direction.
-        if htf == 1 and sweep.low < prior_low-sweep_buf and sweep.close > prior_low:
+        if htf == 1 and sweep.low < prior_low-sweep_buf and sweep.close > prior_low and pool_ok("low"):
             side, sweep_level, sweep_price = "LONG", prior_low, sweep.low
             mss_level = max(c.high for c in h1[max(0,j-6):j])
             temporal_anchor = max(h1[max(0,j-anchor_look):j], key=lambda x: x.high).dt
-        elif htf == -1 and sweep.high > prior_high+sweep_buf and sweep.close < prior_high:
+        elif htf == -1 and sweep.high > prior_high+sweep_buf and sweep.close < prior_high and pool_ok("high"):
             side, sweep_level, sweep_price = "SHORT", prior_high, sweep.high
             mss_level = min(c.low for c in h1[max(0,j-6):j])
             temporal_anchor = min(h1[max(0,j-anchor_look):j], key=lambda x: x.low).dt
@@ -155,11 +179,18 @@ def _find_setup(symbol: str, d1: list[Candle], h4: list[Candle], h1: list[Candle
             broke = c.close > mss_level+bos_buf if side == "LONG" else c.close < mss_level-bos_buf
             impulse = c.close > c.open if side == "LONG" else c.close < c.open
             if not (broke and impulse and body >= body_need):
+                if broke and getattr(cfg, "STAGE68_SMC6226_BOS_FIRST_CLOSE", True):
+                    # Stage68: structure already shifted on a close without
+                    # displacement; a later big candle is continuation, not MSS.
+                    break
                 continue
             impulse_low = min(x.low for x in h1[j:k+1])
             impulse_high = max(x.high for x in h1[j:k+1])
             rng = impulse_high-impulse_low
-            if rng < av * 1.1: continue
+            if rng < av * 1.1:
+                if getattr(cfg, "STAGE68_SMC6226_BOS_FIRST_CLOSE", True):
+                    break
+                continue
             # 62-26 is a price/time cluster, not a 26%-wide price band.
             # Price geometry is centred on the canonical 61.8% retracement;
             # tolerance is volatility-normalised and deliberately narrow.

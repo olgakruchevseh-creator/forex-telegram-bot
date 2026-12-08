@@ -55,6 +55,9 @@ class DailyHighLowTests(unittest.TestCase):
     @patch.object(dhl, "_bias", return_value=-1)
     def test_reject_high_is_short(self, _bias):
         by_tf = candles("LONG")
+        # Stage68: the fixture's earlier H1 rose through PDH (1.1000) already;
+        # a sweep card needs the first take of the level, so keep them below it.
+        by_tf["H1"] = [Candle(c.dt, c.open, min(c.high, 1.0999), c.low, c.close) for c in by_tf["H1"]]
         last = by_tf["H1"][-1]
         by_tf["H1"][-1] = Candle(last.dt, 1.0998, 1.1001, 1.0988, 1.0990)
         event = dhl.detect_event("EUR/USD", by_tf, {"EUR": 0, "USD": .2})
@@ -64,6 +67,8 @@ class DailyHighLowTests(unittest.TestCase):
     @patch.object(dhl, "_bias", return_value=1)
     def test_reject_low_is_long(self, _bias):
         by_tf = candles("SHORT")
+        # Stage68: keep the earlier H1 above PDL (1.0900): first take of the level.
+        by_tf["H1"] = [Candle(c.dt, c.open, c.high, max(c.low, 1.0901), c.close) for c in by_tf["H1"]]
         last = by_tf["H1"][-1]
         by_tf["H1"][-1] = Candle(last.dt, 1.0902, 1.0912, 1.0899, 1.0910)
         event = dhl.detect_event("EUR/USD", by_tf, {"EUR": .2, "USD": 0})

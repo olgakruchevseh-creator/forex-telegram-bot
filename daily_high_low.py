@@ -97,6 +97,16 @@ def analyze_pdh_pdl(by_tf: dict, candidate_side: int) -> PDContext | None:
         swept = any(sweep_buf <= (c.high-level) <= max_sweep for c in recent)
         reclaimed = any(sweep_buf <= (c.high-level) <= max_sweep and c.close < level - reclaim_buf for c in recent)
         distance = abs(current.close - level) / av
+    if getattr(cfg, "STAGE68_PDHL_CONTEXT_STATE", True):
+        # Stage68: «возвращён» only while the current close is still back on
+        # the reclaim side (37% of +1 had already lost the level again), and a
+        # level already traded through since the day closed is not «unswept».
+        held = current.close > level if candidate_side > 0 else current.close < level
+        reclaimed = reclaimed and held
+        today = [c for c in hourly if c.dt > ref.dt]
+        taken = any(((level - c.low) if candidate_side > 0 else (c.high - level)) >= sweep_buf for c in today)
+        beyond = current.close < level if candidate_side > 0 else current.close > level
+        swept = swept or taken or beyond
     if reclaimed:
         return PDContext(1, name, level, swept, True, distance)
     near = float(getattr(cfg, "PDH_PDL_NEAR_ATR", 1.0))
@@ -146,6 +156,18 @@ def detect_event(symbol: str, by_tf: dict, strength: dict[str, float]) -> dict |
         event = ("HIGH", "СНЯТИЕ PDH И ВОЗВРАТ", "SHORT", reference.high)
     elif sweep_buffer <= pdl_pen <= max_sweep and current.close > reference.low + reclaim_buffer and current.close > current.open:
         event = ("LOW", "СНЯТИЕ PDL И ВОЗВРАТ", "LONG", reference.low)
+    if event and "СНЯТИЕ" in event[1] and getattr(cfg, "STAGE68_PDHL_SWEEP_FIRST_TAKE", True):
+        # Stage68: the liquidity beyond PDH/PDL is taken once. 79% of sweep
+        # cards came after an earlier H1 of the same day had already gone
+        # through the level (breakout or previous pierce).
+        lvl = event[3]
+        earlier = [c for c in hourly[:-1] if c.dt > reference.dt]
+        if event[0] == "HIGH":
+            taken = any(c.high - lvl >= sweep_buffer for c in earlier)
+        else:
+            taken = any(lvl - c.low >= sweep_buffer for c in earlier)
+        if taken:
+            event = None
     if not event:
         return None
 
@@ -177,11 +199,21 @@ def detect_event(symbol: str, by_tf: dict, strength: dict[str, float]) -> dict |
     m5_bars = _bars(by_tf, "M5")
     current_price = float(m5_bars[-1].close) if m5_bars else float(current.close)
     target_candidates = []
+    fresh_tr = bool(getattr(cfg, "STAGE68_PDHL_FRESH_TR1", True))
+    if fresh_tr:
+        import movement_progress
+        from types import SimpleNamespace
     for tf in ("H4", "D1"):
         tf_bars = _bars(by_tf, tf)
-        for c in tf_bars[-40:]:
+        base = max(0, len(tf_bars) - 40)
+        for n, c in enumerate(tf_bars[-40:]):
             px = float(c.high if side == "LONG" else c.low)
             if (side == "LONG" and px > current_price + av * .35) or (side == "SHORT" and px < current_price - av * .35):
+                # Stage68: an H4/D1 extreme that price already traded through
+                # is not a target (60% of TR1 were such levels).
+                if fresh_tr and movement_progress.level_taken(
+                        by_tf, tf, tf_bars, SimpleNamespace(price=px, index=base + n), wanted):
+                    continue
                 target_candidates.append(px)
     if target_candidates:
         tr1 = min(target_candidates, key=lambda px: abs(px-current_price))
