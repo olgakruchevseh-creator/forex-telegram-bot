@@ -23,6 +23,27 @@ def _body(c): return abs(float(c.close)-float(c.open))
 def _rng(c): return max(float(c.high)-float(c.low),1e-12)
 def _d(c): return 1 if c.close>c.open else -1 if c.close<c.open else 0
 
+def _at_entry_level(bars, side, av):
+    """Close within TI_ENTRY_LEVEL_ATR of the nearest confirmed 2/2 fractal swing
+    on the protective side (swing low for LONG, swing high for SHORT) that is
+    still intact: no later close went through it by more than the tolerance."""
+    tol=float(getattr(cfg,"TI_ENTRY_LEVEL_ATR",.6))*av
+    look=int(getattr(cfg,"TI_ENTRY_LEVEL_LOOKBACK",40))
+    n=len(bars); close=float(bars[-1].close); best=None
+    for i in range(max(2,n-look),n-2):   # right side of the fractal = 2 closed bars
+        if side>0:
+            lv=float(bars[i].low)
+            if not all(lv<=float(bars[j].low) for j in (i-2,i-1,i+1,i+2)): continue
+            if any(float(x.close)<lv-tol for x in bars[i+1:]): continue   # broken support
+            dist=close-lv
+        else:
+            lv=float(bars[i].high)
+            if not all(lv>=float(bars[j].high) for j in (i-2,i-1,i+1,i+2)): continue
+            if any(float(x.close)>lv+tol for x in bars[i+1:]): continue
+            dist=lv-close
+        if -tol<=dist<=tol and (best is None or abs(dist)<best): best=abs(dist)
+    return best is not None
+
 def analyze_symbol(symbol:str, by_tf:dict, direction:int, source_tf:str="H1") -> TradingIntelligence:
     side=1 if direction>0 else -1; tf=source_tf if source_tf in _TF_MIN else "H1"
     bars=closed_candles((by_tf or {}).get(tf) or [],_TF_MIN[tf])
@@ -46,10 +67,20 @@ def analyze_symbol(symbol:str, by_tf:dict, direction:int, source_tf:str="H1") ->
     if directional>=1.15 and avg_overlap<.55: approach="ИМПУЛЬСНЫЙ"
     elif avg_overlap>=.72: approach="СЖАТЫЙ/БОКОВОЙ"
     elif directional<=-.45: approach="ПРОТИВ НАПРАВЛЕНИЯ"
+    elif getattr(cfg,"STAGE74_TI_PULLBACK_SPLIT",True) and directional<float(getattr(cfg,"TI_CONTROLLED_MIN_DIRECTIONAL",.15)):
+        # Stage74 (C73-2): a weak drift AGAINST the trade is a pullback, not a
+        # «controlled approach».  Normal for an entry on a retracement, but it
+        # earns the +5 only when it has arrived at the entry level (a prior
+        # closed-H1 swing on the trade's protective side).  Away from it the
+        # pullback is neutral.  Before, both sides got the same +5, so the
+        # bucket discriminated nothing.
+        approach="ОТКАТ К УРОВНЮ" if _at_entry_level(bars,side,av) else "ОТКАТ"
     else: approach="КОНТРОЛИРУЕМЫЙ"
     pa=50
     if approach=="ИМПУЛЬСНЫЙ": pa+=10; facts.append("подход цены импульсный")
     elif approach=="КОНТРОЛИРУЕМЫЙ": pa+=5; facts.append("подход цены контролируемый")
+    elif approach=="ОТКАТ К УРОВНЮ": pa+=5; facts.append("откат пришёл к уровню входа (прошлый свинг H1)")
+    elif approach=="ОТКАТ": facts.append("откат против направления, до уровня входа не дошёл")
     elif approach=="СЖАТЫЙ/БОКОВОЙ": pa-=5; facts.append("подход цены сжатый/боковой")
     else: pa-=9; facts.append("последний подход цены против направления")
     own_pa=max(0,min(100,pa))   # approach only: TI's own evidence

@@ -22,9 +22,10 @@ class BaskervilleContext:
     family: str="DIVERGENCE_CONTEXT"  # deliberately correlated; never a new family
 
 _STATE={}
+_RESTORED=set()   # symbols whose scenario was rebuilt from H1 history in this process
 
 def reset_state():
-    _STATE.clear()
+    _STATE.clear(); _RESTORED.clear()
 
 def _regular(div):
     return bool(div and div.confirmed and (div.kind.startswith("MACD_H_REGULAR") or div.kind.startswith("RSI_REGULAR")))
@@ -83,12 +84,47 @@ def _analyze_stable(symbol, bars, div):
     state="STALLED" if age>=3 else "ARMED"
     return BaskervilleContext(True,False,0,side,state,age,"реакция пока недостаточна; противоположное направление не подтверждено")
 
+def _prefix_market(symbol, market, stamp):
+    """Own H1 and SMT-peer H1 cut at `stamp` (same hours as the live call had)."""
+    out={}
+    names=[symbol]+[peer for peer,_ in divergence_context.SMT_PEERS.get(symbol,())]
+    for name in names:
+        h1=((market or {}).get(name) or {}).get("H1") or []
+        cut=[x for x in h1 if str(getattr(x,"dt",""))<=stamp]
+        if cut: out[name]={"H1":cut}
+    return out
+
+def _restore(symbol, market, bars, desired_side):
+    """Stage74 (C73-1): rebuild the scenario after a restart from closed H1.
+
+    Arming, frozen levels, age, reaction and verdict are all functions of
+    closed H1 bars, so the state machine is replayed bar by bar over the last
+    BASKERVILLE_MAX_AGE_H1+BASKERVILLE_RESTORE_EXTRA_H1 hours before the live
+    bar.  A deploy no longer drops an armed scenario (or re-arms an episode
+    that was already judged).
+    """
+    span=int(getattr(cfg,"BASKERVILLE_MAX_AGE_H1",24))+int(getattr(cfg,"BASKERVILLE_RESTORE_EXTRA_H1",48))
+    first=max(45,len(bars)-1-span)
+    for end in range(first,len(bars)-1):
+        hist=bars[:end+1]
+        stamp=str(getattr(hist[-1],"dt",""))
+        div=divergence_context.analyze_symbol(symbol,_prefix_market(symbol,market,stamp),desired_side)
+        _analyze_stable(symbol,hist,div)
+
 def analyze_symbol(symbol, market, desired_side=0):
     by_tf=(market or {}).get(symbol) or {}
     bars=closed_candles(by_tf.get("H1") or [],60)
     if len(bars)<45:return BaskervilleContext()
     div=divergence_context.analyze_symbol(symbol,market,desired_side)
     if getattr(cfg,"STAGE73_BASKERVILLE_STABLE_ARM",True):
+        if (getattr(cfg,"STAGE74_BASKERVILLE_RESTORE",True) and symbol not in _RESTORED
+                and symbol not in _STATE):
+            _RESTORED.add(symbol)
+            try:
+                _restore(symbol,market,bars,desired_side)
+            except Exception:  # context only: a failed rebuild must not block Killer
+                _STATE.pop(symbol,None)
+        _RESTORED.add(symbol)
         return _analyze_stable(symbol,bars,div)
     stamp=str(getattr(bars[-1],"dt",""))
     st=_STATE.get(symbol)

@@ -101,6 +101,8 @@ def _div(low, high=1.2, direction=1, kind='MACD_H_REGULAR_BULLISH'):
 
 
 def _run(monkeypatch, closes, div_for_bar, from_bar=50):
+    # live state machine from the first call; the Stage74 rebuild is tested separately
+    monkeypatch.setattr(cfg, 'STAGE74_BASKERVILLE_RESTORE', False)
     bars = _bars(closes)
     out = []
     for i in range(from_bar, len(bars)):

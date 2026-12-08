@@ -29,6 +29,22 @@ class PatternFailureContext:
     family: str="CORRELATED_PRICE_ACTION_CONTEXT"
     def as_dict(self): return asdict(self)
 
+def _naive(dt):
+    from datetime import datetime, timezone
+    try:
+        d=datetime.fromisoformat(str(dt).strip().replace("Z","+00:00").replace(" ","T",1))
+    except ValueError:
+        return None
+    return d.astimezone(timezone.utc).replace(tzinfo=None) if d.tzinfo else d
+
+def _age_h1(h1_dts, bar, tf):
+    """Closed H1 bars (trading hours) since `bar` of `tf` closed; None if unknown."""
+    from datetime import timedelta
+    opened=_naive(getattr(bar,"dt",""))
+    if opened is None or not h1_dts:return None
+    closed=opened+timedelta(minutes=TF_MINUTES[tf])
+    return sum(1 for d in h1_dts if d>=closed)
+
 def _side(direction):
     return 1 if direction in (1,"LONG") else -1 if direction in (-1,"SHORT") else 0
 
@@ -42,6 +58,18 @@ def analyze_symbol(symbol, by_tf, direction):
     best=None
     per_tf={}  # strongest failure per timeframe; the old loop kept the LAST one
     rank={"H1":0,"H4":1,"D1":2,"W1":3}
+    # Stage74 (C73-4): the window is measured in hours, not in bars of the
+    # pattern's own TF.  8 W1 bars = 8 weeks: the failure of a two-month-old
+    # weekly figure still gave +2 to an hourly decision.  Now the confirming
+    # bar must have closed within PATTERN_FAILURE_MAX_AGE_H1 closed H1 (trading
+    # hours, ≈ one trading week) — and within the old 8-bar window as well.
+    max_age=int(getattr(cfg,"PATTERN_FAILURE_MAX_AGE_H1",120))
+    use_hours=bool(getattr(cfg,"STAGE74_PF_WINDOW_HOURS",True))
+    h1_dts=[]
+    if use_hours:
+        h1_raw=(by_tf or {}).get("H1") or []
+        if h1_raw and hasattr(h1_raw[-1],"dt"):
+            h1_dts=[d for d in (_naive(x.dt) for x in closed_candles(h1_raw,60)) if d is not None]
     for tf in ("H1","H4","D1","W1"):
         raw=(by_tf or {}).get(tf) or []
         if raw and not hasattr(raw[-1], "dt"):
@@ -51,6 +79,9 @@ def analyze_symbol(symbol, by_tf, direction):
         start=max(30,len(bars)-lookback-1)
         for end in range(start,len(bars)-1):
             hist=bars[:end+1]
+            if use_hours and tf!="H1":
+                age=_age_h1(h1_dts,hist[-1],tf)
+                if age is not None and age>max_age: continue
             for p in patterns.structural_patterns(tf,hist):
                 if str(p.dt)!=str(hist[-1].dt): continue
                 original=1 if p.side=="LONG" else -1

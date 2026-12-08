@@ -9,6 +9,9 @@ def test_baskerville_not_independent_family():
     assert bc.BaskervilleContext().family == "DIVERGENCE_CONTEXT"
 
 def test_baskerville_does_not_fail_before_three_closed_h1(monkeypatch):
+    # the mock reports the divergence on every historical bar too; this test is
+    # about a fresh arm, so the Stage74 rebuild from history is switched off
+    import config as cfg; monkeypatch.setattr(cfg,"STAGE74_BASKERVILLE_RESTORE",False)
     bc.reset_state(); b=bars()
     monkeypatch.setattr(dc,"analyze_symbol",lambda *a,**k: dc.DivergenceContext(True,True,1,"RSI_REGULAR_BULLISH","H1","","x",2.0,.9,-.1))
     market={"EUR/USD":{"H1":b}}
