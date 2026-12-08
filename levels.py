@@ -474,10 +474,23 @@ def cluster_tf(symbol: str, tf_key: str, candles: list[Candle], raw: list[dict])
     price = candles[-1].close if candles else raw[0]["price"]
     tol = merge_tol(symbol, tf_key, candles, price)
     raw = sorted(raw, key=lambda x: x["price"])
+    bounded = getattr(cfg, "STAGE66_LEVELS_CLUSTER_SPAN", True)
+    pip = 0.01 if "JPY" in symbol else 0.0001
+    span_cap = pip * float(getattr(cfg, "LEVEL_MAX_ZONE_PIPS", 45))
     groups: list[list[dict]] = []
     for item in raw:
         if groups and abs(item["price"] - groups[-1][-1]["price"]) <= tol and item["kind"] == groups[-1][-1]["kind"]:
-            groups[-1].append(item)
+            g = groups[-1]
+            # Stage66: single-link chaining let one D1 cluster creep over
+            # 8 H1 ATR (6% of zones were wider than LEVEL_MAX_ZONE_PIPS / 3 H1
+            # ATR). A cluster now spans at most one merge tolerance in price
+            # and never more than the absolute zone cap.
+            if bounded and (item["price"] - g[0]["price"] > tol
+                            or max([x["high"] for x in g] + [item["high"]])
+                            - min([x["low"] for x in g] + [item["low"]]) > span_cap):
+                groups.append([item])
+            else:
+                g.append(item)
         else:
             groups.append([item])
     clustered = []
@@ -664,6 +677,31 @@ def reaction_size(c: Candle, zone: Zone, atr_v: float) -> bool:
     body = abs(c.close - c.open)
     need = max(atr_v * 0.12, zone.width * 0.25)
     return body >= need or abs(c.close - zone.mid) >= need
+
+
+
+def approached_from_role_side(c0: Candle, c1: Candle, zone: Zone) -> bool:
+    """Stage66: a rejection comes from the side the level faces.
+
+    Resistance is tested from below, support from above. A bar that opened (or
+    followed a close) beyond the far edge and closed through the whole zone is a
+    crossing, not a bounce: before Stage66 ~14% of confirmed bounces were such
+    crossings of a level the price had already been on the other side of.
+    """
+    if not getattr(cfg, "STAGE66_LEVELS_BOUNCE_APPROACH_SIDE", True):
+        return True
+    if zone.kind == "resistance":
+        return c0.close <= zone.high and c1.open <= zone.high
+    if zone.kind == "support":
+        return c0.close >= zone.low and c1.open >= zone.low
+    return True
+
+
+def _bounce_confirmed_state(zone: Zone) -> str:
+    """A confirmed bounce off a flipped level keeps the flipped role state."""
+    if zone.state == "роль изменена" and getattr(cfg, "STAGE66_LEVELS_ROLE_ZONE_LIVE", True):
+        return "роль изменена"
+    return "отбой подтверждён"
 
 
 def _parse_market_dt(raw: str) -> Optional[datetime]:
@@ -1081,7 +1119,7 @@ def detect_events(
                 and c1.close < zone.pending_bounce_close
                 and c1.close < c1.open
             ):
-                zone.state = "отбой подтверждён"
+                zone.state = _bounce_confirmed_state(zone)
                 events.append((
                     "bounce_res",
                     f"После теста сопротивления следующая закрытая {work}-свеча продолжила снижение. Отбой подтверждён двумя закрытыми свечами.",
@@ -1093,7 +1131,7 @@ def detect_events(
                 and c1.close > zone.pending_bounce_close
                 and c1.close > c1.open
             ):
-                zone.state = "отбой подтверждён"
+                zone.state = _bounce_confirmed_state(zone)
                 events.append((
                     "bounce_sup",
                     f"После теста поддержки следующая закрытая {work}-свеча продолжила рост. Отбой подтверждён двумя закрытыми свечами.",
@@ -1116,7 +1154,11 @@ def detect_events(
 
     # отбой
     bounce_just_confirmed = any(ev in ("bounce_res", "bounce_sup") for ev, _fact, _side in events)
-    if not bounce_just_confirmed and zone.state in ("активна", "протестирована", "отбой подтверждён", "ослаблена"):
+    bounce_states = ("активна", "протестирована", "отбой подтверждён", "ослаблена")
+    if getattr(cfg, "STAGE66_LEVELS_ROLE_ZONE_LIVE", True):
+        # Stage66: a flipped level is a live level of its new role.
+        bounce_states = bounce_states + ("роль изменена",)
+    if not bounce_just_confirmed and zone.state in bounce_states and approached_from_role_side(c0, c1, zone):
         if zone.kind == "resistance" and closed_back(c1, zone, "resistance") and reaction_size(c1, zone, atr_v):
             if c1.high >= zone.low:
                 if independent_touch(zone, c1.dt, work):
@@ -1129,7 +1171,7 @@ def detect_events(
                         zone.pending_bounce_dt = c1.dt
                         zone.pending_bounce_close = c1.close
                 else:
-                    zone.state = "отбой подтверждён"
+                    zone.state = _bounce_confirmed_state(zone)
                     events.append((
                         "bounce_res",
                         f"Цена протестировала сопротивление и закрылась ниже зоны. Отбой подтверждён закрытой {work}-свечой.",
@@ -1147,7 +1189,7 @@ def detect_events(
                         zone.pending_bounce_dt = c1.dt
                         zone.pending_bounce_close = c1.close
                 else:
-                    zone.state = "отбой подтверждён"
+                    zone.state = _bounce_confirmed_state(zone)
                     events.append((
                         "bounce_sup",
                         f"Цена протестировала поддержку и закрылась выше зоны. Отбой подтверждён закрытой {work}-свечой.",
@@ -1253,13 +1295,34 @@ def detect_events(
                 zone.state = "роль изменена"
                 events.append(("role", "После подтверждённого ретеста зона работает как сопротивление. Смена роли подтверждена.", "SHORT"))
 
+    no_continuation_invalid = getattr(cfg, "STAGE66_LEVELS_NO_CONTINUATION_INVALID", True)
+    # Stage66: after a confirmed break the level must hold its NEW role. A
+    # closed H1 back beyond the far edge (with the break buffer) cancels the
+    # flip; staying on the new side is the expected outcome, not a failure.
+    flip_failed = False
+    if (getattr(cfg, "STAGE66_LEVELS_FLIP_FAILURE_INVALID", True)
+            and zone.state in ("удержание подтверждено", "ретест подтверждён", "роль изменена")
+            and zone.broken_side in ("up", "down")
+            and c1.dt not in (zone.break_dt, zone.hold_dt, zone.retest_dt)
+            and not any(ev in ("retest", "role") for ev, _f, _s in events)):
+        if zone.broken_side == "up" and still_dn:
+            zone.state = "недействительна"
+            flip_failed = True
+            events.append(("invalid", "После пробоя вверх и удержания закрытая свеча вернулась ниже зоны. Смена роли не состоялась, уровень больше не удерживает цену.", "SHORT"))
+        elif zone.broken_side == "down" and still_up:
+            zone.state = "недействительна"
+            flip_failed = True
+            events.append(("invalid", "После пробоя вниз и удержания закрытая свеча вернулась выше зоны. Смена роли не состоялась, уровень больше не удерживает цену.", "LONG"))
+
     # дополнительные закрытия за зоной после удержания
-    if zone.state in ("удержание подтверждено", "ретест подтверждён", "роль изменена") and (still_up or still_dn):
+    if (not no_continuation_invalid and not flip_failed
+            and zone.state in ("удержание подтверждено", "ретест подтверждён", "роль изменена") and (still_up or still_dn)):
         if c1.dt not in (zone.break_dt, zone.hold_dt):
             note_beyond(zone, c1.dt)
 
     # отмена после нескольких разных закрытий за границей
-    if zone.closes_beyond >= INVALID_BEYOND and zone.state in ("удержание подтверждено", "пробита", "ослаблена"):
+    if (not no_continuation_invalid and not flip_failed
+            and zone.closes_beyond >= INVALID_BEYOND and zone.state in ("удержание подтверждено", "пробита", "ослаблена")):
         if (zone.broken_side == "down" or zone.kind == "support") and still_dn:
             zone.state = "недействительна"
             events.append(("invalid", "Несколько закрытых свечей закрепились ниже зоны. Уровень больше не удерживает цену.", "SHORT"))

@@ -2096,3 +2096,10 @@ STAGE65_IDM_FINAL_LEVEL = True             # IDM: только окончате�
 STAGE65_IRL_CURRENT_PRICE = True           # HTF IRL: расстояние и сторона от текущей цены (M15/H1), заполнение FVG проверяется и по H1 после закрытия H4/D1
 STAGE65_ERL_WICK_TAKEN = True              # ERL: цель, снятая тенью последней свечи, больше не «впереди»
 STAGE65_INSIDE_BAR_CLOSE_TIME = True       # Inside Bar: свежесть по времени ЗАКРЫТИЯ свечи события; внутри ТФ — самое новое событие
+
+# Stage66 — раунд 12: levels (08.12.2026)
+STAGE66_LEVELS_NO_CONTINUATION_INVALID = True  # Levels: продолжение после «удержания» больше не делает уровень «недействительным» (было в 85% удержаний) и не расходует его
+STAGE66_LEVELS_FLIP_FAILURE_INVALID = True     # Levels: удержание/ретест/смена роли отменяются, когда H1 закрылась обратно за дальним краем зоны (с запасом пробоя)
+STAGE66_LEVELS_ROLE_ZONE_LIVE = True           # Levels: зона после смены роли снова даёт отбой (раньше после «роль изменена» уровень не видел ни отбоя, ни пробоя)
+STAGE66_LEVELS_BOUNCE_APPROACH_SIDE = True     # Levels: отбой только при подходе со стороны роли (свеча, пришедшая из-за зоны, — это пересечение, а не отбой)
+STAGE66_LEVELS_CLUSTER_SPAN = True             # Levels: кластер одного ТФ не шире допуска слияния и LEVEL_MAX_ZONE_PIPS (цепочка растягивала зону D1 до 8 ATR H1)
