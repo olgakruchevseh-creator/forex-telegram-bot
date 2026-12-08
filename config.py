@@ -2139,3 +2139,9 @@ STAGE69_CHAIN_RETEST_AFTER_BOS_CLOSE = True # Chain Entries: для H4-стру�
 STAGE69_RETEST_BOS_FIRST_CLOSE = True       # Structural Retest: тот же BOS, что Chain Entries — только первое закрытие за свингом (21% BOS были повторными)
 STAGE69_RETEST_AFTER_BOS_CLOSE = True       # Structural Retest: для H4 «удержание» и ретест — только H1 после закрытия H4-свечи BOS; возраст — по закрытым H1, а не по числу сканов
 STAGE69_RETEST_ONE_PENDING = True           # Structural Retest: пока карточка сетапа не доставлена, тот же сетап не выдаёт вторую карточку
+
+# ── Stage70 · раунд 16: Turtle-контекст / MMM / макрореакция / ATS (наблюдение) ──
+STAGE70_TURTLE_ACTIVE_POOL = True           # Turtle: оценивается уровень, с которым цена работает (тест в окне памяти), а не самый «ранговый» за 5.6 ATR; уровень, пробитый до окна памяти, — не «принятие пробоя» (−4 направлению)
+STAGE70_MACRO_ATR_SKIP_WEEKEND = True       # Макрореакция: ATR до релиза — по 15 ТОРГОВЫМ H1 (раньше календарные часы: у релизов понедельника до ~13:00 UTC ATR не было, выходная котировка поставщика могла войти в окно)
+STAGE70_MACRO_OVERLAP_EDGE = True           # Макрореакция: релиз сразу перед началом окна выборки учитывается как пересечение для первых событий окна
+STAGE70_DOL_AHEAD_ONLY = True               # Draw on Liquidity: цель — только пул ВПЕРЕДИ цены (7.6% целей были старым уровнем позади цены, все давали +2 Master / +1 брифинг / +2 Echo)

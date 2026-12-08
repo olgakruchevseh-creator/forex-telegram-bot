@@ -22,6 +22,7 @@ import config as cfg
 import news
 import macro_event_journal
 import ohlc_history_journal as ohlc
+import market_hours
 
 LOG = logging.getLogger("fxbot.macro_price_reaction")
 HORIZONS = (1, 2, 3, 4)
@@ -130,7 +131,20 @@ def _atr_pre(bars: dict, release: datetime) -> float | None:
     # Exactly 15 consecutive historical H1s, CLOSED BEFORE release, so
     # no volatility observed after the news enters normalization.
     last_open = release.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
-    seq = [bars.get(last_open - timedelta(hours=h)) for h in range(ATR_PERIOD, -1, -1)]
+    if getattr(cfg, "STAGE70_MACRO_ATR_SKIP_WEEKEND", True):
+        # Stage70: the 15 consecutive H1 are TRADING hours. Calendar hours made
+        # every release before ~13:00 UTC Monday ATR-less (the weekend closure
+        # sits inside the window), and a vendor weekend quote could enter it.
+        seq, t = [], last_open
+        while len(seq) < ATR_PERIOD + 1 and last_open - t <= timedelta(hours=ATR_PERIOD + 1 + market_hours.CLOSURE_HOURS + 2):
+            if market_hours.is_trading_h1(t.isoformat()):
+                seq.append(bars.get(t))
+            t -= timedelta(hours=1)
+        seq.reverse()
+        if len(seq) < ATR_PERIOD + 1:
+            return None
+    else:
+        seq = [bars.get(last_open - timedelta(hours=h)) for h in range(ATR_PERIOD, -1, -1)]
     if any(item is None for item in seq):
         return None
     tr = [max(item[1] - item[2], abs(item[1] - prev[3]), abs(item[2] - prev[3]))
@@ -233,13 +247,21 @@ def update(*, macro_path: Path | None = None, ohlc_path: Path | None = None,
         minimum = (now - timedelta(days=days)).isoformat(timespec="microseconds")
         # The source stores ISO 8601 UTC with +00:00, which sorts by time.
     # Compare to microsecond-normalized bounds to match the original journal.
+        margin = bool(getattr(cfg, "STAGE70_MACRO_OVERLAP_EDGE", True))
+        # Stage70: a release just before the window start still contaminates
+        # the first events inside it; read it for overlap counting only.
+        lower = ((now - timedelta(days=days, hours=OVERLAP_MINUTES // 60 + 1)).isoformat(timespec="microseconds")
+                 if margin else minimum)
         rows = [dict(x) for x in mdb.execute(
             "SELECT * FROM macro_events WHERE scheduled_utc>=? AND scheduled_utc<=? "
             "AND first_seen_utc<=? ORDER BY scheduled_utc,event_id",
-            (minimum, now.isoformat(timespec="microseconds"), now.isoformat(timespec="microseconds")))]
-        stats["events_considered"] = len(rows)
+            (lower, now.isoformat(timespec="microseconds"), now.isoformat(timespec="microseconds")))]
         relevant = [e for e in rows if e["currency"] in cfg.CURRENCIES]
+        rows = [e for e in rows if e["scheduled_utc"] >= minimum]
+        stats["events_considered"] = len(rows)
         for event in relevant:
+            if event["scheduled_utc"] < minimum:
+                continue
             if (event["prerelease_forecast"] is None
                     or event["prerelease_forecast_seen_utc"] is None
                     or _parse(event["prerelease_forecast_seen_utc"]) >= _parse(event["scheduled_utc"])):
@@ -287,8 +309,10 @@ def update(*, macro_path: Path | None = None, ohlc_path: Path | None = None,
                 if len(existing) == len(HORIZONS):
                     stats["records_present"] += len(HORIZONS)
                     continue
+                atr_span = ATR_PERIOD + 2 + (market_hours.CLOSURE_HOURS + 2
+                                             if getattr(cfg, "STAGE70_MACRO_ATR_SKIP_WEEKEND", True) else 0)
                 bars = _load_candles(
-                    candles_db, pair, release.replace(minute=0, second=0, microsecond=0) - timedelta(hours=ATR_PERIOD + 2),
+                    candles_db, pair, release.replace(minute=0, second=0, microsecond=0) - timedelta(hours=atr_span),
                     first_full + timedelta(hours=4), as_of=now)
                 atr = _atr_pre(bars, release)
                 for horizon in HORIZONS:

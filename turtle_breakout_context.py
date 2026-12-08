@@ -76,9 +76,29 @@ def analyze_symbol(symbol, by_tf, direction):
     if not pools:return TurtleBreakoutContext(True,d,reason="нет значимого уровня для проверки")
     # Prefer mature/significant pools, then proximity. Rank prevents a tiny local pivot
     # from outranking PDH/PDL/HTF liquidity merely because it is a few ticks nearer.
-    p=max(pools,key=lambda x:(x.rank,-x.distance_atr))
-    level=float(p.level); tol=av*float(getattr(cfg,"TURTLE_LEVEL_TOLERANCE_ATR",.10))
+    tol=av*float(getattr(cfg,"TURTLE_LEVEL_TOLERANCE_ATR",.10))
     look=bars[-int(getattr(cfg,"TURTLE_MEMORY_LOOKBACK_BARS",32)):]
+    if getattr(cfg,"STAGE70_TURTLE_ACTIVE_POOL",True):
+        # Stage70: the lifecycle is judged on the level price is actually
+        # working with. Max-rank alone picked a level a median 5.6 ATR away:
+        # 59% of evaluations looked at an untouched pool while another pool on
+        # the correct side WAS swept/tested; 14% at a pool broken before the
+        # whole memory window (every close already beyond) — a stale
+        # «acceptance» that cost the direction −4 in Master/Killer/Navigator.
+        def _beyond_at(lv,c): return c.close<lv-tol if wanted=="SSL" else c.close>lv+tol
+        def _test_at(lv,c): return c.low<=lv+tol if wanted=="SSL" else c.high>=lv-tol
+        px=float(look[-1].close)
+        active=[x for x in pools
+                if any(_test_at(float(x.level),c) for c in look)
+                and not all(_beyond_at(float(x.level),c) for c in look)]
+        ahead=[x for x in pools if (float(x.level)<=px if wanted=="SSL" else float(x.level)>=px)]
+        cand=active or ahead
+        if not cand:
+            return TurtleBreakoutContext(True,d,reason="нет активного уровня: все уровни пройдены до окна памяти")
+        p=max(cand,key=lambda x:(x.rank,-x.distance_atr))
+    else:
+        p=max(pools,key=lambda x:(x.rank,-x.distance_atr))
+    level=float(p.level)
     natural=1 if wanted=="SSL" else -1
     def beyond(c): return c.close < level-tol if wanted=="SSL" else c.close > level+tol
     def reclaim(c): return (c.low<level and c.close>level+tol) if wanted=="SSL" else (c.high>level and c.close<level-tol)

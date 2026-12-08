@@ -11,6 +11,15 @@ def analyze_symbol(symbol,by_tf,direction):
     if not direction:return None
     wanted='BSL' if direction>0 else 'SSL'
     pools=[p for p in liquidity_map.build_map(symbol,by_tf) if p.side==wanted and p.status in ('intact','approached')]
+    if pools and getattr(__import__('config'),'STAGE70_DOL_AHEAD_ONLY',True):
+        # Stage70 (класс Stage59/turtle): «intact» видит только окно 16 M15;
+        # старый хай, пройденный раньше, оставался «целью» LONG ниже цены —
+        # 7.6% целей на реплее, все с уверенностью ≥60 (+2 Master, +1 брифинг, +2 Echo).
+        from analysis import closed_candles
+        ref=(closed_candles((by_tf or {}).get('M15') or [],15) or closed_candles((by_tf or {}).get('H1') or [],60) or [None])[-1]
+        if ref is not None:
+            px=float(ref.close)
+            pools=[p for p in pools if (p.level>=px if direction>0 else p.level<=px)]
     if not pools:return None
     # Prefer ranked external/session-like pools, but penalize very remote targets.
     p=max(pools,key=lambda x:(x.rank*2-min(x.distance_atr,6),-x.distance_atr))
