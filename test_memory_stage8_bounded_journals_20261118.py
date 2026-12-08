@@ -49,7 +49,10 @@ def test_setup_memory_valid_sample_matches_contract(tmp_path, monkeypatch):
     assert result.favorable == 4
     assert result.unfavorable == 2
     assert result.effectiveness == 66.7
-    assert result.alignment == 1
+    # Stage72: 4/6 is not statistical evidence (Wilson 95% lower bound 0.35 < 0.5).
+    assert result.alignment == 0
+    monkeypatch.setattr(setup_memory.cfg, 'STAGE72_SETUP_MEMORY_WILSON', False)
+    assert setup_memory.analyze('EUR/USD', 'LONG', regime='TREND', session='EUROPE').alignment == 1
 
 
 def test_setup_memory_corrupt_lines_are_skipped_as_before(tmp_path, monkeypatch):

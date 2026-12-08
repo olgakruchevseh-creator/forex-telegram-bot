@@ -2149,3 +2149,13 @@ STAGE70_DOL_AHEAD_ONLY = True               # Draw on Liquidity: цель — т
 # ---- Stage71 · доработка C70-1 (ATS) и C70-2 (Turtle на H1) ----
 STAGE71_ATS_REJECTION_BAR_TRIGGER = True    # ATS: подтверждение — закрытие H1 за противоположным краем sweep-свечи (пробой rejection/kangaroo-свечи), если он ближе уровня структуры; уровень структуры остаётся на карточке как следующая отметка (было 0 подтверждений из 46 кандидатов)
 STAGE71_TURTLE_H1_LIFECYCLE = True          # Turtle-контекст: весь цикл пробоя (acceptance 2 закрытия, reclaim, Plus One, Wyckoff test) — по закрытым H1, а не M15 (правило «решают H1/H4, M15 — только вход»)
+
+# ── Stage72 · раунд 17: setup_memory / multi_tf_narrative / weekly_rhythm_context ──
+STAGE72_SETUP_MEMORY_REPLAY_OUTCOMES = True # Setup Memory: исходы берутся из decision_replay.jsonl (8 закрытых H1 после решения); в decision_journal.jsonl mfe_atr никогда не пишется — модуль всегда отвечал «недостаточно истории» (балл Master/Killer ±2 был мёртв)
+SETUP_MEMORY_HORIZON_H1 = '8'               # ... горизонт исхода (созревает только при 8 непрерывных H1)
+SETUP_MEMORY_OUTCOME_TAIL_ROWS = 12000      # ... сколько последних строк decision_replay.jsonl читать (кэш по mtime/size)
+STAGE72_SETUP_MEMORY_WILSON = True          # Setup Memory: ±2 только если и точечная оценка (≥65% / ≤35%), и односторонняя 95% граница Уилсона по ту же сторону от 50% (4 из 5 = 80% — не доказательство)
+SETUP_MEMORY_WILSON_Z = 1.645
+STAGE72_WR_ISO_WEEKDAY = True               # Ритм недели: дни недели по ISO (1=ПН). «Модель недели» сдвигалась на день (экстремум ПН → «ВТОРНИК»), «ПЯТНИЦА_ПОДВЕДЕНИЕ_ИТОГА» ставилась в четверг
+STAGE72_WR_TRAP_FULL_RUN = True             # Ритм недели: 2+ закрытия H4 за диапазоном ПН–ВТ подряд = принятие; возврат после принятия больше не называется «ловушкой» (счёт шёл только вперёд от последнего закрытия)
+STAGE72_WR_DROP_TRUNCATED_WEEK = True       # Ритм недели: самая ранняя неделя загрузки (обрезана лимитом 250 H4) не входит в медиану нормального недельного диапазона

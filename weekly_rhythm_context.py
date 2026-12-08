@@ -118,6 +118,14 @@ def _mday(d: datetime) -> datetime:
     return d
 
 
+def _opens_week(c) -> bool:
+    """First bar of a market week: Sunday-evening open or Monday 00:00–04:00 UTC."""
+    d=_dt(getattr(c,"dt",""))
+    if not d:return False
+    u=d.astimezone(timezone.utc)
+    return (u.isoweekday()==7 and u.hour>=20) or (u.isoweekday()==1 and u.hour<4)
+
+
 def _week_key(c):
     d=_dt(c.dt)
     if not d:return None
@@ -152,7 +160,12 @@ def analyze_symbol(symbol: str, by_tf: dict, now_utc: datetime | None = None) ->
     # distort realization badly), therefore use completed-week median + MAD.  This is
     # descriptive calibration only; it never creates direction.
     completed=[]
-    for wk in sorted({_week_key(c) for c in previous if _week_key(c)}, reverse=True)[:int(getattr(cfg,"WEEKLY_RHYTHM_BASELINE_WEEKS",8))]:
+    # Stage72: the earliest week of the download is cut by the history limit
+    # (H4 250 bars ≈ 8.3 weeks): its "range" is a fragment and drags the median
+    # down / inflates realization.  Keep it only if its first bar opens the week.
+    first_key=_week_key(source[0]) if source else None
+    drop_first=bool(getattr(cfg,"STAGE72_WR_DROP_TRUNCATED_WEEK",True) and first_key and not _opens_week(source[0]))
+    for wk in sorted({_week_key(c) for c in previous if _week_key(c) and not (drop_first and _week_key(c)==first_key)}, reverse=True)[:int(getattr(cfg,"WEEKLY_RHYTHM_BASELINE_WEEKS",8))]:
         wb=[c for c in previous if _week_key(c)==wk]
         if wb:
             r=max(float(c.high) for c in wb)-min(float(c.low) for c in wb)
@@ -263,6 +276,9 @@ def analyze_symbol(symbol: str, by_tf: dict, now_utc: datetime | None = None) ->
     if ext_dt:
         extreme_day=names[_mday(ext_dt).isocalendar().weekday-1]
         ed=_mday(ext_dt).isocalendar().weekday
+        # Stage72: the mapping was written for 0-based weekday() (0=ПН) but `ed` is
+        # ISO (1=ПН): a Monday extreme was labelled «ВТОРНИК», Wednesday «ЧЕТВЕРГ».
+        if getattr(cfg,"STAGE72_WR_ISO_WEEKDAY",True): ed-=1
         if ed==1: rhythm_model="РАННИЙ_ЭКСТРЕМУМ_ВТОРНИК"
         elif ed==2: rhythm_model="РАЗВОРОТ_СЕРЕДИНЫ_НЕДЕЛИ"
         elif ed==3: rhythm_model="ПОЗДНИЙ_ЭКСТРЕМУМ_ЧЕТВЕРГ"
@@ -300,7 +316,7 @@ def analyze_symbol(symbol: str, by_tf: dict, now_utc: datetime | None = None) ->
     # outside mean acceptance, so the same move must not be mislabeled as a trap.
     weekly_trap=""; trap_quality=0; trap_side=0; acceptance_side=0
     mt=[c for c in current if (_dt(c.dt) and _mday(_dt(c.dt)).isocalendar().weekday in (1,2))]
-    if mt and weekday>=2:
+    if mt and weekday>=(3 if getattr(cfg,"STAGE72_WR_ISO_WEEKDAY",True) else 2):
         mt_hi=max(float(c.high) for c in mt); mt_lo=min(float(c.low) for c in mt)
         tol=max(av,1e-12)*float(getattr(cfg,"WEEKLY_RHYTHM_TRAP_TOLERANCE_ATR",0.10))
         recent=current[-max(3,int(getattr(cfg,"WEEKLY_RHYTHM_TRAP_LOOKBACK_H4",8))):]
@@ -314,16 +330,33 @@ def analyze_symbol(symbol: str, by_tf: dict, now_utc: datetime | None = None) ->
                 if pred(c): run+=1
                 else: break
             return run
+        def run_before(indices, pred):
+            # Stage72: closes outside BEFORE the last outside close.  Counting only
+            # forward from it turned «3 closes above, then back inside» into a trap.
+            if not indices:return 0
+            run=0
+            for c in reversed(recent[:indices[-1]+1]):
+                if pred(c): run+=1
+                else: break
+            return run
         up_run=run_after(up,lambda c: float(c.close)>mt_hi+tol)
         dn_run=run_after(dn,lambda c: float(c.close)<mt_lo-tol)
         tolerance_atr=float(getattr(cfg,"WEEKLY_RHYTHM_TRAP_TOLERANCE_ATR",0.10))
+        accepted_up=accepted_dn=False
+        if getattr(cfg,"STAGE72_WR_TRAP_FULL_RUN",True):
+            accepted_up=run_before(up,lambda c: float(c.close)>mt_hi+tol)>=2
+            accepted_dn=run_before(dn,lambda c: float(c.close)<mt_lo-tol)>=2
         def trap_quality_from_depth(depth_atr, structure_agrees):
             # Zero at the noise boundary; smooth bounded growth thereafter.
             excess=max(0.0,float(depth_atr)-tolerance_atr)
             base=100.0*excess/(1.0+excess)
             structure_bonus=5.0 if structure_agrees and excess>0 else 0.0
             return max(0,min(100,int(round(base+structure_bonus))))
-        if up and up_run<2 and float(last.close)<mt_hi-tol:
+        if up and up_run<2 and accepted_up and float(last.close)<mt_hi-tol:
+            pass  # accepted breakout that later failed: not a 1-close trap, no acceptance now
+        elif dn and dn_run<2 and accepted_dn and float(last.close)>mt_lo+tol:
+            pass
+        elif up and up_run<2 and float(last.close)<mt_hi-tol:
             depth=max(float(c.high)-mt_hi for c in recent[max(0,up[-1]-1):])/max(av,1e-12)
             if depth>tolerance_atr:
                 weekly_trap="ЛОВУШКА_ВЫШЕ_MON_TUE"; trap_side=-1
@@ -426,7 +459,7 @@ def analyze_symbol(symbol: str, by_tf: dict, now_utc: datetime | None = None) ->
         phase="ПОИСК_ЭКСТРЕМУМА"
     if realization>=float(getattr(cfg,"WEEKLY_RHYTHM_MATURE_REALIZATION",0.90)) and phase=="НЕДЕЛЬНАЯ_ЭКСПАНСИЯ":
         phase="ДВИЖЕНИЕ_РЕАЛИЗОВАНО"
-    if weekday==4 and expansion_side and realization>=float(getattr(cfg,"WEEKLY_RHYTHM_FRIDAY_MATURE_REALIZATION",0.70)):
+    if weekday==(5 if getattr(cfg,"STAGE72_WR_ISO_WEEKDAY",True) else 4) and expansion_side and realization>=float(getattr(cfg,"WEEKLY_RHYTHM_FRIDAY_MATURE_REALIZATION",0.70)):
         phase="ПЯТНИЦА_ПОДВЕДЕНИЕ_ИТОГА"
 
     target=None; target_name=""
