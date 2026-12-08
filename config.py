@@ -2103,3 +2103,11 @@ STAGE66_LEVELS_FLIP_FAILURE_INVALID = True     # Levels: удержание/ре
 STAGE66_LEVELS_ROLE_ZONE_LIVE = True           # Levels: зона после смены роли снова даёт отбой (раньше после «роль изменена» уровень не видел ни отбоя, ни пробоя)
 STAGE66_LEVELS_BOUNCE_APPROACH_SIDE = True     # Levels: отбой только при подходе со стороны роли (свеча, пришедшая из-за зоны, — это пересечение, а не отбой)
 STAGE66_LEVELS_CLUSTER_SPAN = True             # Levels: кластер одного ТФ не шире допуска слияния и LEVEL_MAX_ZONE_PIPS (цепочка растягивала зону D1 до 8 ATR H1)
+
+# Stage67 — раунд 13: next_pivot_projection / market_direction_regime / signal_context (08.12.2026)
+STAGE67_PIVOT_ORIGIN_INTACT = True         # Next Pivot: нет проекции, пока закрытие за точкой начала ноги (лой/хай ещё формируется; было 10% проекций со стороной против цены)
+STAGE67_UNIFIED_PIVOT_SIDE = True          # Единый график сессии: Pivot без стороны (ничья / зона пройдена) не рисуется красным маршрутом к «ОСНОВАНИЮ»; пройденная зона — серым
+STAGE67_KAMA_FILTER = True                 # Adaptive Direction (KAMA): направление только при наклоне AMA > KAMA_FILTER_F × σ(изменений AMA за 20 баров) — фильтр Кауфмана; иначе структурный bias
+KAMA_FILTER_F = 0.5                        # ... множитель фильтра (Кауфман: 0.1 быстрый … 1.0 медленный)
+STAGE67_CONTEXT_OPPOSITE_TIE = True        # Signal Context: точная ничья LONG/SHORT одной пары (структура, ТФ, качество) — обе стороны снимаются, а не первая по порядку сканеров
+STAGE67_CONTEXT_OPPOSITE_JOURNAL = True    # Signal Context: союзники вытесненной стороны тоже записываются в журнал как BLOCKED/opposite_weaker

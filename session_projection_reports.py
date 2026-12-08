@@ -768,10 +768,22 @@ def render_unified_scenario_chart(bundle: dict, by_tf: dict) -> io.BytesIO:
             prices.extend((float(row["low"]), float(row["high"])))
         except (ValueError, KeyError, TypeError):
             pass
-    if pivot:
+    pivot_directed = pivot.get("side") in ("LONG", "SHORT")
+    pivot_passed_only = bool(pivot and not pivot_directed and pivot.get("zone_passed"))
+    if pivot and not pivot_directed and getattr(cfg, "STAGE67_UNIFIED_PIVOT_SIDE", True):
+        # Stage67: side None = tie («зона не рассчитана» in the caption) or a
+        # passed zone («уже пройдена · без направления»). The chart used to
+        # draw a red SHORT route to a «PIVOT ОСНОВАНИЕ» for both (15% of
+        # session cards). A passed zone is drawn grey without route/reaction.
+        pivot = dict(pivot) if pivot_passed_only else {}
+    if pivot and pivot_directed:
         prices += [float(pivot.get("zone_low", current)), float(pivot.get("zone_high", current))]
         sign = 1 if pivot.get("side") == "LONG" else -1
         prices.append((float(pivot.get("zone_low", current))+float(pivot.get("zone_high", current)))/2 - sign*av*.9)
+    elif pivot:
+        prices += [float(pivot.get("zone_low", current)), float(pivot.get("zone_high", current))]
+        if not getattr(cfg, "STAGE67_UNIFIED_PIVOT_SIDE", True):
+            prices.append((float(pivot.get("zone_low", current))+float(pivot.get("zone_high", current)))/2 + av*.9)
     lo, hi = min(prices), max(prices); pad=max((hi-lo)*.09,av*.25); lo-=pad; hi+=pad
     def x_at(i): return left + i/max(1,total-1)*(right-left)
     def y_at(v): return bottom-(v-lo)/max(1e-12,hi-lo)*(bottom-top)
@@ -832,7 +844,12 @@ def render_unified_scenario_chart(bundle: dict, by_tf: dict) -> io.BytesIO:
         draw.text((boundary+12,top+8),f"ЭХО {echo.get('side','—')} · доля путей {echo_pct}%",fill=ecol,font=small)
 
     # Pivot: zone + route into it + projected reaction after touch.
-    if pivot:
+    if pivot and not pivot_directed and getattr(cfg, "STAGE67_UNIFIED_PIVOT_SIDE", True):
+        zl,zh=float(pivot["zone_low"]),float(pivot["zone_high"])
+        zx1=x_at(len(bars)-1+1); zx2=x_at(len(bars)-1+min(future,4))
+        draw.rectangle((zx1,y_at(zh),zx2,y_at(zl)),fill="#9aa4b522",outline="#9aa4b5",width=2)
+        draw.text((max(left,zx1-15),max(top+32,y_at(zh)-26)),"PIVOT-ЗОНА ПРОЙДЕНА",fill="#9aa4b5",font=small)
+    elif pivot:
         zl,zh=float(pivot["zone_low"]),float(pivot["zone_high"]); mid=(zl+zh)/2
         low_b=max(1,int(pivot.get("bars_low") or 1)); high_b=max(low_b,int(pivot.get("bars_high") or low_b+2)); high_b=min(future,high_b)
         zx1=x_at(len(bars)-1+min(future,low_b)); zx2=x_at(len(bars)-1+max(min(future,high_b),min(future,low_b)+1))

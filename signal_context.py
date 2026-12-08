@@ -704,11 +704,37 @@ def prepare(alerts: list[str], market: dict, strength: dict) -> tuple[list[dict]
             "reason": reason,
             "ctx": ctx,
         }
+        if pair in winners and winners[pair] is None:
+            # Both sides of this pair already tied (Stage67): a third bundle for
+            # the same pair cannot exist (one bundle per pair/side), keep safe.
+            dropped.append(("opposite_tie", primary))
+            for text in allies:
+                dropped.append(("opposite_tie", text))
+            continue
         prev = winners.get(pair)
         if prev:
             # Одна пара — одна сторона. Противника выкидываем, если он слабее контекста.
             prev_score = _opposite_priority(prev["ctx"], prev["source_text"])
             new_score = _opposite_priority(ctx, primary)
+            if new_score == prev_score and getattr(cfg, "STAGE67_CONTEXT_OPPOSITE_TIE", True):
+                # Stage67: an exact tie of structure, TF agreement and module
+                # quality used to publish whichever side the scanners emitted
+                # first. A tie is a conflict, not a direction: drop both.
+                for loser in (prev, None):
+                    src = loser["source_text"] if loser else primary
+                    loser_allies = loser["allies"] if loser else allies
+                    loser_ctx = loser["ctx"] if loser else ctx
+                    try:
+                        for candidate in [src] + list(loser_allies):
+                            decision_journal.record_decision(candidate, market, strength, "BLOCKED", "opposite_tie",
+                                                             loser_allies if candidate == src else [], loser_ctx)
+                    except Exception:
+                        log.exception("DECISION_JOURNAL_OPPOSITE_SKIPPED pair=%s", pair)
+                    dropped.append(("opposite_tie", src))
+                    for text in loser_allies:
+                        dropped.append(("opposite_tie", text))
+                winners[pair] = None
+                continue
             if new_score <= prev_score:
                 try:
                     for candidate in texts:
@@ -721,6 +747,11 @@ def prepare(alerts: list[str], market: dict, strength: dict) -> tuple[list[dict]
                 continue
             try:
                 decision_journal.record_decision(prev["source_text"], market, strength, "BLOCKED", "opposite_weaker", prev["allies"], prev["ctx"])
+                if getattr(cfg, "STAGE67_CONTEXT_OPPOSITE_JOURNAL", True):
+                    # Stage67: the replaced side's allies were journaled only as
+                    # ALLOWED; the new loser's allies always got BLOCKED.
+                    for text in prev["allies"]:
+                        decision_journal.record_decision(text, market, strength, "BLOCKED", "opposite_weaker", [], prev["ctx"])
             except Exception:
                 log.exception("DECISION_JOURNAL_OPPOSITE_SKIPPED pair=%s", pair)
             dropped.append(("opposite_weaker", prev["source_text"]))
@@ -728,7 +759,7 @@ def prepare(alerts: list[str], market: dict, strength: dict) -> tuple[list[dict]
                 dropped.append(("opposite_weaker", text))
         winners[pair] = bundle
 
-    keep = list(winners.values())
+    keep = [bundle for bundle in winners.values() if bundle]
     for text in neutral:
         keep.append({"primary": text, "source_text": text, "allies": [], "pair": "", "side": "", "reason": "neutral"})
     return keep, dropped

@@ -64,7 +64,22 @@ def _adaptive_tf(by_tf: dict, tf: str) -> dict:
         return {"available": False, "direction": "NEUTRAL", "reason": "kama_not_ready"}
     slope = float(kama[-1]) - float(kama[-3])
     price_delta = closes[-1] - float(kama[-1])
-    if price_delta > 0 and slope > 0:
+    kama_filter = 0.0
+    if getattr(cfg, "STAGE67_KAMA_FILTER", True):
+        # Stage67: Kaufman's AMA rule acts only when the AMA move exceeds
+        # filter = f × σ(1-bar AMA changes, 20). Without it a 0.00001 slope
+        # was a direction: H4 flipped LONG/SHORT 10 times per 100 bars and
+        # every flip fed Master's H4 parent-conflict group. Inside the filter
+        # the state is NEUTRAL and the caller falls back to structural bias.
+        changes = [float(kama[j]) - float(kama[j - 1]) for j in range(len(kama) - 20, len(kama))
+                   if j >= 1 and kama[j] is not None and kama[j - 1] is not None]
+        if len(changes) >= 5:
+            mean = sum(changes) / len(changes)
+            sigma = (sum((x - mean) ** 2 for x in changes) / len(changes)) ** 0.5
+            kama_filter = float(getattr(cfg, "KAMA_FILTER_F", 0.5)) * sigma
+    if abs(slope) <= kama_filter:
+        direction = "NEUTRAL"
+    elif price_delta > 0 and slope > 0:
         direction = "LONG"
     elif price_delta < 0 and slope < 0:
         direction = "SHORT"
@@ -78,6 +93,7 @@ def _adaptive_tf(by_tf: dict, tf: str) -> dict:
         "close": closes[-1],
         "kama": round(float(kama[-1]), 8),
         "kama_slope": round(slope, 8),
+        "kama_filter": round(kama_filter, 8),
         "efficiency_ratio": round(float(ers[-1]), 4),
         "er_percentile": round(er_pct, 1),
         "directional_quality": round(max(0.0, min(100.0, er_pct)), 1),

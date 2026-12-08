@@ -160,6 +160,15 @@ def _tf_projection(tf: str, raw: list) -> dict | None:
     if len(ratios) < minimum:
         return None
     direction = 1 if origin.kind == "low" else -1
+    if getattr(cfg, "STAGE67_PIVOT_ORIGIN_INTACT", True):
+        # Stage67: the leg starts at ``origin`` only while price has not closed
+        # beyond it. A close below the origin LOW (above the origin HIGH) means
+        # the extreme is still forming (no 3-bar fractal yet in a running
+        # decline/advance): the «next HIGH» from that low would point LONG
+        # while price is making new lows. No projection until a new origin.
+        last_close = bars[-1].close
+        if (direction > 0 and last_close < origin.price) or (direction < 0 and last_close > origin.price):
+            return None
     zone_a = origin.price+direction*previous_leg*_percentile(ratios, .25)
     zone_b = origin.price+direction*previous_leg*_percentile(ratios, .75)
     zone_low, zone_high = sorted((zone_a, zone_b))
