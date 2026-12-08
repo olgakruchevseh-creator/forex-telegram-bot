@@ -92,8 +92,23 @@ def analyze_symbol(symbol,by_tf,direction):
                      cascade_conflict=cascade, pullback_only=pullback, role_map=roles,
                      m15_trigger_only=m15_only)
 
+def _w1_delta(ctx):
+    """Stage76 (C72-2): the only part Master/Killer do not already score.
+
+    Master (senior D1/H4/H1, junior H1/M15/M5) and KILLER (the same sets) pay
+    for agreement of D1/H4/H1 and M15 themselves. The Narrative states
+    COHERENT/CONFLICT/CASCADE are built from the same analyze_tf bias, so
+    +3/−4/−5 paid that agreement a second time. W1 is in nobody's count:
+    a small with/against adjustment for the week is what remains.
+    """
+    w1=(ctx.views or {}).get('W1',0)*ctx.direction
+    if w1>0:return int(getattr(cfg,'NARRATIVE_W1_WITH_DELTA',1))
+    if w1<0:return int(getattr(cfg,'NARRATIVE_W1_AGAINST_DELTA',-2))
+    return 0
+
 def score_delta(ctx,direction):
     if not ctx:return 0
+    if getattr(cfg,'STAGE76_NARRATIVE_W1_ONLY',True):return _w1_delta(ctx)
     if ctx.state=='COHERENT':return 3
     if ctx.state=='CASCADE_CONFLICT':return -5
     if ctx.state=='CONFLICT':return -4
@@ -118,6 +133,10 @@ def describe(ctx):
         trig=f"M15 {ctx.trigger_aligned}/1 · M5 {m5txt} (без балла)"
     else:
         trig=f"M15/M5 {ctx.trigger_aligned}/2"
-    return (f"Мульти-ТФ контекст: {names.get(ctx.state,ctx.state)} · "
-            f"W1/D1/H4/H1 {ctx.htf_aligned}/4 · {trig} · "
-            f"взвешенный баланс {ctx.weighted_score:+d}")
+    text=(f"Мульти-ТФ контекст: {names.get(ctx.state,ctx.state)} · "
+          f"W1/D1/H4/H1 {ctx.htf_aligned}/4 · {trig} · "
+          f"взвешенный баланс {ctx.weighted_score:+d}")
+    if getattr(cfg,'STAGE76_NARRATIVE_W1_ONLY',True):
+        # Stage76: tell the reader which part of this line is actually scored.
+        text+=f" · в балл только W1: {_w1_delta(ctx):+d}"
+    return text

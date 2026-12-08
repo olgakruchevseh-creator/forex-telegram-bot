@@ -27,6 +27,9 @@ import multi_tf_narrative as mtn
 
 
 def _narr(monkeypatch, views):
+    # Stage76 (C72-2): these tests check the state-based score that Stage73
+    # protected from M5; with the W1-only score M5 has no say at all.
+    monkeypatch.setattr(cfg, 'STAGE76_NARRATIVE_W1_ONLY', False, raising=False)
     monkeypatch.setattr(mtn, '_view', lambda by_tf, tf, mins: views[tf])
     monkeypatch.setattr(mtn.pullback_regime, 'classify',
                         lambda *a, **k: type('P', (), {'mode': 'LOCAL'})())

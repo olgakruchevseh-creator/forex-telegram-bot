@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
 import multi_tf_narrative as m
+import config as cfg
 from types import SimpleNamespace
 
 class _V:
@@ -9,6 +10,11 @@ class _V:
 def _bars(): return [object()]*25
 
 class MultiTFHierarchy114(unittest.TestCase):
+    # Stage76 (C72-2): these deltas describe the legacy state-based score;
+    # the W1-only score is covered by test_stage76_narrative_w1_20261208.py.
+    def setUp(self):
+        p=patch.object(cfg,'STAGE76_NARRATIVE_W1_ONLY',False,create=True); p.start(); self.addCleanup(p.stop)
+
     def _run(self, views, side=1):
         with patch.object(m,'closed_candles',side_effect=lambda x,mins:_bars()), \
              patch.object(m,'analyze_tf',side_effect=lambda a,b,c:_V(views[a])), \
