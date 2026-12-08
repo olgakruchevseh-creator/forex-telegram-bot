@@ -14,7 +14,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import config as cfg
@@ -73,9 +73,9 @@ def _bars(by_tf: dict, tf: str) -> list[Candle]:
     return closed_candles(by_tf.get(tf) or [], TF_MINUTES[tf])
 
 
-def _profile(bars: list[Candle], bins_n: int = 48, value_area: float = .70) -> Profile | None:
+def _profile(bars: list[Candle], bins_n: int = 48, value_area: float = .70, min_bars: int = 30) -> Profile | None:
     """Build a TPO-style acceptance profile from closed OHLC ranges."""
-    if len(bars) < 30:
+    if len(bars) < min_bars:
         return None
     lo = min(c.low for c in bars)
     hi = max(c.high for c in bars)
@@ -97,14 +97,25 @@ def _profile(bars: list[Candle], bins_n: int = 48, value_area: float = .70) -> P
             w[i] += 1.0/span
             if body_lo <= x <= body_hi:
                 w[i] += .35/span
-    p = max(range(bins_n), key=lambda i: w[i])
+    symmetric = bool(getattr(cfg, "STAGE75_POC_SYMMETRIC_TIES", True))
+    if symmetric:
+        # C75-2: equal weights must not prefer the lower price (POC) or the
+        # upper side (Value Area): a mirrored market must give a mirrored
+        # profile. POC tie -> bin nearest the range centre; VA tie -> both sides.
+        peak = max(w)
+        tied = [i for i in range(bins_n) if w[i] >= peak - 1e-12]
+        p = min(tied, key=lambda i: (abs(i - (bins_n - 1) / 2.0), i))
+    else:
+        p = max(range(bins_n), key=lambda i: w[i])
     total = sum(w)
     target = total * max(.50, min(.90, value_area))
     chosen = {p}; acc = w[p]; left, right = p-1, p+1
     while acc < target and (left >= 0 or right < bins_n):
         lw = w[left] if left >= 0 else -1
         rw = w[right] if right < bins_n else -1
-        if rw >= lw:
+        if symmetric and left >= 0 and right < bins_n and abs(rw - lw) <= 1e-12:
+            chosen.add(right); chosen.add(left); acc += rw + lw; right += 1; left -= 1
+        elif rw >= lw:
             chosen.add(right); acc += rw; right += 1
         else:
             chosen.add(left); acc += lw; left -= 1
@@ -186,8 +197,57 @@ def _balanced_target(prof: Profile, side: str) -> float:
     return prof.poc + (prof.poc-prof.val) if side == "LONG" else prof.poc - (prof.vah-prof.poc)
 
 
+def _fx_day(dt: str):
+    """Forex trading day of an H1 open: the day rolls at 22:00 UTC (week close)."""
+    try:
+        t = datetime.strptime(str(dt)[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return None
+    return (t + timedelta(hours=2)).date()
+
+
+def _naked_poc_by_day(h1: list[Candle], cur_close: float, av: float) -> dict | None:
+    """C75-4: naked POC of COMPLETED Forex days (22:00 UTC roll), not sliding 24-H1 chunks.
+
+    The old chunks were counted back from the newest bar, so every new H1 moved
+    every boundary and the "daily" POCs changed each hour. Day profiles are fixed
+    once the day is over.
+    """
+    tol=max(av*float(getattr(cfg, "POC_NAKED_TOUCH_ATR", .10)), 1e-12)
+    max_profiles=max(1, int(getattr(cfg, "POC_NAKED_MAX_PROFILES", 5)))
+    min_bars=max(6, int(getattr(cfg, "POC_NAKED_MIN_DAY_H1", 12)))
+    days: list[tuple[object, int, int]] = []
+    for i, c in enumerate(h1):
+        d=_fx_day(c.dt)
+        if d is None:
+            return None
+        if days and days[-1][0] == d:
+            days[-1]=(d, days[-1][1], i+1)
+        else:
+            days.append((d, i, i+1))
+    completed=days[:-1][-max_profiles:]   # the newest (current) day is never complete
+    candidates=[]
+    for d, start, stop in completed:
+        if stop-start < min_bars:
+            continue
+        # _profile needs 30 bars; a single day has ~23, so use the same TPO maths
+        # with the day's own bars and a relaxed minimum.
+        p=_profile(h1[start:stop], int(getattr(cfg,"POC_PROFILE_BINS",48)), float(getattr(cfg,"POC_VALUE_AREA",.70)), min_bars=min_bars)
+        if not p: continue
+        later=h1[stop:]
+        tapped=any(c.low <= p.poc+tol and c.high >= p.poc-tol for c in later)
+        if not tapped:
+            candidates.append((abs(cur_close-p.poc), p.poc, h1[stop-1].dt))
+    if not candidates:
+        return None
+    _, price, completed_at=min(candidates)
+    return {"price": price, "completed_at": completed_at, "state": "NAKED"}
+
+
 def _naked_poc(h1: list[Candle], cur_close: float, av: float) -> dict | None:
     """Find a completed daily-profile POC not revisited by later closed H1 bars."""
+    if getattr(cfg, "STAGE75_POC_NAKED_BY_DAY", True):
+        return _naked_poc_by_day(h1, cur_close, av)
     chunk=max(12, int(getattr(cfg, "POC_NAKED_PROFILE_H1", 24)))
     tol=max(av*float(getattr(cfg, "POC_NAKED_TOUCH_ATR", .10)), 1e-12)
     max_profiles=max(1, int(getattr(cfg, "POC_NAKED_MAX_PROFILES", 5)))
@@ -277,7 +337,14 @@ def detect(symbol: str, by_tf: dict, strength: dict[str, float]) -> dict | None:
     lookback = int(getattr(cfg, "POC_LOOKBACK_H1", 72))
     if len(h1) < max(35, lookback//2) or len(m15) < 20 or len(h4) < 20:
         return None
-    prof = _profile(h1[-lookback:], int(getattr(cfg, "POC_PROFILE_BINS", 48)),
+    # C75-1: the value reference is the profile of the bars BEFORE the reaction
+    # bar. The old window included the confirming H1 itself, so the candle that
+    # "reclaimed POC" also moved POC toward its own range.
+    if getattr(cfg, "STAGE75_POC_PRIOR_PROFILE", True):
+        prof_bars = h1[-lookback-1:-1]
+    else:
+        prof_bars = h1[-lookback:]
+    prof = _profile(prof_bars, int(getattr(cfg, "POC_PROFILE_BINS", 48)),
                     float(getattr(cfg, "POC_VALUE_AREA", .70)))
     if not prof:
         return None

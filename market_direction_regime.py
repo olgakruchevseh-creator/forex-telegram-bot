@@ -113,7 +113,12 @@ def _auction_context(by_tf: dict) -> dict:
     if len(h1) < 35:
         return {"available": False, "state": "UNAVAILABLE", "direction": "NEUTRAL"}
     lookback = int(getattr(cfg, "POC_LOOKBACK_H1", 72) or 80)
-    prof = poc_profile._profile(h1[-max(30, lookback):])
+    if getattr(cfg, "STAGE75_POC_PRIOR_PROFILE", True):
+        # C75-1: "acceptance above/below value" is judged by the last 2 closes
+        # against the value area built BEFORE them, not one they helped build.
+        prof = poc_profile._profile(h1[-max(30, lookback)-2:-2])
+    else:
+        prof = poc_profile._profile(h1[-max(30, lookback):])
     if prof is None:
         return {"available": False, "state": "UNAVAILABLE", "direction": "NEUTRAL"}
     closes = [float(x.close) for x in h1[-3:]]
