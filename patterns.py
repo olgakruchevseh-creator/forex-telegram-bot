@@ -1294,7 +1294,8 @@ def _pattern_close_dt(pattern: Pattern) -> datetime | None:
         opened = datetime.fromisoformat(str(pattern.dt).replace("Z", "+00:00"))
         if opened.tzinfo is None:
             opened = opened.replace(tzinfo=timezone.utc)
-        return opened + timedelta(minutes=TF_MINUTES[pattern.tf])
+        from analysis import bar_close_utc  # Stage79 C75-6
+        return bar_close_utc(opened, TF_MINUTES[pattern.tf])
     except (TypeError, ValueError, KeyError):
         return None
 
@@ -2175,7 +2176,8 @@ def _bar_close_epoch(bar: Candle, tf: str) -> float | None:
     except (TypeError, ValueError, OverflowError):
         return None
     opened = opened.replace(tzinfo=timezone.utc) if opened.tzinfo is None else opened.astimezone(timezone.utc)
-    return (opened + timedelta(minutes=TF_MINUTES[tf])).timestamp()
+    from analysis import bar_close_utc  # Stage79 C75-6
+    return bar_close_utc(opened, TF_MINUTES[tf]).timestamp()
 
 
 def _request_started(market, symbol: str, tf: str, by_tf=None) -> float | None:

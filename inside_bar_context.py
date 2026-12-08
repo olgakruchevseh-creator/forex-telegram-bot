@@ -102,7 +102,9 @@ def _close_key(ctx):
     except (ValueError,TypeError):
         return datetime.min.replace(tzinfo=timezone.utc)
     t=t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t.astimezone(timezone.utc)
-    return t+timedelta(minutes=_TF_MIN.get(ctx.timeframe,0))
+    from analysis import bar_close_utc  # Stage79 C75-6
+    m=_TF_MIN.get(ctx.timeframe,0)
+    return bar_close_utc(t,m) if m else t
 
 def score_delta(ctx,direction:int)->int:
     """Tiny bounded context adjustment; never an independent confirmation family."""

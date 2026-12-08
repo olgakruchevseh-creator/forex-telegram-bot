@@ -93,7 +93,8 @@ def test_raw_pools_carry_formation_time():
     pools = lm._raw_pools({"H1": h1, "D1": d1}, .001)
     assert all(len(p) == 6 for p in pools)
     pd = [p for p in pools if p[2] == "previous-day high"][0]
-    assert pd[5] == "2026-10-07T00:00:00"
+    # Stage79 (C75-6): vendor D1 labelled 06.10 closes at 20:00 UTC of 06.10.
+    assert pd[5] == "2026-10-06T20:00:00"
 
 
 def test_nearest_bsl_is_above_price(monkeypatch):

@@ -502,6 +502,30 @@ def split_pair(symbol: str) -> tuple[str, str]:
     return base, quote
 
 
+def bar_close_utc(opened: datetime, timeframe_minutes: int) -> datetime:
+    """Close moment of a bar that opened (by vendor label) at ``opened``.
+
+    Stage79 (C75-6): Twelve Data's D1 bar labelled day X covers
+    20:00 UTC of X-1 .. 20:00 UTC of X (checked with /ohlc_timebase on all
+    seven pairs, H4 is plain UTC). The label is therefore the END date and the
+    bar is final at 20:00 UTC of its label day, not 24 h after midnight.
+    Only a midnight-labelled D1 is shifted; anything else keeps open+length.
+    Naive datetimes stay naive (treated as UTC), aware ones are returned in UTC.
+    """
+    minutes = max(1, int(timeframe_minutes or 60))
+    if (minutes == 1440 and bool(getattr(cfg, "STAGE79_D1_VENDOR_CLOSE_20UTC", True))):
+        u = opened.astimezone(timezone.utc) if opened.tzinfo is not None else opened
+        if (u.hour, u.minute, u.second, u.microsecond) == (0, 0, 0, 0):
+            return u.replace(hour=int(getattr(cfg, "STAGE79_D1_VENDOR_CLOSE_HOUR_UTC", 20)))
+    return opened + timedelta(minutes=minutes)
+
+
+def bar_open_utc(opened: datetime, timeframe_minutes: int) -> datetime:
+    """Real start of a vendor bar (Stage79: D1 labelled X starts 20:00 UTC X-1)."""
+    minutes = max(1, int(timeframe_minutes or 60))
+    return bar_close_utc(opened, minutes) - timedelta(minutes=minutes)
+
+
 def closed_candles(candles: list[Candle], timeframe_minutes: int = 60) -> list[Candle]:
     """Return closed candles without blindly deleting a valid last bar.
 
@@ -524,7 +548,7 @@ def closed_candles(candles: list[Candle], timeframe_minutes: int = 60) -> list[C
         # An unknown timestamp is never evidence of a fully closed last bar.
         return out[:-1] if len(out) >= 2 else []
     minutes = max(1, int(timeframe_minutes or 60))
-    if opened + timedelta(minutes=minutes) > datetime.now(timezone.utc):
+    if bar_close_utc(opened, minutes) > datetime.now(timezone.utc):
         return out[:-1]
     return out
 

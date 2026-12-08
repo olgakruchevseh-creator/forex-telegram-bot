@@ -359,7 +359,8 @@ def _cache_outlived_bar_close(hit: dict, tf_key: str, now: float) -> bool:
     except (TypeError, ValueError, OverflowError):
         return False
     opened = opened.replace(tzinfo=timezone.utc) if opened.tzinfo is None else opened.astimezone(timezone.utc)
-    closes = (opened + timedelta(minutes=minutes)).timestamp()
+    from analysis import bar_close_utc  # Stage79 C75-6: кэш D1 обновляется в 20:00 UTC, иначе частичная D1 из кэша стала бы «закрытой»
+    closes = bar_close_utc(opened, minutes).timestamp()
     return started < closes <= now
 
 
@@ -1661,7 +1662,9 @@ async def _maybe_send_live_briefing(
         return False
     interval = max(0, int(getattr(cfg, "LIVE_BRIEFING_MIN_REPORT_INTERVAL_MINUTES", 60))) * 60
     now_ts = time.time()
-    if (change["severity"] != "REVERSAL"
+    urgent = change["severity"] == "REVERSAL" or (
+        getattr(cfg, "STAGE79_LIVE_LEADER_LOST_URGENT", True) and bool(change.get("leader_invalidated")))
+    if (not urgent
             and now_ts - float(box.get("last_report_ts") or 0) < interval):
         state["live_briefing"] = box
         save_state(state)
@@ -1880,6 +1883,28 @@ async def _send_parts_reply(app: Application, chat_id: int, text: str, reply_to:
     return ok
 
 
+async def _send_card_parts(app: Application, chat_id: int, text: str, *, already_visible: bool = False) -> None:
+    """Stage79 (F79-1): a trade card counts as delivered once the user can see it.
+
+    With Stage78 a failed send leaves the card in the outbox and the next scan
+    sends it again. If part 1 (or the photo) already reached the chat and only
+    a later part failed, that retry duplicated the visible signal. Now only a
+    failure BEFORE anything is visible propagates; later parts are logged.
+    """
+    if not getattr(cfg, "STAGE79_CARD_PARTIAL_IS_DELIVERED", True):
+        await _send_parts(app, chat_id, text)
+        return
+    text = localize_telegram(text)
+    for i, part in enumerate(briefing.split_telegram(text)):
+        if i == 0 and not already_visible:
+            await send(app, chat_id, part)
+            continue
+        try:
+            await send(app, chat_id, part)
+        except Exception:
+            log.exception("CARD_TAIL_PART_FAILED part=%d visible_already=True", i + 1)
+
+
 def _thread_enabled() -> bool:
     return bool(getattr(cfg, "STAGE46_ONE_THREAD", True))
 
@@ -1921,7 +1946,7 @@ async def _photo_with_text(app: Application, chat_id: int, image, display_text: 
     if mid is not None and getattr(cfg, "STAGE44_DETAILS_AS_REPLY", True):
         delivered = await _send_parts_reply(app, int(chat_id), reply, int(mid))
     else:
-        await _send_parts(app, int(chat_id), reply)
+        await _send_card_parts(app, int(chat_id), reply, already_visible=True)
         delivered = True
     return bool(nav_display) and delivered
 
@@ -1938,10 +1963,10 @@ async def _deliver_trade_card(app: Application, chat_id: int, text: str, image=N
                                       "📊 Сценарий подтверждён · полный разбор ответом на это фото",
                                       companion_text=companion_text)
     if companion_text:
-        await _send_parts(app, int(chat_id), display_text.rstrip() + "\n\n"
-                          + localize_telegram(companion_text))
+        await _send_card_parts(app, int(chat_id), display_text.rstrip() + "\n\n"
+                               + localize_telegram(companion_text))
         return True
-    await _send_parts(app, int(chat_id), display_text)
+    await _send_card_parts(app, int(chat_id), display_text)
     return False
 
 

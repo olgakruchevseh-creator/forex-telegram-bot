@@ -40,7 +40,8 @@ def _closed(raw: list, minutes: int, as_of: datetime) -> list[tuple[datetime, fl
         if previous is not None and opened <= previous:
             raise ValueError("дублирующиеся или несортированные свечи")
         previous = opened
-        if opened + timedelta(minutes=minutes) <= as_of:
+        from analysis import bar_close_utc  # Stage79 C75-6: D1 закрыта в 20:00 UTC дня метки
+        if bar_close_utc(opened, minutes) <= as_of:
             close = float(candle.close)
             if not math.isfinite(close) or close <= 0:
                 raise ValueError("нечисловая или неположительная цена закрытой свечи")
@@ -82,7 +83,8 @@ def _tf(market: dict, tf: str, as_of: datetime) -> dict:
             return _unavailable(f"{pair}: {err}")
     if not reference:
         return _unavailable("нет данных")
-    closed_at = reference[-1] + timedelta(minutes=minutes)
+    from analysis import bar_close_utc  # Stage79 C75-6
+    closed_at = bar_close_utc(reference[-1], minutes)
     age_min = (as_of - closed_at).total_seconds() / 60
     if age_min < -0.001 or age_min > max_age:
         return _unavailable(f"{tf}: последняя свеча устарела ({age_min:.0f} минут)")

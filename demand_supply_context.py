@@ -120,7 +120,8 @@ def _flip_context(symbol:str, by_tf:dict, requested_side:int, tf:str, bars, cand
         from datetime import timedelta
         try:
             from stage27a_event_integrity import _parse as _p
-            start=_p(broken.dt)+timedelta(minutes=_TF_MIN[tf])
+            from analysis import bar_close_utc  # Stage79 C75-6
+            start=bar_close_utc(_p(broken.dt),_TF_MIN[tf])
             after=[x for x in confirm if (_p(x.dt) or start)>=start]
         except Exception:
             after=[x for x in confirm if str(x.dt)>str(broken.dt)]

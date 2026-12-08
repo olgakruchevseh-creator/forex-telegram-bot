@@ -52,7 +52,7 @@ def validated_closed(raw: list, tf: str, as_of: datetime) -> tuple[list, str]:
             o, h, l, c = vals
             if not all(math.isfinite(v) and v > 0 for v in vals) or h < max(o, c, l) or l > min(o, c, h):
                 return [], 'некорректная OHLC-цена'
-            if opened + span <= as_of:
+            if __import__('analysis').bar_close_utc(opened, TF_MINUTES[tf]) <= as_of:  # Stage79 C75-6
                 closed.append(bar)
     except (AttributeError, TypeError, ValueError, OverflowError, ArithmeticError) as exc:
         return [], 'невалидная свеча: ' + type(exc).__name__
@@ -98,7 +98,8 @@ def inspect(market: dict, as_of: datetime | None = None, required_tfs: tuple[str
             history_count = 26 if tf == 'H1' else 4
             if len(closed) >= history_count:
                 history_stamps[pair] = tuple(opened_utc(c) for c in closed[-history_count:])
-            closed_at = opened + timedelta(minutes=TF_MINUTES[tf])
+            from analysis import bar_close_utc  # Stage79 C75-6
+            closed_at = bar_close_utc(opened, TF_MINUTES[tf])
             age = (as_of - closed_at).total_seconds() / 60.0
             if getattr(cfg, 'LIVE_DROP_WEEKEND_BARS', True):
                 # Stage 17: the live view no longer carries vendor weekend
@@ -135,7 +136,7 @@ def inspect(market: dict, as_of: datetime | None = None, required_tfs: tuple[str
             reasons.append('H1: для единой силы 1/4/12/24 H1 необходимо 26 закрытых свечей на каждую пару')
         per_tf[tf] = {
             'aligned': len(last_stamps) == len(cfg.PAIRS) and len(unique) == 1,
-            'last_closed_utc': (max(unique) + timedelta(minutes=TF_MINUTES[tf])).isoformat() if len(unique) == 1 else None,
+            'last_closed_utc': __import__('analysis').bar_close_utc(max(unique), TF_MINUTES[tf]).isoformat() if len(unique) == 1 else None,
             'available_pairs': len(last_stamps),
         }
     return {

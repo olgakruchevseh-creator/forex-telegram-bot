@@ -47,7 +47,8 @@ def _close_iso(bar, minutes):
         return ""
     if opened.tzinfo is not None:
         opened=opened.astimezone(timezone.utc).replace(tzinfo=None)
-    return (opened+timedelta(minutes=int(minutes))).strftime("%Y-%m-%dT%H:%M:%S")
+    from analysis import bar_close_utc  # Stage79 C75-6
+    return bar_close_utc(opened,int(minutes)).strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def _pivots(bars,left=2,right=2):

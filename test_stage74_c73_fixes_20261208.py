@@ -247,7 +247,7 @@ def test_pattern_failure_age_counts_trading_hours():
     h1 = _bars(_flat(30), start=datetime(2026, 3, 6, 12))                 # Fri 12:00 → Mon (no weekend gap modelled)
     dts = [pf._naive(x.dt) for x in h1]
     bar = Candle('2026-03-06 00:00:00', 1, 1, 1, 1)
-    assert pf._age_h1(dts, bar, 'D1') == 18                               # D1 closes Sat 00:00
+    assert pf._age_h1(dts, bar, 'D1') == 22                               # Stage79: vendor D1 closes Fri 20:00 UTC
     assert pf._age_h1([], bar, 'D1') is None
 
 

@@ -62,7 +62,8 @@ def test_formation_trace_contains_exact_utc_interval_and_d1_uncertainty():
     text=ph.format_formation_trace('EUR/USD',{'D1':daily,'H1':h1},
                                    tf='D1',detectors=(detector,),use_archive=False)
     assert 'ФОРМИРОВАНИЕ D1' in text
-    assert '08.11' in text and '06.11' in text
+    # Stage79 (C75-6): D1 labelled 06.11/07.11 = 05.11 20:00 .. 07.11 20:00 UTC
+    assert '07.11 20:00' in text and '05.11 20:00' in text
     assert 'календарных часов 48' in text
     assert 'основных H1' in text
     assert 'граница сессии поставщика не подтверждена' in text

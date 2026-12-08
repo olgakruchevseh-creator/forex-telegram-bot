@@ -59,7 +59,7 @@ def _tolerance(h1: list) -> float:
 
 
 def infer_offset(h1: list, htf: list, tf: str, *, as_of: datetime | None = None,
-                 lower_hours: int = 1) -> dict:
+                 lower_hours: int = 1, expected_h: int = 0) -> dict:
     """Best start offset (hours) of ``tf`` bars versus the UTC-label assumption.
 
     ``h1`` is the lower series used to rebuild ``tf`` (H1 by default; for W1
@@ -118,16 +118,19 @@ def infer_offset(h1: list, htf: list, tf: str, *, as_of: datetime | None = None,
     # Equal scores = the data cannot tell those starts apart (typically
     # because the difference lies in closed weekend hours). Claim a risk or a
     # lag only when EVERY equally good start agrees on the sign.
+    # Stage79: ``expected_h`` is the start the bot itself assumes (D1: -4 h,
+    # vendor day 20:00-20:00 UTC); verdicts are relative to the bot's rule.
+    result["expected_offset_h"] = expected_h
     if best < MIN_MATCH_RATIO:
         result["verdict"] = "UNRESOLVED"
-    elif 0 in best_offsets:
+    elif expected_h in best_offsets:
         result["verdict"] = "UTC_ALIGNED"
-    elif min(best_offsets) > 0:
+    elif min(best_offsets) > expected_h:
         result["verdict"] = "LOOKAHEAD_RISK"
-        result["forming_treated_closed_h"] = min(best_offsets)
-    elif max(best_offsets) < 0:
+        result["forming_treated_closed_h"] = min(best_offsets) - expected_h
+    elif max(best_offsets) < expected_h:
         result["verdict"] = "CONSERVATIVE_LAG"
-        result["closed_bar_ignored_h"] = -max(best_offsets)
+        result["closed_bar_ignored_h"] = expected_h - max(best_offsets)
     else:
         result["verdict"] = "AMBIGUOUS"
     return result
@@ -185,7 +188,10 @@ def probe_pair(by_tf: dict, *, as_of: datetime | None = None) -> dict:
             else:
                 out[tf] = {"tf": tf, "samples": 0, "verdict": "H4_NOT_VERIFIED"}
         else:
-            out[tf] = infer_offset(h1, bars, tf, as_of=as_of)
+            expected = 0
+            if tf == "D1" and bool(getattr(__import__("config"), "STAGE79_D1_VENDOR_CLOSE_20UTC", True)):
+                expected = int(getattr(__import__("config"), "STAGE79_D1_VENDOR_CLOSE_HOUR_UTC", 20)) - 24
+            out[tf] = infer_offset(h1, bars, tf, as_of=as_of, expected_h=expected)
     return out
 
 
@@ -222,6 +228,8 @@ def format_report(market: dict, pairs: list[str]) -> str:
                              f"из {x['samples']} · {verdict}")
             else:
                 lines.append(f"  {tf}: {verdict}")
-    lines += ["", "Сдвиг 0 — правило «метка = открытие в UTC» верно. Минус — бот видит закрытую "
-              "свечу позже (безопасно). Плюс — риск: бот считает свечу закрытой раньше времени."]
+    lines += ["", "Сдвиг 0 — правило «метка = открытие в UTC» верно. Для D1 бот с Stage79 ждёт сдвиг −4 "
+              "(сутки поставщика 20:00–20:00 UTC, свеча закрыта в 20:00 UTC дня метки). "
+              "Сдвиг раньше ожидаемого — бот видит закрытую свечу позже (безопасно). "
+              "Позже ожидаемого — риск: бот считает свечу закрытой раньше времени."]
     return "\n".join(lines)

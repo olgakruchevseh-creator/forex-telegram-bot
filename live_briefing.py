@@ -52,7 +52,8 @@ def anchored_market(market: dict, h1_closed_at: datetime) -> dict:
                     opened = datetime.fromisoformat(str(bar.dt).strip().replace('Z', '+00:00').replace(' ', 'T'))
                     if opened.tzinfo is None:
                         opened = opened.replace(tzinfo=timezone.utc)
-                    if opened.astimezone(timezone.utc) + timedelta(minutes=minutes) <= cutoff:
+                    from analysis import bar_close_utc  # Stage79 C75-6
+                    if bar_close_utc(opened.astimezone(timezone.utc), minutes) <= cutoff:
                         keep.append(bar)
                 except (AttributeError, ValueError, TypeError, OverflowError):
                     continue

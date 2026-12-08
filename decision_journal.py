@@ -148,7 +148,8 @@ def _ltf_close_evidence(by_tf, direction):
   try:
    stamp=datetime.fromisoformat(str(last.dt).replace('Z','+00:00'))
    if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone.utc)
-   close_utc=(stamp.astimezone(timezone.utc)+timedelta(minutes=mins)).isoformat()
+   from analysis import bar_close_utc  # Stage79 C75-6
+   close_utc=bar_close_utc(stamp.astimezone(timezone.utc),mins).isoformat()
   except (TypeError,ValueError,OverflowError):pass
   try:
    op,cl=float(last.open),float(last.close)

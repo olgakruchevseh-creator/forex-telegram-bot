@@ -34,7 +34,8 @@ def _ltf_after(by_tf, htf_bar, tf):
     from datetime import timedelta
     from stage27a_event_integrity import _parse
     opened = _parse(getattr(htf_bar, "dt", ""))
-    closed_at = opened + timedelta(minutes=_MINUTES[tf]) if opened else None
+    from analysis import bar_close_utc  # Stage79 C75-6
+    closed_at = bar_close_utc(opened, _MINUTES[tf]) if opened else None
     price = float(htf_bar.close)
     for ltf, mins in (("M15", 15), ("H1", 60)):
         xs = closed_candles((by_tf or {}).get(ltf) or [], mins)

@@ -365,7 +365,8 @@ def replay_tf(symbol: str, by_tf: dict, tf: str, *, max_steps: int = REPLAY_MAX_
         opened = _dt(last.dt)
         if opened is None:
             continue
-        closed_at = opened + timedelta(minutes=patterns.TF_MINUTES[tf])
+        from analysis import bar_close_utc  # Stage79 C75-6
+        closed_at = bar_close_utc(opened, patterns.TF_MINUTES[tf])
         if closed_at > datetime.now(timezone.utc):
             continue
         for detector in detectors:
@@ -379,6 +380,8 @@ def replay_tf(symbol: str, by_tf: dict, tf: str, *, max_steps: int = REPLAY_MAX_
                 seen.add(key)
                 start_i = _formation_start_index(tf, window, p)
                 started_at = _dt(window[start_i].dt) if start_i is not None else None
+                if started_at is not None:  # Stage79 C75-6: D1 поставщика начинается в 20:00 UTC накануне метки
+                    started_at = __import__('analysis').bar_open_utc(started_at, patterns.TF_MINUTES[tf])
                 f_bars = (len(window) - start_i) if start_i is not None else None
                 f_h1, complete = _actual_closed_h1_count(h1, started_at, closed_at)
                 case = _evaluate(p, closed_at, h1, last.close, f_bars,

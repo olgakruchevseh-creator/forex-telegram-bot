@@ -42,7 +42,8 @@ def _age_h1(h1_dts, bar, tf):
     from datetime import timedelta
     opened=_naive(getattr(bar,"dt",""))
     if opened is None or not h1_dts:return None
-    closed=opened+timedelta(minutes=TF_MINUTES[tf])
+    from analysis import bar_close_utc  # Stage79 C75-6
+    closed=bar_close_utc(opened,TF_MINUTES[tf])
     return sum(1 for d in h1_dts if d>=closed)
 
 def _side(direction):

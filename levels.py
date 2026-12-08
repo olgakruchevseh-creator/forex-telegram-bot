@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import config as cfg
 import ohlc_movement
-from analysis import Candle, atr, closed_candles, split_pair
+from analysis import Candle, atr, bar_close_utc, closed_candles, split_pair
 
 try:
     from analysis import TF_MINUTES
@@ -194,7 +194,8 @@ def candle_close_time(candle_dt: str, tf_key: str) -> str:
         return str(candle_dt)
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
-    closed_at = (parsed + timedelta(minutes=int(TF_MINUTES.get(tf_key, 60)))).astimezone(LOCAL_TZ)
+    from analysis import bar_close_utc  # Stage79 C75-6
+    closed_at = bar_close_utc(parsed, int(TF_MINUTES.get(tf_key, 60))).astimezone(LOCAL_TZ)
     return closed_at.strftime("%d.%m.%Y · %H:%M") + " (Europe/Amsterdam)"
 
 
@@ -1591,7 +1592,7 @@ def briefing_levels_snapshot(symbol: str, by_tf: dict, max_each: int = 2) -> dic
             # Preserve causality even if TF feeds were fetched at different times.
             closed = [c for c in closed
                       if (opened := _parse_market_dt(c.dt)) is not None
-                      and opened + timedelta(minutes=minutes) <= anchor]
+                      and bar_close_utc(opened, minutes) <= anchor]
         if closed:
             frames[tf] = closed[-LOOKBACK[tf]:]
             atr_map[tf] = float(atr(frames[tf], 14) or 0.0)

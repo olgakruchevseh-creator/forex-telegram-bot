@@ -62,13 +62,15 @@ def test_d1_48_hours_with_four_h1_is_conditional_not_verified():
     c=cases[0]
     assert c.formation_calendar_hours==48
     assert c.formation_h1==4 and c.formation_h1_complete
-    assert c.formation_expected_core_h1==2 and c.formation_observed_core_h1==2
-    assert c.formation_observed_edge_h1==2
+    # Stage79 (C75-6): vendor D1 labelled 07.11/08.11 spans Fri 06.11 20:00 UTC
+    # .. Sun 08.11 20:00 UTC: Fri 20-21 are session-edge hours, no core hours.
+    assert c.formation_expected_core_h1==0 and c.formation_observed_core_h1==0
+    assert c.formation_observed_edge_h1==4
     assert c.formation_closed_market_hours==44
     assert c.formation_tf_weekend_opens==2
     text=patterns_history.format_formation_trace('EUR/USD',{'D1':daily,'H1':h1},
                          tf='D1',max_steps=64,detectors=(detector,),use_archive=False)
-    assert 'пограничных H1 2' in text
+    assert 'пограничных H1 4' in text
     assert 'закрытых часов в интервале 44' in text
     assert 'TF-меток в закрытые часы 2' in text
     assert 'покрытие H1 УСЛОВНО_ДА' in text

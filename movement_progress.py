@@ -82,7 +82,8 @@ def level_taken(by_tf: dict | None, tf: str, bars: list[Candle], swing, directio
     opened = _parse_dt(bars[index].dt)
     if opened is None or not by_tf:
         return False
-    closed_at = opened + timedelta(minutes=TF_MINUTES.get(tf, 60))
+    from analysis import bar_close_utc  # Stage79 C75-6
+    closed_at = bar_close_utc(opened, TF_MINUTES.get(tf, 60))
     for bar in closed_candles(by_tf.get("H1") or [], 60):
         start = _parse_dt(bar.dt)
         if start is not None and start >= closed_at and beyond(bar.high if direction > 0 else bar.low):

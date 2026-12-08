@@ -85,7 +85,8 @@ def _parse(raw) -> datetime | None:
 
 def _close_of(bar, tf: str) -> datetime | None:
     opened = _parse(bar.dt)
-    return opened + timedelta(minutes=TF_MINUTES[tf]) if opened else None
+    from analysis import bar_close_utc  # Stage79 C75-6
+    return bar_close_utc(opened, TF_MINUTES[tf]) if opened else None
 
 
 def _fmt(symbol: str, value: float) -> str:

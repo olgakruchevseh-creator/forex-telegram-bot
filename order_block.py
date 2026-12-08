@@ -175,7 +175,8 @@ def _parse_dt(value: str):
 
 def _bar_close(opened: str, minutes: int):
     start = _parse_dt(opened)
-    return start + timedelta(minutes=int(minutes)) if start is not None else None
+    from analysis import bar_close_utc  # Stage79 C75-6
+    return bar_close_utc(start, int(minutes)) if start is not None else None
 
 
 def _strength(block: OrderBlock, strength: dict[str, float]) -> tuple[bool, float]:

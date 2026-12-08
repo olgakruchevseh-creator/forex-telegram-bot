@@ -143,7 +143,8 @@ def _last_h1_inside(h1: list[Candle], bos_dt: str, tf_minutes: int) -> str:
         opened = datetime.fromisoformat(str(bos_dt).replace("Z", "+00:00"))
     except ValueError:
         return bos_dt
-    last = opened + timedelta(minutes=max(60, tf_minutes) - 60)
+    from analysis import bar_close_utc  # Stage79 C75-6: последняя H1 внутри D1 — 19:00 дня метки, не 23:00
+    last = bar_close_utc(opened, max(60, tf_minutes)) - timedelta(minutes=60)
     text = last.strftime("%Y-%m-%d %H:%M:%S")
     if "T" in str(bos_dt):
         text = last.isoformat()
