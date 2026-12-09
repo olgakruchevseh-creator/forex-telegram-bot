@@ -39,6 +39,9 @@ def _coverage_files(raw: dict) -> dict[str, dict]:
 
 def render(coverage: dict, inventory: dict) -> str:
     files = _coverage_files(coverage)
+    # Stage89: without --cov-branch pytest-cov writes no branch counters; that is
+    # «not measured», not «no branches».
+    branch_measured = bool((coverage.get('meta') or {}).get('branch_coverage', True))
     total = coverage.get('totals') or {}
     lines = [
         '# Forex — фактическое покрытие тестами', '',
@@ -65,7 +68,8 @@ def render(coverage: dict, inventory: dict) -> str:
             text = f'{(100 * covered / stmts):.1f}%' if stmts else 'нет исполняемых строк'
             branch_total = int(summary.get('num_branches') or 0)
             branch_covered = int(summary.get('covered_branches') or 0)
-            branches = f'{(100 * branch_covered / branch_total):.1f}%' if branch_total else 'нет ветвей'
+            branches = (f'{(100 * branch_covered / branch_total):.1f}%' if branch_total else
+                        'нет ветвей' if branch_measured else 'НЕ ИЗМЕРЕНО')
         return f"| `{name}` | {text} | {branches} | {inventory_by_name.get(name, {}).get('direct_test_count', 0)} |"
 
     lines.extend(format_row(name) for name in CRITICAL)
@@ -83,14 +87,14 @@ def render(coverage: dict, inventory: dict) -> str:
             pc = f'{100*cover_st/total_st:.1f}%' if total_st else 'н/п'
             total_br = int(summary.get('num_branches') or 0)
             cover_br = int(summary.get('covered_branches') or 0)
-            pb = f'{100*cover_br/total_br:.1f}%' if total_br else 'н/п'
+            pb = (f'{100*cover_br/total_br:.1f}%' if total_br else
+                  'н/п' if branch_measured else 'НЕ ИЗМЕРЕНО')
         lines.append(f"| `{name}` | {row['group']} | {pc} | {pb} |")
     lines.extend(['', '## Интерпретация',
                   '- **Низкое покрытие:** требуется проверить, какие именно ветви не исполнялись. Не менять фильтры только ради процента.',
                   '- **Высокое покрытие:** не гарантирует правильности логики или отсутствия look-ahead.',
                   '- **НЕ ИЗМЕРЕНО:** не приравнивать к 0%; сначала уточнить конфигурацию измерения.',
                   '- Сценарии отказа Telegram, API и Railway проверять отдельно моками и безопасными тестами восстановления.',
-                  '- `signal_context-1.py` — неимпортируемое имя резервной копии: не считать его активным модулем без анализа точек входа.',
                   '', 'Полные сведения по строкам в `coverage.xml` и `coverage.json`.', ''])
     return '\n'.join(lines)
 

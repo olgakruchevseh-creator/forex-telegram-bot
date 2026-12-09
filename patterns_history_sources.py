@@ -188,8 +188,16 @@ def choose_replay_h1(cache: list[Candle], archive: list[Candle],
         return [], 'H1_ИСТОЧНИКОВ_НЕТ', 0
     cache_audit = audit_h1(cache, as_of=as_of)
     archive_audit = audit_h1(archive, as_of=as_of)
-    cache_ok = bool(cache) and not cache_audit.blocks_replay
-    archive_ok = bool(archive) and not archive_audit.blocks_replay
+    if getattr(cfg, 'STAGE89_REPLAY_WEEKEND_ONLY_IS_CLEAN', True):
+        # Stage89 (C81-4): the vendor quotes the weekend, so the archive ALWAYS
+        # holds weekend H1 and was never «clean»; the source label read
+        # «СТРУКТУРНЫЕ_УЧАСТКИ_…» forever.  Weekend hours are dropped below
+        # anyway (_closed_market_h1), so only hard issues reject a source.
+        cache_ok = bool(cache) and not _hard_issues(cache_audit)
+        archive_ok = bool(archive) and not _hard_issues(archive_audit)
+    else:
+        cache_ok = bool(cache) and not cache_audit.blocks_replay
+        archive_ok = bool(archive) and not archive_audit.blocks_replay
     if cache_ok and archive_ok:
         source, series = 'КЕШ_И_АРХИВ', merged
     elif cache_ok:

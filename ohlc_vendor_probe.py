@@ -17,6 +17,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
+import config as cfg
 from ohlc_history_journal import INTERVALS, closed_at, db_default, iso
 
 VERSION = "stage4-20261117-v1"
@@ -117,6 +118,22 @@ def _fetch_sample(session, pair: str, tf: str, stamp: datetime, api_key: str):
     return None, "NO_BAR_RETURNED_FOR_LABEL"
 
 
+def _basis_unverified(tf: str) -> bool:
+    """Stage89 (C81-1): D1 vendor day verified in Stage79 (20:00-20:00 UTC); W1 not."""
+    if tf == "W1":
+        return True
+    if tf == "D1":
+        return not (getattr(cfg, "STAGE89_D1_TIME_BASIS_VERIFIED", True)
+                    and getattr(cfg, "STAGE79_D1_VENDOR_CLOSE_20UTC", True))
+    return False
+
+
+def _time_basis(tf: str) -> str:
+    if tf in ("D1", "W1"):
+        return "LOCAL_DATE_UNVERIFIED" if _basis_unverified(tf) else "D1_VENDOR_20UTC_VERIFIED"
+    return "UTC_INTRADAY"
+
+
 def audit_once(*, db_path: Path, session, api_key: str, now: datetime | None = None,
                cases: tuple = CASES) -> dict:
     if not api_key or not api_key.strip():
@@ -133,8 +150,7 @@ def audit_once(*, db_path: Path, session, api_key: str, now: datetime | None = N
             raise ValueError("Unsupported audit case")
         stamp = _utc_timestamp(opened)
         item = {"pair": pair, "tf": tf, "archive_label_utc": opened,
-                "reason": reason, "provider_time_basis": (
-                    "LOCAL_DATE_UNVERIFIED" if tf in ("D1", "W1") else "UTC_INTRADAY"),
+                "reason": reason, "provider_time_basis": _time_basis(tf),
                 "status": None}
         stored = _load_archived(db_path, pair, tf, opened)
         if stored is None:
@@ -160,7 +176,8 @@ def audit_once(*, db_path: Path, session, api_key: str, now: datetime | None = N
                              "delta_quote_ticks_stored_minus_vendor": deltas,
                              "max_abs_delta_quote_ticks": maximum})
                 match = maximum <= 1.001
-                item["status"] = ("VALUES_MATCH_TIME_BASIS_UNVERIFIED" if match else "VALUES_DIFFER_TIME_BASIS_UNVERIFIED") if tf in ("D1", "W1") else ("MATCH" if match else "DIFFER")
+                item["status"] = (("VALUES_MATCH_TIME_BASIS_UNVERIFIED" if match else "VALUES_DIFFER_TIME_BASIS_UNVERIFIED")
+                                  if _basis_unverified(tf) else ("MATCH" if match else "DIFFER"))
         results.append(item)
     return {
         "schema": 1, "version": VERSION, "mode": "OBSERVE_ONLY", "trade_effect": False,
@@ -172,7 +189,10 @@ def audit_once(*, db_path: Path, session, api_key: str, now: datetime | None = N
         "historical_prices_modified": False,
         "cases": results,
         "notes": ["Совпадение с текущим ответом API не доказывает доступность старого бара в момент решения.",
-                  "Для D1/W1 сопоставлены только даты и значения; UTC-граница сессии не доказана.",
+                  ("D1: сутки поставщика 20:00–20:00 UTC, метка = дата закрытия (проверено /ohlc_timebase, Stage79); "
+                   "для W1 сопоставлены только даты и значения, граница недели не доказана."
+                   if not _basis_unverified("D1") else
+                   "Для D1/W1 сопоставлены только даты и значения; UTC-граница сессии не доказана."),
                   "Отсутствие выходной свечи в повторном ответе не доказывает, что её не было в прошлом."],
     }
 

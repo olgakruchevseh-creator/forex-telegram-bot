@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import logging
 
 import config as cfg
 import choch
@@ -31,6 +32,8 @@ import mss
 from analysis import bar_close_utc, closed_candles
 
 _MINUTES = {"H1": 60, "M15": 15, "M5": 5}
+log = logging.getLogger(__name__)
+_LOGGED_ERRORS: set[tuple[str, str]] = set()
 
 
 @dataclass(frozen=True)
@@ -103,7 +106,14 @@ def events_in_window(by_tf: dict, start, end, wanted: int,
                     continue
                 try:
                     ctx = engine(sub, tf, wanted)
-                except Exception:
+                except Exception as exc:
+                    # Stage89: a failing engine silently removed the shift and
+                    # OB/Breaker then never confirmed.  Still fail-closed, but
+                    # leave one log line per engine and error type.
+                    key = (name, type(exc).__name__)
+                    if key not in _LOGGED_ERRORS:
+                        _LOGGED_ERRORS.add(key)
+                        log.exception("STRUCTURE_SHIFT_ENGINE_FAILED engine=%s tf=%s", name, tf)
                     ctx = None
                 if ctx is None or int(getattr(ctx, "alignment", 0) or 0) == 0:
                     continue

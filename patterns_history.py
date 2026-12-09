@@ -456,8 +456,9 @@ def format_formation_trace(symbol: str, by_tf: dict, *, tf: str = 'D1',
              f'разногласий архива и кеша {len(conflicts)}.',
              'Календарные часы — разница меток начала и конца фигуры; '
              'торговые H1 — консервативные основные часы Forex, не точное расписание AvaTrade.',
-             'D1/W1: граница сессии поставщика не подтверждена; '
-             'эти сравнения предварительные.']
+             (_D1_BASIS_TEXT if _d1_verified() else
+              'D1/W1: граница сессии поставщика не подтверждена; '
+              'эти сравнения предварительные.')]
     if not (by_tf or {}).get(tf):
         lines.append(f'Нет закрытой истории {tf} в текущем кеше; потребуется очередной обычный скан.')
         return '\n'.join(lines)
@@ -466,8 +467,8 @@ def format_formation_trace(symbol: str, by_tf: dict, *, tf: str = 'D1',
                  f'полное покрытие по текущей H1-сетке '
                  f'{sum(c.formation_h1_complete for c in known)} '
                  '(не подтверждение границ D1/W1).')
-    if tf in ('D1', 'W1'):
-        lines.append('ВНИМАНИЕ: начало/конец сессии D1/W1 независимо не подтверждены; '
+    if tf == 'W1' or (tf == 'D1' and not _d1_verified()):
+        lines.append(f'ВНИМАНИЕ: начало/конец сессии {tf if _d1_verified() else "D1/W1"} независимо не подтверждены; '
                      '«полное H1-покрытие» условное. Нельзя объявлять '
                      'временную основу этих фигур проверенной.')
     # Show suspicious cases first: low core-hours in multi-day patterns,
@@ -504,6 +505,17 @@ def format_formation_trace(symbol: str, by_tf: dict, *, tf: str = 'D1',
     lines.append('Мало H1 за несколько D1 не обязательно ошибка: возможны выходные. '
                  'Сначала сверяем даты, ожидаемые торговые часы и границы D1.')
     return '\n'.join(lines)
+
+
+_D1_BASIS_TEXT = ('D1: сутки поставщика 20:00–20:00 UTC (метка = дата закрытия), проверено '
+                  '/ohlc_timebase на 7 парах (Stage79). W1: граница недели не подтверждена, '
+                  'сравнения W1 предварительные.')
+
+
+def _d1_verified() -> bool:
+    """Stage89 (C81-1): the D1 vendor day was verified in Stage79; W1 was not."""
+    return (bool(getattr(cfg, 'STAGE89_D1_TIME_BASIS_VERIFIED', True))
+            and bool(getattr(cfg, 'STAGE79_D1_VENDOR_CLOSE_20UTC', True)))
 
 
 def _median(nums) -> str:
@@ -548,7 +560,16 @@ def format_report(symbol: str, by_tf: dict, *, max_steps: int = REPLAY_MAX_STEPS
     # itself checks gaps before ATR, within formation and in the outcome window.
     selected, selection, excluded = choose_replay_h1(
         cache_h1, archive_h1, merged_h1, source_info['conflict_stamps'])
-    if original_audit.blocks_replay or archive_audit.blocks_replay or conflicts or merged_audit.blocks_replay:
+    if getattr(cfg, 'STAGE89_REPLAY_WEEKEND_ONLY_IS_CLEAN', True):
+        # Stage89 (C81-4): weekend quotes are always in the archive and are
+        # quarantined; only hard grid/price issues or conflicts are a warning.
+        from patterns_history_sources import _hard_issues
+        integrity_warning = (conflicts or _hard_issues(original_audit) or _hard_issues(archive_audit)
+                             or _hard_issues(merged_audit))
+    else:
+        integrity_warning = (original_audit.blocks_replay or archive_audit.blocks_replay
+                             or conflicts or merged_audit.blocks_replay)
+    if integrity_warning:
         lines.append('ВНИМАНИЕ: H1_ЦЕЛОСТНОСТЬ_НЕ_ПОДТВЕРЖДЕНА для полного набора. '
                      'Исходы допускаются только на изолированных проверенных участках; '
                      'архив не изменён.')
@@ -576,8 +597,9 @@ def format_report(symbol: str, by_tf: dict, *, max_steps: int = REPLAY_MAX_STEPS
         lines.append('Покрытие H1: нет достоверных закрытых свечей; исходы проверить нельзя.')
     lines.append('Архив при наличии читается локально, без запросов API; ретроспективные OHLC не доказывают данные, видимые боту в прошлом.')
     lines.append('H1 формирования: количество фактических закрытий при полном покрытии. '
-                 'D1/W1: временная основа дневных и недельных свечей поставщика '
-                 'не подтверждена, поэтому сравнение с H1 остаётся предварительным.')
+                 + (_D1_BASIS_TEXT if _d1_verified() else
+                    'D1/W1: временная основа дневных и недельных свечей поставщика '
+                    'не подтверждена, поэтому сравнение с H1 остаётся предварительным.'))
     for tf in TFS:
         cases = replay_tf(symbol, by_tf, tf, max_steps=max_steps, detectors=detectors)
         groups: dict[tuple[str, str], list[HistoryCase]] = defaultdict(list)
@@ -609,7 +631,8 @@ def format_report(symbol: str, by_tf: dict, *, max_steps: int = REPLAY_MAX_STEPS
                          f"{_median(c.formation_h1 for c in group if c.formation_h1_complete)}; "+
                          f"H1 покрытие основных часов "
                          f"{sum(c.formation_h1_complete for c in group)}/{len(group)}"+
-                         (' (граница D1/W1 не проверена); ' if tf in ('D1','W1') else '; ')+
+                         (' (граница W1 не проверена); ' if tf == 'W1' and _d1_verified() else
+                          ' (граница D1/W1 не проверена); ' if tf in ('D1','W1') and not _d1_verified() else '; ')+
                          f"откаты (медиана) {_median(c.pullbacks_h1 for c in mature)}; "+
                          f"до исхода/горизонта (медиана) {_median(c.outcome_after_h1 for c in mature)} H1; "+
                          f"нет H1 {sum(c.outcome=='NO_H1' for c in group)}")

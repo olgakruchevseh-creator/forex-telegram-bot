@@ -27,23 +27,42 @@ def _utc(value) -> datetime | None:
         return None
 
 
+def _both_dst() -> bool:
+    try:
+        import config as cfg
+        return bool(getattr(cfg, 'STAGE89_FX_CALENDAR_BOTH_DST', True))
+    except Exception:
+        return True
+
+
 def definitely_closed_fx(dt: datetime) -> bool:
     """Hours that are not FX trading hours regardless of NY DST.
 
-    All Saturday and Sunday before 20:00 UTC are unquestionably outside the
-    usual Sunday evening reopen; avoid inventing a precise vendor session.
+    FX trades from NY 17:00 Sunday to NY 17:00 Friday: Sunday 21:00 UTC
+    (summer) or 22:00 UTC (winter) to Friday 21:00 / 22:00 UTC.  An hour is
+    definitely closed only when it is closed under BOTH offsets: all Saturday,
+    Friday from 22:00 UTC and Sunday before 21:00 UTC (Stage89, F89-3).  The
+    old rule (Saturday, Sunday before 20:00) left Fri 22:00/23:00 and Sun 20:00
+    — closed in every season, and dropped by the live bot — as «border» hours.
     """
     d = dt.astimezone(timezone.utc)
-    return d.weekday() == 5 or (d.weekday() == 6 and d.hour < 20)
+    if not _both_dst():
+        return d.weekday() == 5 or (d.weekday() == 6 and d.hour < 20)
+    return (d.weekday() == 5 or (d.weekday() == 4 and d.hour >= 22)
+            or (d.weekday() == 6 and d.hour < 21))
 
 
 def definitely_trading_fx(dt: datetime) -> bool:
-    """Conservative core hours where missing data means a real coverage gap."""
+    """Core hours open under both NY DST offsets (missing data = real gap).
+
+    Only Friday 21:00 and Sunday 21:00 UTC depend on the season (Stage89:
+    Friday 20:00 UTC trades in summer and winter alike).
+    """
     d = dt.astimezone(timezone.utc)
     if d.weekday() <= 3:
         return True  # Monday-Thursday
     if d.weekday() == 4:
-        return d.hour < 20  # Friday session-close edge can vary with DST
+        return d.hour < (21 if _both_dst() else 20)  # Friday close edge varies with DST
     if d.weekday() == 6:
         return d.hour >= 22  # Sunday start edge can vary with DST
     return False

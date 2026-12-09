@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import math
 
+import config as cfg
 from patterns_history_integrity import (audit_h1, definitely_closed_fx,
                                         definitely_trading_fx, _utc)
 
@@ -112,8 +113,12 @@ def format_calendar_lines(cache: list, archive: list) -> list[str]:
         f'вне обычной сессии {c.excluded_trade_hours}; '
         'это не точный календарь AvaTrade.',
         'Время Twelve Data: H1/M15/M5/H4 запрашиваются с timezone=UTC; '
-        'метка datetime — начало бара. Для D1/W1 параметр timezone '
-        'не подтверждает часовую основу, сдвигать эти метки нельзя.',
+        + ('метка datetime — начало бара. D1: сутки поставщика 20:00–20:00 UTC, '
+         'метка = дата закрытия (проверено /ohlc_timebase, Stage79); граница W1 '
+         'не подтверждена, сдвигать эти метки нельзя.'
+         if getattr(cfg, 'STAGE89_D1_TIME_BASIS_VERIFIED', True) else
+         'метка datetime — начало бара. Для D1/W1 параметр timezone '
+         'не подтверждает часовую основу, сдвигать эти метки нельзя.'),
     ]
     sensitivity = compare_atr_sensitivity(cache)
     if sensitivity is None:

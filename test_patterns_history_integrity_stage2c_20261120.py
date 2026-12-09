@@ -5,6 +5,18 @@ import patterns_history as ph
 from patterns_history_integrity import audit_h1, missing_core_hours
 from analysis import Candle
 
+
+import pytest as _pytest89
+import config as _cfg89
+
+
+@_pytest89.fixture(autouse=True)
+def _stage89_legacy_pins(monkeypatch):
+    """Stage89: this file pins the pre-Stage89 behaviour; new rules — test_stage89_round31_20261209.py."""
+    monkeypatch.setattr(_cfg89, 'STAGE89_FX_CALENDAR_BOTH_DST', False, raising=False)
+    monkeypatch.setattr(_cfg89, 'STAGE89_REPLAY_WEEKEND_ONLY_IS_CLEAN', False, raising=False)
+
+
 UTC = timezone.utc
 
 

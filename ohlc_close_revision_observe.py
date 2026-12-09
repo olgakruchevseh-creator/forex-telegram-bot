@@ -36,6 +36,13 @@ SOURCES = frozenset({
 })
 
 
+
+def _d1_basis_verified() -> bool:
+    """Stage89 (C81-1): D1 vendor day verified in Stage79; W1 is not."""
+    return bool(getattr(cfg, "STAGE89_D1_TIME_BASIS_VERIFIED", True)
+                and getattr(cfg, "STAGE79_D1_VENDOR_CLOSE_20UTC", True))
+
+
 def _valid_bar(bar, tf: str, now: datetime):
     try:
         stamp = opened_utc(bar)
@@ -67,7 +74,10 @@ def _load_report(path: Path):
             "Сравнение ранее сохранённых и повторно увиденных закрытых свечей; не подтверждает историческую доступность цен.",
             "Наблюдение из кэша не является новым ответом поставщика.",
             "Данные SQLite остаются неизменными; нельзя автоматически исправлять исторический Close.",
-            "Для D1/W1 границы торговой сессии в UTC всё ещё не подтверждены.",
+            ("D1: сутки поставщика 20:00–20:00 UTC проверены (/ohlc_timebase, Stage79); "
+             "граница W1 в UTC всё ещё не подтверждена."
+             if _d1_basis_verified() else
+             "Для D1/W1 границы торговой сессии в UTC всё ещё не подтверждены."),
         ],
     }
 
@@ -133,7 +143,8 @@ def _observe(market: dict, *, db_path: Path, now: datetime, tail: int):
                     events.append({
                         "id": fingerprint, "pair": pair, "tf": tf,
                         "opened_utc": stamp,
-                        "time_basis": "D1_W1_LOCAL_DATE_UNVERIFIED" if tf in ("D1", "W1") else "UTC_INTRADAY_ASSUMED",
+                        "time_basis": ("D1_VENDOR_20UTC_VERIFIED" if tf == "D1" and _d1_basis_verified() else
+                                       "D1_W1_LOCAL_DATE_UNVERIFIED" if tf in ("D1", "W1") else "UTC_INTRADAY_ASSUMED"),
                         "closed_at_utc": iso(closed_at(opened_utc(stamp), tf)),
                         "archive_first_seen_utc": first_seen,
                         "archive_transport_source": source_at_capture,

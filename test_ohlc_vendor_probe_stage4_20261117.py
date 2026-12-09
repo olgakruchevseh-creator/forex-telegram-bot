@@ -10,6 +10,17 @@ import config as cfg
 import ohlc_history_journal as archive
 import ohlc_vendor_probe as probe
 
+
+import pytest as _pytest89
+import config as _cfg89
+
+
+@_pytest89.fixture(autouse=True)
+def _stage89_legacy_pins(monkeypatch):
+    """Stage89: this file pins the pre-Stage89 behaviour; new rules — test_stage89_round31_20261209.py."""
+    monkeypatch.setattr(_cfg89, 'STAGE89_D1_TIME_BASIS_VERIFIED', False, raising=False)
+
+
 NOW = datetime(2026, 11, 17, 10, tzinfo=timezone.utc)
 PAIR = 'EUR/USD'
 HOUR = '2026-11-16T08:00:00Z'
