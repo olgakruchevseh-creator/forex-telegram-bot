@@ -537,6 +537,16 @@ def record_sent(text,market,strength=None,allies=None,ctx=None,master=None):
   return
  rec=_base(text,market,strength or {},'SENT','telegram_delivered',allies,ctx,master)
  rec['delivery']=True
+ # Stage82 (F82-5): the shortcut above is off for 20 s around each hour
+ # boundary; a SENT already journaled then was rejected by _append but was
+ # still appended to decision_sent_history a second time.
+ try:
+  _ensure_seen_ids(_path())
+  if rec.get('event_id') and rec['event_id'] in _SEEN_EVENT_IDS:
+   _killer_gate_observation(text,'telegram_delivered',market)
+   return
+ except Exception:
+  log.exception('DECISION_JOURNAL_SENT_DEDUP_SKIPPED')
  _append(rec)
  # Record delivered decisions separately even when the large audit journal is
  # unavailable: this is a compact, high-priority replay history.

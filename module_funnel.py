@@ -135,7 +135,18 @@ def _reason_ru(reason: str) -> str:
     return _REASONS_RU.get(r, r or "—")
 
 
-def daily_digest(day: str, rows: list[dict] | None = None) -> str:
+def _in_window(row: dict, window) -> bool:
+    try:
+        at = datetime.fromisoformat(str(row.get("utc")).replace("Z", "+00:00"))
+        at = at.replace(tzinfo=timezone.utc) if at.tzinfo is None else at
+    except (TypeError, ValueError):
+        return False
+    return window[0] < at <= window[1]
+
+
+def daily_digest(day: str, rows: list[dict] | None = None, window=None) -> str:
+    """``window`` (Stage82, F82-3) = (start_utc, end_utc] of the daily report;
+    without it the local calendar day ``day`` is used as before."""
     if not getattr(cfg, "STAGE49_MODULE_FUNNEL", True):
         return ""
     if rows is None:
@@ -144,7 +155,10 @@ def daily_digest(day: str, rows: list[dict] | None = None) -> str:
             rows = tail_jsonl(_root() / FILE_NAME, 40000)
         except OSError:
             return ""
-    rows = [r for r in rows if r.get("day") == day]
+    if window is not None:
+        rows = [r for r in rows if _in_window(r, window)]
+    else:
+        rows = [r for r in rows if r.get("day") == day]
     if not rows:
         return ""
     best: dict[str, dict] = {}

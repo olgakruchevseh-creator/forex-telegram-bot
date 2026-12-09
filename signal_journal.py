@@ -481,8 +481,25 @@ def pending_reports(now_utc: datetime | None = None) -> list[tuple[str, str]]:
     week_h, week_m = getattr(cfg, "JOURNAL_WEEKLY_REPORT_HM", (22, 30))
     iso = now.isocalendar()
     week_key = f"{iso.year}-W{iso.week:02d}"
-    if now.weekday() == 4 and (now.hour, now.minute) >= (week_h, week_m) and state.get("last_weekly_report") != week_key:
-        monday = now.date().fromisocalendar(iso.year, iso.week, 1).isoformat()
+    weekly_due = (now.weekday() == 4 and (now.hour, now.minute) >= (week_h, week_m)
+                  and state.get("last_weekly_report") != week_key)
+    if getattr(cfg, "STAGE83_WEEKLY_JOURNAL_MONDAY", True):
+        # Stage83 (C82-7): Friday 22:30 missed signals 22:30–23:00 (market
+        # still open) and Friday-afternoon signals had no 8-hour result yet.
+        # The weekly journal now closes the PREVIOUS week on Monday morning,
+        # like the daily final report; Tue–Fri catch up if Monday was missed.
+        mon_h, mon_m = getattr(cfg, "JOURNAL_WEEKLY_MONDAY_HM", (9, 15))
+        prev = (now.date() - timedelta(days=7)).isocalendar()
+        week_key = f"{prev.year}-W{prev.week:02d}"
+        monday_d = now.date().fromisocalendar(prev.year, prev.week, 1)
+        monday = monday_d.isoformat()
+        day_key = (monday_d + timedelta(days=4)).isoformat()
+        weekly_due = (now.weekday() < 5
+                      and (now.weekday() > 0 or (now.hour, now.minute) >= (mon_h, mon_m))
+                      and state.get("last_weekly_report") != week_key)
+    if weekly_due:
+        if not getattr(cfg, "STAGE83_WEEKLY_JOURNAL_MONDAY", True):
+            monday = now.date().fromisocalendar(iso.year, iso.week, 1).isoformat()
         selected = [r for r in records if monday <= r.get("local_date", "") <= day_key]
         weekly_text = _summary(selected, f"📚 НЕДЕЛЬНЫЙ ЖУРНАЛ — {week_key}")
         if getattr(cfg, "STAGE35_MODULE_WEIGHTS_IN_WEEKLY", True):

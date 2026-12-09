@@ -49,6 +49,7 @@ def test_score_report_distinguishes_exclusions_and_real_outcomes():
 
 
 def test_disbalance_replay_records_tf_confirmation_and_matured_vs_skipped(monkeypatch, tmp_path):
+    monkeypatch.setattr(cfg, 'STAGE83_DISBALANCE_D1_NEXT_DAY_HORIZON', False)  # Stage82 behaviour; Stage83 → test_stage83_decisions
     start = datetime(2026, 11, 9, 0, tzinfo=timezone.utc)
     common=[start+timedelta(hours=i) for i in range(100)]
     basket={p:{a:bar(a) for a in common} for p in cfg.PAIRS}

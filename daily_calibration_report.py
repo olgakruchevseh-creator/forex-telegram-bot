@@ -10,8 +10,27 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import config as cfg
-from journal_tail import tail_jsonl
+from journal_tail import tail_jsonl, tail_jsonl_fields
 log = logging.getLogger("fxbot.daily_calibration")
+
+# Stage82 (F82-2): the report reads 12,000 candidate rows, 10,000 SENT rows and
+# 12,000 replay rows. A candidate row carries context_gate, market_state,
+# tf_snapshot … (8–20 KB); holding them all parsed took hundreds of MB once a
+# day inside the scan. Only the fields the report reads are kept (the same
+# Stage 8B projection replay_calibration and system_validation_brain use).
+_DECISION_FIELDS = (
+    'event_id', 'recorded_utc', 'status', 'reason', 'pair', 'side', 'source',
+    'timeframe', 'session', 'entry_timing', 'residual_potential_pct',
+    'confirmation_price', 'trigger_price', 'targets', 'target_source',
+    'probability', 'quality', 'master_snapshot', 'calibration',
+    'confirmation_families', 'final_significance_snapshot', 'observed_h1_dt',
+    'h1_close_price', 'verified_h1_close_utc',
+)
+_REPLAY_FIELDS = (
+    'decision_id', 'targets_hit_8h', 'horizons_h1', 'efficiency_3h',
+    'timing_class', 'regime', 'atr_h1', 'atr_source', 'entry', 'entry_source',
+    'entry_gap_atr', 'manipulation_projection_observations',
+)
 
 
 def _root():
@@ -21,6 +40,38 @@ def _replay(): return _root()/'decision_replay.jsonl'
 def _state(): return _root()/'daily_calibration_report_state.json'
 def _read_jsonl(path, limit=12000):
     return tail_jsonl(path,limit)
+
+def _read_rows(path, limit, fields):
+    return tail_jsonl_fields(path, limit, fields)
+
+_WEEKDAY_RU=('Пн','Вт','Ср','Чт','Пт','Сб','Вс')
+
+def _report_window(now_local, hm):
+    """Stage82 (F82-3): (start_utc, end_utc] — from the previous working day's
+    report time to today's. Decisions after 22:35 (the market is open until
+    23:00 Amsterdam) previously fell between two calendar-day reports."""
+    from datetime import timedelta
+    h,m=hm
+    end=now_local.replace(hour=h,minute=m,second=0,microsecond=0)
+    active=set(getattr(cfg,'AUTOMATIC_ACTIVE_WEEKDAYS',(0,1,2,3,4))) or {0,1,2,3,4}
+    start=end-timedelta(days=1)
+    for _ in range(7):
+        if start.weekday() in active: break
+        start-=timedelta(days=1)
+    # Wall-clock 22:35 on both days, so a DST switch inside the window is exact.
+    start=start.replace(hour=h,minute=m)
+    return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+
+def _in_window(raw, window):
+    try:
+        d=datetime.fromisoformat(str(raw).replace('Z','+00:00')); d=d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except (TypeError,ValueError): return False
+    return window[0] < d <= window[1]
+
+def _window_label(window):
+    zone=ZoneInfo(getattr(cfg,'LOCAL_TZ_NAME','Europe/Amsterdam'))
+    a,b=(x.astimezone(zone) for x in window)
+    return (f"Окно: {_WEEKDAY_RU[a.weekday()]} {a:%d.%m %H:%M} → {_WEEKDAY_RU[b.weekday()]} {b:%d.%m %H:%M} · Europe/Amsterdam")
 
 def _dedupe(rows):
     out=[]; seen=set()
@@ -169,16 +220,19 @@ def _previous_cohorts(decisions, outcomes, day, lookback_days=10):
             ' · '.join(f"{t} {hits[t]}/{hits[t+'_known']}" for t in ('TR1','TR2','TR3')))
     return 'Дозревшие SENT предыдущих дней (окно 10 дней, дата исходного сигнала): ' + ' ; '.join(lines)
 
-def _report(day):
-    sent_history=_read_jsonl(_journal().with_name('decision_sent_history.jsonl'),10000)
-    candidate_history=_read_jsonl(_journal())
+def _report(day, window=None):
+    sent_history=_read_rows(_journal().with_name('decision_sent_history.jsonl'),10000,_DECISION_FIELDS)
+    candidate_history=_read_rows(_journal(),12000,_DECISION_FIELDS)
     candidate_ids={r.get('event_id') for r in candidate_history if r.get('event_id')}
     # SENT rows already present in the main tail are not technical duplicates.
     joined=candidate_history+[r for r in sent_history if r.get('event_id') not in candidate_ids]
     all_recent_decisions=_dedupe(joined)
-    raw_decisions=[r for r in joined if _local_date(r.get('recorded_utc'))==day]
+    if window is not None:
+        raw_decisions=[r for r in joined if _in_window(r.get('recorded_utc'),window)]
+    else:
+        raw_decisions=[r for r in joined if _local_date(r.get('recorded_utc'))==day]
     decisions=_dedupe(raw_decisions)
-    outcomes_all=_read_jsonl(_replay())
+    outcomes_all=_read_rows(_replay(),12000,_REPLAY_FIELDS)
     outcomes={r.get('decision_id'):r for r in outcomes_all if r.get('decision_id')}
     counts=Counter(r.get('status','?') for r in decisions)
     raw_counts=Counter(r.get('status','?') for r in raw_decisions)
@@ -319,7 +373,7 @@ def _report(day):
     if pending: problems.append(f'ещё не созрели для replay {pending}')
     if not problems: problems=['явных систематических проблем по доступной выборке не выявлено']
     report = '\n'.join([
-      '━━━━━━━━━━━━━━━━━━','📊 DAILY CALIBRATION · OBSERVE_ONLY','━━━━━━━━━━━━━━━━━━',f'Дата: {day} · Europe/Amsterdam','',
+      '━━━━━━━━━━━━━━━━━━','📊 DAILY CALIBRATION · OBSERVE_ONLY','━━━━━━━━━━━━━━━━━━',(f'Дата: {day} · {_window_label(window)}' if window is not None else f'Дата: {day} · Europe/Amsterdam'),'',
       f"Воронка (уникальные решения): CONTEXT_ALLOWED {counts['ALLOWED']} · MASTER_ПОДТВЕРЖДЕНО {counts['MASTER_CONFIRMED']} · SENT {counts['SENT']}",
       f"ЗАБЛОКИРОВАНО: {counts['BLOCKED']} уникальных решений",
       f'Блокировки по этапам: контекст {len(blocks)-final_block_count} · финальные фильтры {final_block_count}',
@@ -370,14 +424,16 @@ def _report(day):
     ])
     try:
         import module_funnel
-        funnel_section = module_funnel.daily_digest(day)
+        funnel_section = (module_funnel.daily_digest(day, window=window) if window is not None
+                          else module_funnel.daily_digest(day))
         if funnel_section:
             report += '\n\n' + funnel_section
     except Exception:
         log.exception('MODULE_FUNNEL_REPORT_SKIPPED')
     try:
         import killer_audit
-        killer_section = killer_audit.daily_digest(day)
+        killer_section = (killer_audit.daily_digest(day, window=window) if window is not None
+                          else killer_audit.daily_digest(day))
         if killer_section:
             # The caller _send_parts() uses briefing.split_telegram(), so
             # keeping the separate KILLER audit is safe even when the combined
@@ -393,6 +449,7 @@ def pending_reports(now_utc=None):
     now=(now_utc or datetime.now(timezone.utc)).astimezone(ZoneInfo(getattr(cfg,'LOCAL_TZ_NAME','Europe/Amsterdam')))
     h,m=getattr(cfg,'DAILY_CALIBRATION_REPORT_HM',(22,35)); day=now.date().isoformat(); state=_load_state()
     if now.weekday()>=5 or (now.hour,now.minute)<(h,m) or state.get('last_sent')==day:return []
-    return [(f'daily_calibration:{day}',_report(day))]
+    window=_report_window(now,(h,m)) if getattr(cfg,'STAGE82_DAILY_REPORT_SESSION_WINDOW',True) else None
+    return [(f'daily_calibration:{day}',_report(day,window))]
 def mark_report_sent(report_id):
     state=_load_state(); state['last_sent']=report_id.split(':',1)[1]; _save_state(state)

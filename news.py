@@ -699,6 +699,34 @@ def has_released_actual(event: NewsEvent, now_utc: datetime | None = None) -> bo
     return now.astimezone(timezone.utc) >= event.dt_utc.astimezone(timezone.utc) and has_actual(event)
 
 
+_UNIT_SUFFIX = re.compile(r"[KkMmBb%]\s*$")
+
+
+def _index_surprise_points(event: NewsEvent) -> Optional[float]:
+    """Stage83 (C82-1): point threshold for survey/diffusion indices, else None.
+
+    Only plain index levels qualify: a value with K/M/B or % is a quantity or a
+    rate (e.g. «Consumer Confidence» never prints with units, «PMI» neither).
+    """
+    if not getattr(cfg, "STAGE83_NEWS_INDEX_SURPRISE_POINTS", True):
+        return None
+    if any(_UNIT_SUFFIX.search(str(v or "").strip()) for v in (event.actual, event.forecast)):
+        return None
+    title = (event.title or "").lower()
+    try:
+        table = cfg.NEWS_INDEX_SURPRISE_POINTS
+    except AttributeError:
+        return None
+    for marker, points in table:
+        if marker in title:
+            try:
+                value = float(points)
+            except (TypeError, ValueError):
+                return None
+            return value if math.isfinite(value) and value > 0 else None
+    return None
+
+
 def interpret_print(event: NewsEvent) -> Optional[str]:
     """
     Возвращает 'positive' / 'negative' / None.
@@ -723,7 +751,14 @@ def interpret_print(event: NewsEvent) -> Optional[str]:
     # is. A relative 4% made unemployment 4.1% vs 4.0% (0.1 п.п.) «no surprise»
     # but 0.21% vs 0.20% a surprise. Rollback: STAGE56_NEWS_PCT_SURPRISE_PP.
     percent = ("%" in str(event.actual or "") and "%" in str(event.forecast or ""))
-    if percent and getattr(cfg, "STAGE56_NEWS_PCT_SURPRISE_PP", True):
+    index_points = None if percent else _index_surprise_points(event)
+    if index_points is not None:
+        # Stage83 (C82-1): a diffusion / survey index is read in index points.
+        # Relative 4% needed ~2 points for a PMI near 50 (a 1.1-point ISM miss
+        # was «no surprise») but only 0.004 points for a forecast of 0.1.
+        if abs(diff) + 1e-12 < index_points:
+            return None
+    elif percent and getattr(cfg, "STAGE56_NEWS_PCT_SURPRISE_PP", True):
         threshold = float(getattr(cfg, "NEWS_PCT_MIN_SURPRISE_PP", 0.05))
         if abs(diff) + 1e-12 < threshold:
             return None

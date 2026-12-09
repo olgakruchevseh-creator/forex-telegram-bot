@@ -126,15 +126,15 @@ def test_review_outcome_first_touch_same_window_stage37():
     row = {"id": "z1", "status": "REJECTED", "pair": "EUR/USD", "side": "LONG", "h1_dt": bars[0].dt,
            "projection_observe_only": {"entry": 1.1, "invalidation": 1.098, "tr1": 1.103, "tr2": 1.106, "tr3": 1.11}}
     written = []
-    orig_tail, orig_write, orig_seen, orig_cc = ka._tail, ka._write, ka._seen, ka.closed_candles
+    orig_tail, orig_write, orig_seen, orig_cc = ka._tail_fields, ka._write, ka._seen, ka.closed_candles
     try:
-        ka._tail = lambda *a, **k: [row]
+        ka._tail_fields = lambda *a, **k: [row]  # Stage82: projected reader (F82-1)
         ka._seen = lambda *a, **k: set()
         ka._write = lambda name, d: written.append(d) or True
         ka.closed_candles = lambda b, m: b
         assert ka.review_outcomes({"EUR/USD": {"H1": bars}}) == 1
     finally:
-        ka._tail, ka._write, ka._seen, ka.closed_candles = orig_tail, orig_write, orig_seen, orig_cc
+        ka._tail_fields, ka._write, ka._seen, ka.closed_candles = orig_tail, orig_write, orig_seen, orig_cc
     d = written[0]
     assert d["first_touch_6h1"] == "TR1" and d["tr1_h1"] == 4 and d["stop_h1"] is None
     assert d["tr_hit_at_h1"] == {} and d["rr_tr1"] == 1.5

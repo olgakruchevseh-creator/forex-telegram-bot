@@ -26,6 +26,29 @@ from market_data_coherence import opened_utc
 HORIZON_H1 = 8
 PURGE_H1 = 8
 MIN_MATURED = 30
+# Stage83 (C81-5): a D1 event is decided at the vendor day close (20:00 UTC).
+# An 8-H1 intraday window from there always crossed Amsterdam midnight, so
+# every D1 outcome was OVERNIGHT_WINDOW and the D1 calibration stayed empty.
+# A D1 imbalance is measured until the NEXT vendor day closes: 24 consecutive
+# trading H1. The unit is the H1 ATR scaled by sqrt(24/8), so under a random
+# walk the +1/−0.75 unit race has the same baseline odds as the 8-H1 window
+# (hit rates of H1/H4 and D1 stay comparable instead of D1 trivially winning).
+D1_HORIZON_H1 = 24
+MATURE = ('TARGET', 'CANCEL', 'TIMEOUT_8H1', 'TIMEOUT_24H1', 'AMBIGUOUS_H1')
+
+
+def _d1_policy() -> bool:
+    return bool(getattr(cfg, 'STAGE83_DISBALANCE_D1_NEXT_DAY_HORIZON', True))
+
+
+def _progress_version() -> int:
+    # A new outcome policy must not mix with a cohort counted under the old one.
+    return 30 if _d1_policy() else 29
+
+
+def _purge_h1() -> int:
+    # Purged split: the gap must cover the longest outcome window.
+    return max(PURGE_H1, D1_HORIZON_H1) if _d1_policy() else PURGE_H1
 _PROGRESS_LOCK = threading.Lock()
 
 
@@ -55,7 +78,7 @@ def _archive_signature(timelines: dict, end) -> str:
 def _load_progress(path: Path) -> dict:
     try:
         raw = json.loads(path.read_text(encoding='utf-8'))
-        return raw if isinstance(raw, dict) and raw.get('version') == 29 else {}
+        return raw if isinstance(raw, dict) and raw.get('version') == _progress_version() else {}
     except (FileNotFoundError, OSError, ValueError, TypeError):
         return {}
 
@@ -86,7 +109,7 @@ def _score_bin(value: int) -> str:
     return '96'
 
 
-def _outcome(h1: dict, anchor, side: str, entry: float, unit_atr: float) -> str:
+def _outcome(h1: dict, anchor, side: str, entry: float, unit_atr: float, horizon: int = HORIZON_H1) -> str:
     """Consecutive future H1 only; no future bar may enter the signal snapshot.
 
     Target +1 ATR before stop -0.75 ATR. If both inside one H1, unknown.
@@ -102,11 +125,13 @@ def _outcome(h1: dict, anchor, side: str, entry: float, unit_atr: float) -> str:
     from zoneinfo import ZoneInfo
     tz = ZoneInfo('Europe/Amsterdam')
     decision_close = anchor + timedelta(hours=1)
-    horizon_close = anchor + timedelta(hours=HORIZON_H1+1)
-    if decision_close.astimezone(tz).date() != horizon_close.astimezone(tz).date():
+    horizon_close = anchor + timedelta(hours=horizon+1)
+    # The intraday window must stay inside one local day; the next-day D1
+    # window (Stage83) spans the night by definition.
+    if horizon == HORIZON_H1 and decision_close.astimezone(tz).date() != horizon_close.astimezone(tz).date():
         return 'OVERNIGHT_WINDOW'
     future = []
-    for i in range(HORIZON_H1):
+    for i in range(horizon):
         stamp = anchor + timedelta(hours=1+i)
         bar = h1.get(stamp)
         if not market_hours.is_trading_h1(stamp):
@@ -128,7 +153,7 @@ def _outcome(h1: dict, anchor, side: str, entry: float, unit_atr: float) -> str:
             return 'TARGET'
         if stop:
             return 'CANCEL'
-    return 'TIMEOUT_8H1'
+    return 'TIMEOUT_8H1' if horizon == HORIZON_H1 else f'TIMEOUT_{horizon}H1'
 
 
 def _even_sample(values: list, count: int) -> list:
@@ -204,8 +229,8 @@ def _evaluate_impl(directory, *, max_anchors: int = 96, pair_filter: str | None 
     progress = {}
     split_idx = int(len(common)*.7)
     split = common[split_idx]
-    train_end = split - timedelta(hours=PURGE_H1)
-    test_start = split + timedelta(hours=PURGE_H1)
+    train_end = split - timedelta(hours=_purge_h1())
+    test_start = split + timedelta(hours=_purge_h1())
     anchors = _even_sample(eligible, max_anchors)
     start_idx = 0
     if progressive:
@@ -229,7 +254,7 @@ def _evaluate_impl(directory, *, max_anchors: int = 96, pair_filter: str | None 
             start_idx = max(0, min(int(progress.get('cursor', 0)), len(anchors)))
         else:
             anchors = eligible  # every eligible closed H1 in order, never sparse sampling
-            progress = {'version': 29, 'pair_filter': pair_filter, 'cursor': 0,
+            progress = {'version': _progress_version(), 'pair_filter': pair_filter, 'cursor': 0,
                         'anchor_first': anchors[0].isoformat(),
                         'anchor_end': anchors[-1].isoformat(), 'total': len(anchors),
                         'train_end': train_end.isoformat(), 'test_start': test_start.isoformat(),
@@ -245,6 +270,7 @@ def _evaluate_impl(directory, *, max_anchors: int = 96, pair_filter: str | None 
     skipped = Counter(progress.get('skipped') or {})
     exclusion_counts = Counter(progress.get('exclusions') or {})
     exclusion_test = Counter(progress.get('exclusion_tests') or {})
+    tf_results = Counter(progress.get('results_by_tf') or {})
     samples = list(progress.get('samples') or [])
     seen = {tuple(item) for item in (progress.get('seen') or [])}
     base['replayed_pair_hours'] = int(progress.get('replayed_pair_hours') or 0)
@@ -346,11 +372,16 @@ def _evaluate_impl(directory, *, max_anchors: int = 96, pair_filter: str | None 
                 outcome = 'WEEKEND_H1_ANCHOR'
             else:
                 unit = atr(bars[:-1], 14)  # previous closed H1 only
-                outcome = _outcome(basket[pair], anchor, signal.side,
-                                   float(bars[-1].close), unit)
-            mature = outcome in ('TARGET', 'CANCEL', 'TIMEOUT_8H1', 'AMBIGUOUS_H1')
+                if signal.tf == 'D1' and _d1_policy():
+                    outcome = _outcome(basket[pair], anchor, signal.side, float(bars[-1].close),
+                                       unit * (D1_HORIZON_H1 / HORIZON_H1) ** 0.5, D1_HORIZON_H1)
+                else:
+                    outcome = _outcome(basket[pair], anchor, signal.side,
+                                       float(bars[-1].close), unit)
+            mature = outcome in MATURE
             if mature:
                 result_counts[outcome] += 1
+                tf_results[f'{signal.tf}:{outcome}'] += 1
                 if stage == 'TEST':
                     test_counts[outcome] += 1
             else:
@@ -371,7 +402,8 @@ def _evaluate_impl(directory, *, max_anchors: int = 96, pair_filter: str | None 
                          'tests': dict(test_counts), 'raw': dict(raw_counts),
                          'tfs': dict(tf_counts), 'skipped': dict(skipped),
                          'exclusions': dict(exclusion_counts),
-                         'exclusion_tests': dict(exclusion_test)})
+                         'exclusion_tests': dict(exclusion_test),
+                         'results_by_tf': dict(tf_results)})
         _store_progress(progress_path, progress)
         base.update({'scan_processed_h1': stop_index, 'scan_total_h1': len(anchors),
                      'scan_complete': stop_index >= len(anchors),
@@ -384,14 +416,15 @@ def _evaluate_impl(directory, *, max_anchors: int = 96, pair_filter: str | None 
         'quality_ceiling_96_fraction': (round(bin_counts['96'] / sum(bin_counts.values()), 3)
                                          if bin_counts else None),
         'by_tf': dict(tf_counts), 'outcomes': dict(result_counts),
+        'outcomes_by_tf': dict(tf_results),
         'test_outcomes': dict(test_counts), 'skipped': dict(skipped),
         'outcome_exclusions': dict(exclusion_counts),
         'test_exclusions': dict(exclusion_test), 'candidate_examples': samples,
         'replayed_anchor_hours': (stop_index if progressive else len(anchors)) - skipped['WEEKEND_ANCHOR_SKIPPED'],
         'holdout_start_utc': test_start.isoformat(),
     })
-    matured = sum(result_counts[k] for k in ('TARGET', 'CANCEL', 'TIMEOUT_8H1', 'AMBIGUOUS_H1'))
-    matured_test = sum(test_counts[k] for k in ('TARGET', 'CANCEL', 'TIMEOUT_8H1', 'AMBIGUOUS_H1'))
+    matured = sum(result_counts[k] for k in MATURE)
+    matured_test = sum(test_counts[k] for k in MATURE)
     base['matured'] = matured
     base['matured_test'] = matured_test
     base['conclusion'] = ('REPLAY_IN_PROGRESS' if progressive and stop_index < len(anchors) else
@@ -407,7 +440,18 @@ def format_ru(result: dict) -> str:
     def counts(d):
         return ('цель '+str(d.get('TARGET',0))+' · отмена '+str(d.get('CANCEL',0))
                 +' · 8H1 '+str(d.get('TIMEOUT_8H1',0))
+                +(' · 24H1 '+str(d.get('TIMEOUT_24H1',0)) if d.get('TIMEOUT_24H1') else '')
                 +' · неоднозначно '+str(d.get('AMBIGUOUS_H1',0)))
+    def by_tf_line():
+        rows = result.get('outcomes_by_tf') or {}
+        if not rows:
+            return []
+        out = []
+        for tf in ('H1', 'H4', 'D1'):
+            d = {k.split(':', 1)[1]: v for k, v in rows.items() if k.startswith(tf + ':')}
+            if d:
+                out.append(f'{tf}: ' + counts(d))
+        return ['По TF: ' + ' ; '.join(out)] if out else []
     lines = [
         'DISBALANCE · ИСТОРИЧЕСКАЯ ДИАГНОСТИКА · ЭТАП 29B',
         'OBSERVE_ONLY · без смены весов и порогов',
@@ -421,7 +465,9 @@ def format_ru(result: dict) -> str:
         if 'scan_total_h1' in result else 'Просмотр: ограниченная равномерная выборка (режим совместимости).',
         f"Кандидатов самого модуля: {result['module_candidates']}. По TF: {result.get('by_tf') or {}}.",
         f"Баллы качества: {result['quality_histogram']}; доля ровно 96: {result.get('quality_ceiling_96_fraction')}.",
-        f"Исходы 8 полных H1: {counts(outcomes)}.",
+        (f"Исходы: H1/H4 — 8 полных H1 внутри дня; D1 — 24 H1 до закрытия следующих суток "
+         f"(единица ATR(H1)×√3): {counts(outcomes)}." if _d1_policy() else f"Исходы 8 полных H1: {counts(outcomes)}."),
+        *by_tf_line(),
         f"Отложенная выборка (TEST): {counts(tests)}.",
         'Без исхода (все): ' + str(result.get('outcome_exclusions') or {}),
         'Без исхода (TEST): ' + str(result.get('test_exclusions') or {}),

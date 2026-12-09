@@ -158,6 +158,7 @@ def test_29b_disbalance_progress_reset_on_vendor_revisions(tmp_path, monkeypatch
 
 
 def test_29b_disbalance_real_raw_h1_impulse_seen_in_sequential_scan(tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg, 'STAGE83_DISBALANCE_D1_NEXT_DAY_HORIZON', False)  # Stage82 behaviour; Stage83 → test_stage83_decisions
     monkeypatch.setattr(cfg, 'STAGE81_REPLAY_LIVE_WEEKEND_VIEW', False)  # legacy view; Stage81 → test_stage81_round24
     _historical_csvs(tmp_path)
     path = tmp_path / 'EURUSD_H1.csv'

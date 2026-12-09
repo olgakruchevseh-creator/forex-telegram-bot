@@ -9,17 +9,18 @@ import json
 import logging
 import math
 import os
+import re
 from collections import deque
 from contextlib import contextmanager
 from copy import deepcopy
 import divergence_context
 import baskerville_context
 import setup_memory
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import config as cfg
-from journal_tail import tail_jsonl, tail_jsonl_fields
+from journal_tail import tail_jsonl, tail_jsonl_fields, iter_tail_lines_reverse
 from journal_storage import append_text
 from analysis import Candle, atr, closed_candles
 
@@ -53,14 +54,45 @@ def _path(name):
     return (Path(root) if root else Path(__file__).resolve().parent) / name
 
 
+_ID_PREFIX = re.compile(r'^\{"id":"((?:[^"\\]|\\.)*)"')
+
+
+def _line_id(line):
+    """Top-level id of a journal line without parsing a ~70 KB snapshot row.
+
+    Every row of this module is written with "id" as its FIRST key and compact
+    separators; other layouts fall back to a full JSON parse.
+    """
+    m = _ID_PREFIX.match(line or "")
+    if m and "\\" not in m.group(1):
+        return m.group(1)
+    try:
+        row = json.loads(line)
+    except (TypeError, ValueError):
+        return None
+    return row.get("id") if isinstance(row, dict) else None
+
+
+def _dedup_rows(path):
+    # Stage82 (F82-1): a decision id contains its closed H1, so a repeat is
+    # only possible inside the same H1. 50,000 rows of ~70 KB meant decoding
+    # ~3.5 GB of gzip segments on the first scan after a restart.
+    if (Path(path).name == "killer_decisions.jsonl"
+            and getattr(cfg, "STAGE82_KILLER_DEDUP_WINDOW", True)):
+        return max(1, min(_MAX_DEDUP_IDS, int(getattr(cfg, "KILLER_AUDIT_DECISION_DEDUP_ROWS", 3000))))
+    return _MAX_DEDUP_IDS
+
+
 def _seen(path):
     key = str(path)
     if key not in _CACHE:
         _CACHE[key] = set()
         _ORDER[key] = deque()
         try:
-            for row in tail_jsonl_fields(path, _MAX_DEDUP_IDS, ('id',)):
-                _remember_seen(key, row.get('id'))
+            ids = [_line_id(line) for line in iter_tail_lines_reverse(path, _dedup_rows(path))]
+            for row_id in reversed(ids):
+                if row_id is not None:
+                    _remember_seen(key, row_id)
         except OSError:
             log.exception("KILLER_AUDIT_DEDUP_LOAD_FAILED")
     return _CACHE[key]
@@ -210,6 +242,45 @@ def _tail(path, limit=180):
         return []
 
 
+def _tail_lines_newest_first(path, limit):
+    try:
+        yield from iter_tail_lines_reverse(path, limit)
+    except OSError:
+        log.exception("KILLER_AUDIT_READ_FAILED file=%s", path)
+
+
+def _tail_fields(path, limit, fields, keep_line=None):
+    """Chronological projected rows; ``keep_line`` is a cheap pre-parse filter."""
+    keep = frozenset(fields)
+    out = []
+    for line in _tail_lines_newest_first(path, limit):
+        if keep_line is not None and not keep_line(line):
+            continue
+        try:
+            row = json.loads(line)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(row, dict):
+            out.append({k: row[k] for k in keep if k in row})
+    out.reverse()
+    return out
+
+
+def _consecutive_h1(anchor, bars):
+    """True when ``bars`` are exactly the next len(bars) hourly opens after ``anchor``."""
+    try:
+        start = datetime.fromisoformat(str(anchor).replace("Z", "+00:00"))
+        start = start.replace(tzinfo=timezone.utc) if start.tzinfo is None else start.astimezone(timezone.utc)
+        for n, bar in enumerate(bars, 1):
+            at = datetime.fromisoformat(str(bar.dt).replace("Z", "+00:00"))
+            at = at.replace(tzinfo=timezone.utc) if at.tzinfo is None else at.astimezone(timezone.utc)
+            if at - start != timedelta(hours=n):
+                return False
+        return True
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 @contextmanager
 def _isolated_replay_state():
     """A forensic replay may not change the live Baskerville state machine."""
@@ -228,13 +299,22 @@ def review_rejections(market, evaluator, *, limit=6):
     A later good outcome is NOT evidence that the original block was wrong.
     """
     if not getattr(cfg, "KILLER_AUDIT_ENABLED", True): return 0
-    decisions = _tail(_path("killer_decisions.jsonl"), 3000)
     budget = max(0, min(20, int(limit)))
     completed = 0
     reviewed = _seen(_path("killer_reviews.jsonl"))
-    for row in reversed(decisions):
+    # Stage82 (F82-1): newest-first stream of the same 3,000 physical lines.
+    # A row carries ~70 KB of frozen candles; the old tail held all 3,000
+    # parsed rows (~0.8 GB) every H1. Only unreviewed REJECTED rows are parsed.
+    for line in _tail_lines_newest_first(_path("killer_decisions.jsonl"), 3000):
         if completed >= budget: break
-        if row.get("status") != "REJECTED": continue
+        if '"REJECTED"' not in line: continue
+        quick_id = _line_id(line)
+        if quick_id is not None and f"{quick_id}:replay" in reviewed: continue
+        try:
+            row = json.loads(line)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(row, dict) or row.get("status") != "REJECTED": continue
         row_id = row.get("id")
         if not row_id or f"{row_id}:replay" in reviewed: continue
         pair, side = row.get("pair"), row.get("side")
@@ -290,7 +370,16 @@ def review_outcomes(market, *, limit=12):
     if not getattr(cfg, "KILLER_AUDIT_ENABLED", True): return 0
     reviewed = _seen(_path("killer_reviews.jsonl"))
     completed = 0
-    rows = _tail(_path("killer_decisions.jsonl"), 3000)
+    # Stage82 (F82-1): only the fields this measurement uses, and only rows
+    # that are REJECTED and not yet measured are parsed at all.
+    def _pending(line):
+        if '"REJECTED"' not in line:
+            return False
+        quick_id = _line_id(line)
+        return quick_id is None or f"{quick_id}:outcome" not in reviewed
+    rows = _tail_fields(_path("killer_decisions.jsonl"), 3000,
+                        ("id", "status", "pair", "side", "h1_dt", "projection_observe_only"),
+                        keep_line=_pending)
     # Stage42: ~15+ verdicts arrive per H1 and only `limit` are measured per H1.
     # Newest-first starved the older rows until they left the H1 history and
     # were never measured; measure the oldest pending rows first.
@@ -309,6 +398,19 @@ def review_outcomes(market, *, limit=12):
         idx = dates.index(row["h1_dt"])
         future = current[idx+1:idx+7]
         if len(future) < 6: continue
+        # Stage82 (F82-4): the live H1 view has no weekend bars, so after a
+        # Friday 17:00+ UTC decision the «next 6 H1» reached into Sunday night
+        # / Monday. An outage gap does the same. Such a window is not 6 hours.
+        if (getattr(cfg, "STAGE82_KILLER_OUTCOME_CONSECUTIVE_H1", True)
+                and not _consecutive_h1(row.get("h1_dt"), future)):
+            detail = {"id": f"{row_id}:outcome", "utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                      "candidate_id": row_id, "pair": pair, "side": side, "type": "FORWARD_OUTCOME_6H1",
+                      "verdict": "WINDOW_GAP", "first_touch_6h1": "GAP",
+                      "window_last_h1": str(future[-1].dt),
+                      "hypothetical_only": True,
+                      "note": "6 следующих H1 идут не подряд (выходные или пропуск ленты) — исход не измеряется"}
+            if _write("killer_reviews.jsonl", detail): completed += 1
+            continue
         direction = 1 if side == "LONG" else -1
         def touched(bar, price, is_target):
             return (bar.high >= price if direction>0 else bar.low<=price) if is_target else (bar.low<=price if direction>0 else bar.high>=price)
@@ -380,9 +482,11 @@ def _family_outcome_line(rows, reviews):
         o = outcome.get(r.get("id"))
         if not o: continue
         a = agg.setdefault(int(r.get("family_count") or 0),
-                           {"n": 0, "TR1": 0, "STOP": 0, "SAME_H1": 0, "NONE": 0, "old": 0, "rr": []})
-        a["n"] += 1
+                           {"n": 0, "TR1": 0, "STOP": 0, "SAME_H1": 0, "NONE": 0, "old": 0, "gap": 0, "rr": []})
         first = o.get("first_touch_6h1")
+        if first == "GAP":  # Stage82 (F82-4): no 6-hour window to measure
+            a["gap"] += 1; continue
+        a["n"] += 1
         if first not in ("TR1", "STOP", "SAME_H1", "NONE"):
             a["old"] += 1; continue
         a[first] += 1
@@ -419,7 +523,8 @@ def _family_outcome_line(rows, reviews):
         be = (f"{100 / (1 + sum(a['rr']) / len(a['rr'])):.0f}%" if a["rr"] else "—")
         return (f"{label}: n={a['n']} · первым TR1 {a['TR1']} · первым стоп {a['STOP']} · "
                 f"одна H1 {a['SAME_H1']} · ничего {a['NONE']} · TR1 {share} при безубытке {be}"
-                + (f" · старый формат {a['old']}" if a["old"] else ""))
+                + (f" · старый формат {a['old']}" if a["old"] else "")
+                + (f" · окно с разрывом {a['gap']}" if a.get("gap") else ""))
     parts = [_fmt(f"{k} сем.", a) for k, a in sorted(agg.items())]
     parts += [_fmt(f"{k} сем. и прошли бы ВСЕ остальные фильтры", a) for k, a in sorted(passed.items())]
     return ("Итог 6H1 отказов по семействам (без повторов пара/направление/H1, первое касание): "
@@ -468,6 +573,8 @@ def _tier_outcome_line(rows, reviews):
         a["n"] += 1
         o = outcome.get(r.get("id"))
         first = (o or {}).get("first_touch_6h1")
+        if first == "GAP":  # Stage82 (F82-4): measured, but not a 6-hour window
+            a["gap"] = a.get("gap", 0) + 1; continue
         if first not in ("TR1", "STOP", "SAME_H1", "NONE"):
             a["wait"] += 1; continue
         a[first] += 1
@@ -482,19 +589,49 @@ def _tier_outcome_line(rows, reviews):
         share = f"{a['TR1'] / resolved * 100:.0f}%" if resolved else "—"
         be = f"{100 / (1 + sum(a['rr']) / len(a['rr'])):.0f}%" if a["rr"] else "—"
         parts.append(f"KILLER-{tier}: {a['n']} · первым TR1 {a['TR1']} · первым стоп {a['STOP']} · "
-                     f"одна H1 {a['SAME_H1']} · ничего {a['NONE']} · ждут 6H1 {a['wait']} · TR1 {share} при безубытке {be}")
+                     f"одна H1 {a['SAME_H1']} · ничего {a['NONE']} · ждут 6H1 {a['wait']} · TR1 {share} при безубытке {be}"
+                     + (f" · окно с разрывом {a['gap']}" if a.get("gap") else ""))
     return "Наблюдения KILLER-3/4/5 (H1+H4, без повторов в окне 4 H1): " + "; ".join(parts) + "\n"
 
 
-def daily_digest(day):
-    """Compact human-readable section for the existing daily Telegram journal."""
+_DIGEST_FIELDS = ("id", "recorded_utc", "utc", "status", "reason", "pair", "side", "h1_dt",
+                  "source_fact_hashes", "source_input_mode", "family_count", "families",
+                  "card_families", "tier", "shadow_next_gate")
+_STAMP_FIELD = re.compile(r'"(?:recorded_utc|utc)":"([^"]+)"')
+
+
+def daily_digest(day, window=None):
+    """Compact human-readable section for the existing daily Telegram journal.
+
+    ``window`` (Stage82, F82-3) = (start_utc, end_utc]: the daily report's own
+    period; without it the local calendar day ``day`` is used as before.
+    """
     from collections import Counter
     from zoneinfo import ZoneInfo
     zone = ZoneInfo(getattr(cfg,"LOCAL_TZ_NAME","Europe/Amsterdam"))
+    def _stamp(raw):
+        d = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        return d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d
     def local_day(row):
-        try:return datetime.fromisoformat(row.get("recorded_utc") or row.get("utc")).astimezone(zone).date().isoformat()
+        try:return _stamp(row.get("recorded_utc") or row.get("utc")).astimezone(zone).date().isoformat()
         except (ValueError,TypeError):return ""
-    rows = [r for r in _tail(_path("killer_decisions.jsonl"),5000) if local_day(r)==day]
+    def in_period(row):
+        if window is None:
+            return local_day(row) == day
+        try:
+            at = _stamp(row.get("recorded_utc") or row.get("utc"))
+        except (ValueError, TypeError):
+            return False
+        return window[0] < at <= window[1]
+    def maybe_in_period(line):
+        # Cheap pre-parse filter on the row's own timestamp (2nd key).
+        m = _STAMP_FIELD.search(line[:400])
+        if not m:
+            return True
+        return in_period({"utc": m.group(1)})
+    # Stage82 (F82-1): projected rows; a full row carries ~70 KB of candles.
+    rows = [r for r in _tail_fields(_path("killer_decisions.jsonl"), 5000, _DIGEST_FIELDS,
+                                    keep_line=maybe_in_period) if in_period(r)]
     if not rows: return ""
     status = Counter(r.get("status") or "?" for r in rows)
     reasons = Counter(r.get("reason") or "?" for r in rows if r.get("status")=="REJECTED")
@@ -545,7 +682,7 @@ def daily_digest(day):
             origin_line = (f"Откуда семейства: с семейством из карточки модуля {with_card} · "
                            f"только из Hunter {hunter_only} · максимум семейств из карточек у одного кандидата {max_cards} · "
                            f"семейств Structure/Liquidity из карточек (Hunter видит те же типы — возможный дубль) {dup}\n")
-    gates=[r for r in _tail(_path("killer_final_gates.jsonl"),5000) if local_day(r)==day]
+    gates=[r for r in _tail(_path("killer_final_gates.jsonl"),5000) if in_period(r)]
     final_blocks=Counter(r.get("reason") for r in gates if "BLOCKED" in r.get("reason","") or "final_" in r.get("reason",""))
     return ("🏹 KILLER · ОТДЕЛЬНЫЙ ЖУРНАЛ (OBSERVE_ONLY)\n"
             f"Кандидаты: {len(rows)} · отклонено {status['REJECTED']} · прошли Killer {status['CANDIDATE']}\n"

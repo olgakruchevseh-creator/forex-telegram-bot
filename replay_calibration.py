@@ -19,6 +19,8 @@ import manipulation_leg_projection
 
 log=logging.getLogger('fxbot.replay_calibration')
 HORIZONS=(1,3,8)
+_CALIBRATION_FIELDS=('decision_id','source','pair','status','regime','session','timeframe',
+                     'horizons_h1','efficiency_3h','targets_hit_8h','timing_class')
 _ARCHIVE_LAST_SWEEP=None
 _ARCHIVE_INTERVAL_SECONDS=6*3600
 _ARCHIVE_BUDGET=60
@@ -350,7 +352,10 @@ def update(market:dict)->int:
     # bounded state: journal IDs are hashes; keep recent insertion order
     if len(done)>10000: state['done']=dict(list(done.items())[-10000:])
     _save_json(_state(),state)
-    outcomes=tail_jsonl(_outcomes(),10000)
+    # Stage82 (F82-6): this runs on EVERY scan. Full replay rows carry
+    # character_features and manipulation observations; only the fields the
+    # calibration reads are kept (same result, Stage 8B projection).
+    outcomes=tail_jsonl_fields(_outcomes(),10000,_CALIBRATION_FIELDS)
     _save_json(_calibration(),_build_calibration(outcomes))
     try:
         system_validation_brain.update()
