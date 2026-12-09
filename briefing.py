@@ -1166,6 +1166,18 @@ def _snapshot_status_line(report: briefing_strength_verified.StrengthCheck) -> s
     return f"Срез анализа: закрытие общей H1 {stamp} · {stage}; M15/M5 не позже этой H1"
 
 
+def _head_snapshot_lines(report: briefing_strength_verified.StrengthCheck) -> list[str]:
+    """Stage90: the verified strength block already prints the common H1 close.
+
+    The separate «Срез анализа …» line repeated the same timestamp. It stays
+    only when the strength block cannot print it (H1 not verified)."""
+    line = _snapshot_status_line(report)
+    if (getattr(cfg, "STAGE90_BRIEFING_CLEAN", True) and report.ok
+            and report.last_closed_at):
+        return []
+    return [line]
+
+
 def format_board(briefs: list[PairBrief]) -> list[str]:
     lines = ["📊 ДОСКА ПРИОРИТЕТОВ", ""]
     for b in briefs:
@@ -1229,16 +1241,26 @@ def format_board(briefs: list[PairBrief]) -> list[str]:
             amd_icon = "⚡"
         else:
             amd_icon = "⚪"
-        lines.append(f"Зигзаг: {zz_icon} {_ru_display(b.zigzag)}")
+        zigzag_text = _ru_display(b.zigzag)
+        if getattr(cfg, "STAGE90_BRIEFING_CLEAN", True):
+            # «гипотеза» already says it is not a signal.
+            zigzag_text = zigzag_text.replace("гипотеза; не торговый сигнал)", "гипотеза)")
+        lines.append(f"Зигзаг: {zz_icon} {zigzag_text}")
         lines.append(f"Текущее положение: {position_icon} {_ru_display(b.position)}")
         lines.append(f"AMD: {amd_icon} {amd_text}")
         technical_side = technical_pair_side(b)
         agree_label = f"{b.agree} {_ru_display(technical_side)}" if technical_side else b.agree
         if technical_side and b.zigzag_h4_side and b.zigzag_h4_side != _side_int(technical_side):
             agree_label += " · ⚠️ Зигзаг H4 против"
-        lines.append(f"Согласие D1/H4/H1: {agree_label}")
+        clean = getattr(cfg, "STAGE90_BRIEFING_CLEAN", True)
+        if not clean:
+            lines.append(f"Согласие D1/H4/H1: {agree_label}")
         session_side = session_pair_side(b)
-        lines.append(f"Направление текущей сессии: {_ru_display(session_side) if session_side else 'НЕ ПОДТВЕРЖДЕНО'}")
+        if not clean:
+            lines.append(f"Направление текущей сессии: {_ru_display(session_side) if session_side else 'НЕ ПОДТВЕРЖДЕНО'}")
+        elif session_side and session_side != direction and not vetoed_note:
+            # Only when it differs from the headline (otherwise it was a pure repeat).
+            lines.append(f"H1+M15 текущей сессии: {_ru_display(session_side)}")
         if not b.strength_known:
             relation = "не оценивается"
         elif getattr(cfg, "BRIEFING_RELATION_TO_HEADLINE", True):
@@ -1250,10 +1272,12 @@ def format_board(briefs: list[PairBrief]) -> list[str]:
                 relation = (f"к D1/H4/H1 {_ru_display(technical_side)}: "
                             f"{_strength_relation(b.gap, technical_side)}")
             else:
-                relation = "нейтрально · нет направленного сценария"
+                relation = "" if clean else "нейтрально · нет направленного сценария"
         else:
             relation = b.strength_relation or _strength_relation(b.gap, technical_side)
-        lines.append(f"Сила: {force} · {relation}")
+        if clean and force.startswith("сила почти равная"):
+            force = force.replace("сила почти равная", "почти равная", 1)
+        lines.append(f"Сила: {force} · {relation}" if relation else f"Сила: {force}")
         try:
             import session_projection_reports as projection_reports
             lines.extend(projection_reports._levels_lines(b.symbol, b.levels_brief))
@@ -1262,7 +1286,10 @@ def format_board(briefs: list[PairBrief]) -> list[str]:
         lines.append(f"Матрица среды: {b.character_matrix_score:.0f}/100 · {b.character_matrix_band}")
         if b.context_support or b.context_against:
             lines.append(f"Внутренний контекст: +{b.context_support} / -{b.context_against} групп подтверждения")
-        lines.append(f"Состояние: {_ru_display(b.state)}")
+        if clean:
+            lines.append(f"Состояние: {_ru_display(b.state)} · согласие D1/H4/H1 {_ru_display(agree_label)}")
+        else:
+            lines.append(f"Состояние: {_ru_display(b.state)}")
         lines.append("")
     return lines
 
@@ -1385,18 +1412,40 @@ def format_session_cycle_block(market: dict, now: Optional[datetime] = None) -> 
         phases=session_cycle_context.analyze_symbol(symbol,by_tf,now)
         if not phases: continue
         parts=session_cycle_context.describe(phases)
+        if getattr(cfg, "STAGE90_BRIEFING_CLEAN", True):
+            parts=[_short_cycle_part(x) for x in parts]
         pd=pump_dump_context.analyze_symbol(symbol,by_tf)
         extra=f" · {pump_dump_context.describe(pd)}" if pd and pd.confirmed else ""
         lines.append(f"{symbol}: " + " → ".join(parts) + extra)
     if len(lines)==3: lines.append("Недостаточно закрытых H1 для классификации")
-    lines.append("Будущие сессии не заполняются данными предыдущего дня; фазы показываются только по уже закрытым H1 текущего дня.")
+    if getattr(cfg, "STAGE90_BRIEFING_CLEAN", True):
+        if len(lines) > 4:
+            lines.append("В скобках: диапазон сессии в ATR · перцентиль · эффективность. Только закрытые H1 текущего дня.")
+    else:
+        lines.append("Будущие сессии не заполняются данными предыдущего дня; фазы показываются только по уже закрытым H1 текущего дня.")
     return lines
+
+
+def _short_cycle_part(part: str) -> str:
+    """Stage90: «(диапазон 2.66 ATR · 44-й перцентиль для 9 H1 · эффективность 0.29)»
+    → «(2.66 ATR · p44 · эфф. 0.29)». Numbers unchanged; legend printed once."""
+    import re as _re
+    m = _re.search(r"\(диапазон ([\d.]+) ATR · (\d+)-й перцентиль для \d+ H1 · эффективность ([\d.]+)\)", part)
+    if not m:
+        return part
+    return part[:m.start()] + f"({m.group(1)} ATR · p{m.group(2)} · эфф. {m.group(3)})" + part[m.end():]
 
 def format_next_session_bias(briefs: list[PairBrief], market: dict) -> list[str]:
     lines=["", "🧭 ПРОГНОЗ НА СЛЕДУЮЩУЮ СЕССИЮ", ""]
+    clean = getattr(cfg, "STAGE90_BRIEFING_CLEAN", True)
+    neutral: list[str] = []
     for b in briefs:
         tech=technical_pair_side(b)
         if not tech:
+            if clean:
+                # State/agreement of each pair is printed in its own board block.
+                neutral.append(b.symbol)
+                continue
             lines.append(
                 f"{b.symbol}: ⚪ нет направленного прогноза · согласие {b.agree} · состояние {_ru_display(b.state)}"
             )
@@ -1430,9 +1479,16 @@ def format_next_session_bias(briefs: list[PairBrief], market: dict) -> list[str]
         lines.append(f"{b.symbol}: сценарий {tech_icon} {_ru_display(tech)} · балл прогноза сессии {score}/100 · текущая разница силы {b.gap:+.2f}{note}")
         cancel_line = invalidation_text(b, tech, "H4")  # Stage32 B2
         if cancel_line:
+            if clean and "сценарий под вопросом" in note:
+                cancel_line = cancel_line.replace(", сценарий под вопросом", "")
             lines.append("   " + cancel_line)
+    if neutral:
+        lines.append("⚪ Без направленного прогноза: " + ", ".join(neutral))
     if len(lines)==3: lines.append("Нет подтверждённого прогнозного направления")
-    lines.append("Балл прогноза сессии 0–100 — отдельная эвристическая шкала, НЕ статистическая вероятность и НЕ сигнал.")
+    if clean:
+        lines.append("Балл 0–100 — эвристическая шкала, не вероятность и не сигнал.")
+    else:
+        lines.append("Балл прогноза сессии 0–100 — отдельная эвристическая шкала, НЕ статистическая вероятность и НЕ сигнал.")
     return lines
 
 def build_briefing_text(
@@ -1457,7 +1513,7 @@ def build_briefing_text(
         "━━━━━━━━━━━━━━━━━━",
         "",
         f"🕐 Время: {now.strftime('%H:%M')} · Europe/Amsterdam",
-        _snapshot_status_line(verified_strength),
+        *_head_snapshot_lines(verified_strength),
         "",
     ]
     try:
@@ -1542,7 +1598,7 @@ def build_briefing_sections(
     head = [
         "━━━━━━━━━━━━━━━━━━", f"🌍 БРИФИНГ — {sess['name']}", "━━━━━━━━━━━━━━━━━━", "",
         f"🕐 Время: {now.strftime('%H:%M')} · Europe/Amsterdam",
-        _snapshot_status_line(verified_strength), "",
+        *_head_snapshot_lines(verified_strength), "",
     ]
     try:
         head.extend(briefing_strength_verified.format_block(verified_strength))

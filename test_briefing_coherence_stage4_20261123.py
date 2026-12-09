@@ -53,6 +53,7 @@ def test_news_block_disambiguates_and_shows_completeness_warning(monkeypatch):
 
 
 def test_forecast_numbers_are_scores_not_historical_probabilities(monkeypatch):
+    monkeypatch.setattr(__import__("config"), "STAGE90_BRIEFING_CLEAN", False, raising=False)  # Stage90: старая формулировка
     b = SimpleNamespace(symbol="EUR/USD", agree="2/3", agree_n=2, gap=0.2, state="ТРЕНД")
     monkeypatch.setattr(briefing, "technical_pair_side", lambda _b: "LONG")
     monkeypatch.setattr(briefing.divergence_context, "analyze_symbol", lambda *_: None)
@@ -91,7 +92,8 @@ def test_early_briefing_snapshot_is_not_mislabeled_stable():
     assert "не гарантия" in label
 
 
-def test_session_caption_shows_h1_asof_and_different_strength_windows():
+def test_session_caption_shows_h1_asof_and_different_strength_windows(monkeypatch):
+    monkeypatch.setattr(__import__("config"), "STAGE90_BRIEFING_CLEAN", False, raising=False)  # Stage90: старая формулировка
     bundle={"symbol":"EUR/USD", "h1_closed_at":"23.11.2026 08:00 UTC", "period":"ЕВРОПА → АМЕРИКА",
             "echo":{}, "pivot":{}, "zigzag":{}, "levels_brief":{}}
     caption=spr.combined_pair_caption(bundle, limit=1024)

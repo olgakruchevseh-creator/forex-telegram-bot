@@ -29,7 +29,8 @@ def test_completed_requires_remembered_pullback(monkeypatch):
     assert spc.analyze("EUR/USD",b,{}, {"stage":"ACTIVE", "continuation":1})["stage"] == "COMPLETED"
 
 
-def test_caption_equal_zigzag_window_and_consensus():
+def test_caption_equal_zigzag_window_and_consensus(monkeypatch):
+    monkeypatch.setattr(__import__("config"), "STAGE90_BRIEFING_CLEAN", False, raising=False)  # Stage90: старая формулировка
     b=_bundle(low=3,high=3); b["pullback_consensus"]={"text":"Фаза: ВОЗМОЖЕН ОТКАТ · текущее движение ШОРТ против основного ЛОНГ"}
     text=reports.combined_pair_caption(b)
     assert "≈ 3 закрытых H1-свечей" in text and "3–3" not in text

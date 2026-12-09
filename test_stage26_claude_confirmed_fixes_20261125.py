@@ -153,6 +153,7 @@ def test_a7_strength_relation_follows_headline_direction(monkeypatch):
 
 
 def test_b2_b6_forecast_scores_are_distinct_and_ru(monkeypatch):
+    monkeypatch.setattr(__import__("config"), "STAGE90_BRIEFING_CLEAN", False, raising=False)  # Stage90: старая формулировка
     b = SimpleNamespace(symbol="EUR/USD", agree="2/3", agree_n=2, gap=.2, state="ЛОКАЛЬНЫЙ ИМПУЛЬС LONG")
     monkeypatch.setattr(briefing, "technical_pair_side", lambda *_: "LONG")
     monkeypatch.setattr(briefing.divergence_context, "analyze_symbol", lambda *_: None)

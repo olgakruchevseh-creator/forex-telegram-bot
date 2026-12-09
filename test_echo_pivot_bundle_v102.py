@@ -14,7 +14,8 @@ def test_combined_caption_explains_opposite_sides_as_stages():
     assert len(text) <= 1000
 
 
-def test_combined_caption_labels_two_images():
+def test_combined_caption_labels_two_images(monkeypatch):
+    monkeypatch.setattr(__import__("config"), "STAGE90_BRIEFING_CLEAN", False, raising=False)  # Stage90: старая формулировка
     bundle = {"symbol": "USD/JPY", "period": "АЗИЯ → ЕВРОПА · около 8 ч",
               "echo": {"result": {}}, "pivot": {"result": {}}}
     text = reports.combined_pair_caption(bundle)

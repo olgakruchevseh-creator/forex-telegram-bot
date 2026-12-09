@@ -1,7 +1,8 @@
 import session_projection_reports as reports
 
 
-def test_caption_lists_pair_then_three_engines_and_zigzag_candles():
+def test_caption_lists_pair_then_three_engines_and_zigzag_candles(monkeypatch):
+    monkeypatch.setattr(__import__("config"), "STAGE90_BRIEFING_CLEAN", False, raising=False)  # Stage90: старая формулировка
     bundle = {
         "symbol": "EUR/USD", "period": "АМЕРИКА → АЗИЯ · около 9 ч",
         "echo": {"result": {"side": "SHORT", "direction_probability": 62}},

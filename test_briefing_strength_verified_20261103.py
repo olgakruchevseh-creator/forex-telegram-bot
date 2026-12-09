@@ -109,7 +109,8 @@ def test_up_arrow_is_hour_on_hour_change_not_short_vs_long_levels():
     assert abs(report.changes['EUR']) < cfg.BRIEFING_STRENGTH_TREND_EPS
 
 
-def test_telegram_sections_use_verified_strength_not_the_4h_fallback():
+def test_telegram_sections_use_verified_strength_not_the_4h_fallback(monkeypatch):
+    monkeypatch.setattr(__import__("config"), "STAGE90_BRIEFING_CLEAN", False, raising=False)  # Stage90: старая формулировка
     m = _market()
     report = verified.calculate(m, as_of=_fixed_fresh_as_of(m))
     assert report.ok

@@ -42,7 +42,8 @@ def test_levels_snapshot_returns_nearest_supports_and_resistances():
     assert snap['resistances'][0]['price'] >= snap['current_price']
 
 
-def test_combined_caption_lists_support_and_resistance_lines():
+def test_combined_caption_lists_support_and_resistance_lines(monkeypatch):
+    monkeypatch.setattr(__import__("config"), "STAGE90_BRIEFING_CLEAN", False, raising=False)  # Stage90: старая формулировка
     bundle = {
         'symbol': 'EUR/USD',
         'period': 'ЕВРОПА → АМЕРИКА · около 6 ч',

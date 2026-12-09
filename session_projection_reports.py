@@ -515,13 +515,26 @@ def _levels_lines(symbol: str, info: dict | None) -> list[str]:
         warnings = warnings[:1]
     if info.get("current_price") is None and not (supports or resistances or current):
         return ["Уровни S/R: нет закрытой H1 для расчёта"]
+    # Stage90: with an unsynced journal every zone printed «СТАТУС НЕ ПРОВЕРЕН»
+    # and then the closing line said the same once more. Say it once.
+    hide_unverified = (getattr(cfg, "STAGE90_BRIEFING_CLEAN", True)
+                       and not info.get("lifecycle_synced"))
+    def _status_text(row: dict) -> str:
+        status = str(row.get("status") or "НЕ ПРОВЕРЕНА")
+        if not hide_unverified:
+            return status
+        for prefix in ("СТАТУС НЕ ПРОВЕРЕН", "НЕ ПРОВЕРЕНА"):
+            if status.startswith(prefix):
+                return status[len(prefix):].lstrip(" ·")
+        return status
     def fmt(row: dict) -> str:
         low = _fmt_level_price(symbol, float(row.get("low", row.get("price", 0.0))))
         high = _fmt_level_price(symbol, float(row.get("high", row.get("price", 0.0))))
-        status = str(row.get("status") or "НЕ ПРОВЕРЕНА")
+        status = _status_text(row)
         distance = float(row.get("distance_pips") or 0)
         dist = f" · до зоны {distance:.0f} п." if distance > 0 else ""
-        return f"{row.get('label', '?')} {low}–{high}{dist} · {row.get('tfs_text', '—')} · {status}"
+        tail = f" · {status}" if status else ""
+        return f"{row.get('label', '?')} {low}–{high}{dist} · {row.get('tfs_text', '—')}{tail}"
     lines = ["Уровни поддержки / сопротивления:"]
     movement = str(info.get("movement") or "").strip()
     if movement:
@@ -548,11 +561,192 @@ def _levels_lines(symbol: str, info: dict | None) -> list[str]:
         row = warnings[0]
         lines.append(f"Пробой/проверка: {_fmt_level_price(symbol, row['low'])}–{_fmt_level_price(symbol, row['high'])} · {row['status']}")
     if not info.get("lifecycle_synced"):
-        lines.append("Журнал Levels не синхронизирован с этой H1: статус реакции не подтверждён")
+        lines.append("Статус зон не проверен: журнал Levels не сверен с этой H1"
+                     if hide_unverified else
+                     "Журнал Levels не синхронизирован с этой H1: статус реакции не подтверждён")
     elif info.get("upgraded_after_sync") and getattr(cfg, "STAGE32_LEVEL_MAP_PREFER_SYNCED", True):
         lines.append("Статус уровней уточнён после синхронизации журнала Levels (доска могла показать «не проверен»)")
     return lines
 
+
+
+
+# ── Stage90 · extra layers of the unified session chart (display only) ──
+
+def atr_day_levels(symbol: str, by_tf: dict) -> dict:
+    """Daily ATR exhaustion levels of the CURRENT vendor day.
+
+    Vendor day = 20:00–20:00 UTC (Stage79). ATR = ATR(14) of CLOSED D1 bars.
+    Upper level = day low + ATR, lower level = day high − ATR: the price at
+    which today's range would equal one average day. Only closed H1 of today
+    are used, so the levels never repaint inside a closed hour.
+    """
+    from datetime import timedelta
+    from analysis import atr as _atr
+    if not getattr(cfg, "STAGE90_CHART_ATR_LEVELS", True):
+        return {}
+    d1 = closed_candles((by_tf or {}).get("D1") or [], 1440)
+    h1 = closed_candles((by_tf or {}).get("H1") or [], 60)
+    if len(d1) < 15 or not h1:
+        return {}
+    av = float(_atr(d1[-60:], 14) or 0.0)
+    if av <= 0:
+        return {}
+
+    def _naive_utc(raw):
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo is not None else dt
+
+    try:
+        last_open = _naive_utc(h1[-1].dt)
+    except (TypeError, ValueError):
+        return {}
+    day_start = last_open.replace(hour=20, minute=0, second=0, microsecond=0)
+    if day_start > last_open:
+        day_start -= timedelta(days=1)
+    today = []
+    for bar in h1[-30:]:
+        try:
+            if _naive_utc(bar.dt) >= day_start:
+                today.append(bar)
+        except (TypeError, ValueError):
+            continue
+    if not today:
+        return {}
+    hod = max(b.high for b in today)
+    lod = min(b.low for b in today)
+    used = (hod - lod) / av
+    pip = 0.01 if "JPY" in symbol else 0.0001
+    return {"atr": av, "atr_pips": av / pip, "hod": hod, "lod": lod,
+            "upper": lod + av, "lower": hod - av, "used_pct": used * 100.0,
+            "exhausted": used >= 1.0, "day_start_utc": day_start.strftime("%Y-%m-%d %H:%M"),
+            "bars": len(today)}
+
+
+def active_quasimodo(symbol: str, by_tf: dict) -> dict:
+    """Newest still-valid QM setup on closed H1 (read-only copy of the engine search).
+
+    Uses quasimodo_engine._newest_setup (sweep → MSS with displacement →
+    head never exceeded before the break → not closed beyond the head since).
+    Hidden after more than QUASIMODO_MAX_RETESTS zone entries, exactly like
+    the engine. Never stores, delivers or alerts anything.
+    """
+    if not getattr(cfg, "STAGE90_CHART_QUASIMODO", True):
+        return {}
+    try:
+        import quasimodo_engine as qm
+        bars = closed_candles((by_tf or {}).get("H1") or [], 60)
+        bars = bars[-int(getattr(cfg, "QUASIMODO_LOOKBACK", 100)):]
+        z = qm._newest_setup(symbol, "H1", bars)
+        if z is None:
+            return {}
+        post = [c for c in bars if c.dt > z.break_dt]
+        if qm._zone_touch_episodes(post, z) > int(getattr(cfg, "QUASIMODO_MAX_RETESTS", 2)):
+            return {}
+        return {"side": "LONG" if z.side > 0 else "SHORT", "zone_low": float(z.zone_low),
+                "zone_high": float(z.zone_high), "qml": float(z.qml), "extreme": float(z.extreme),
+                "mss": float(z.mss_level), "break_dt": str(z.break_dt), "created_dt": str(z.created_dt)}
+    except Exception:
+        log.exception("STAGE90_QM_LAYER_FAILED symbol=%s", symbol)
+        return {}
+
+
+def _trend_snapshot(brief) -> dict:
+    if brief is None:
+        return {}
+    return {"state": str(getattr(brief, "state", "") or ""),
+            "d1": str(getattr(brief, "d1", "") or ""), "h4": str(getattr(brief, "h4", "") or ""),
+            "h1": str(getattr(brief, "h1", "") or "")}
+
+
+def session_history(state: dict, symbol: str, session_id: str, trend: dict, killer: dict) -> dict:
+    """Keep the CURRENT and PREVIOUS session snapshot of trend + KILLER per pair.
+
+    A revision card inside the same session updates «current» only; the first
+    card of a new session moves «current» to «previous». Display memory only.
+    """
+    book = state.setdefault("stage90_session_history", {})
+    row = dict(book.get(symbol) or {})
+    cur = row.get("current") or {}
+    snap = {"session": session_id, "trend": trend or {},
+            "killer": {"LONG": int((killer or {}).get("long_n", 0)),
+                       "SHORT": int((killer or {}).get("short_n", 0))}}
+    if cur and cur.get("session") != session_id:
+        row["previous"] = cur
+    row["current"] = snap
+    book[symbol] = row
+    if len(book) > 20:
+        state["stage90_session_history"] = {k: book[k] for k in list(book)[-20:]}
+    return row.get("previous") or {}
+
+
+def _ru_side(side) -> str:
+    return {"LONG": "ЛОНГ", "SHORT": "ШОРТ"}.get(str(side or "").upper(), "НЕЙТРАЛЬНО")
+
+
+def _tf_arrow(value: str) -> str:
+    return {"LONG": "↑", "SHORT": "↓", "RANGE": "↔"}.get(str(value or "").upper(), "·")
+
+
+def _trend_word(state: str) -> str:
+    """«ТРЕНД ЛОНГ» → «ЛОНГ» so the line never reads «Тренд: ТРЕНД ЛОНГ»."""
+    text = briefing._ru_display(state or "НЕТ ДАННЫХ")
+    return text[len("ТРЕНД "):] if text.startswith("ТРЕНД ") else text
+
+
+def trend_line_text(trend: dict, previous: dict) -> str:
+    if not trend:
+        return ""
+    state = _trend_word(trend.get("state"))
+    tfs = f"D1 {_tf_arrow(trend.get('d1'))} H4 {_tf_arrow(trend.get('h4'))} H1 {_tf_arrow(trend.get('h1'))}"
+    text = f"Тренд: {state} · {tfs}"
+    prev = (previous or {}).get("trend") or {}
+    if prev.get("state"):
+        prev_state = _trend_word(prev["state"])
+        prev_tfs = (f"D1 {_tf_arrow(prev.get('d1'))} H4 {_tf_arrow(prev.get('h4'))} "
+                    f"H1 {_tf_arrow(prev.get('h1'))}")
+        text += (" · без изменений с прошлой сессии" if (prev_state, prev_tfs) == (state, tfs)
+                 else f" · прошлая сессия: {prev_state} ({prev_tfs})")
+    return text
+
+
+def killer_line_text(killer: dict, previous: dict) -> str:
+    if not killer:
+        return ""
+    ln, sn = int(killer.get("long_n", 0)), int(killer.get("short_n", 0))
+    if not ln and not sn:
+        text = "KILLER: свежих семейств нет"
+    else:
+        lead = killer.get("lead")
+        verdict = f"перевес {_ru_side(lead)}" if lead else "поровну"
+        text = f"KILLER: ЛОНГ {ln} · ШОРТ {sn} сем. → {verdict}"
+        names = [killer.get("labels", {}).get(f, f) for f in (killer.get(lead) or [])] if lead else []
+        if names:
+            text += f" ({', '.join(names[:3])}{'…' if len(names) > 3 else ''})"
+    prev = (previous or {}).get("killer")
+    if isinstance(prev, dict):
+        text += f" · прошлая сессия: ЛОНГ {int(prev.get('LONG', 0))} / ШОРТ {int(prev.get('SHORT', 0))}"
+    return text
+
+
+def atr_line_text(symbol: str, info: dict, short: bool = False) -> str:
+    if not info:
+        return ""
+    tail = " · дневной ATR исчерпан" if info.get("exhausted") else ""
+    if short:  # caption: the levels themselves are on the picture
+        return f"ATR D1 {info['atr_pips']:.0f} п. · пройдено {float(info.get('used_pct') or 0):.0f}%{tail}"
+    return (f"ATR D1 {info['atr_pips']:.0f} п. · пройдено {float(info.get('used_pct') or 0):.0f}% · "
+            f"верх {_fmt_level_price(symbol, info['upper'])} · низ {_fmt_level_price(symbol, info['lower'])}{tail}")
+
+
+def qm_line_text(symbol: str, info: dict, short: bool = False) -> str:
+    if not info:
+        return ""
+    if short:
+        return (f"QM H1 {_ru_side(info['side'])}: {_fmt_level_price(symbol, info['zone_low'])}–"
+                f"{_fmt_level_price(symbol, info['zone_high'])}")
+    return (f"Quasimodo H1 {_ru_side(info['side'])}: зона {_fmt_level_price(symbol, info['zone_low'])}–"
+            f"{_fmt_level_price(symbol, info['zone_high'])} · отмена за {_fmt_level_price(symbol, info['extreme'])}")
 
 
 def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
@@ -623,9 +817,15 @@ def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
     zlow, zhigh = int(zz.get("duration_low") or 0), int(zz.get("duration_high") or 0)
     if zlow and zhigh:
         zwindow = str(zlow) if zlow == zhigh else f"{zlow}–{zhigh}"
-        lines.append(f"Adaptive ZigZag: {_side_badge(zside)} · ≈ {zwindow} закрытых H1-свечей до вероятного угла")
+        if getattr(cfg, "STAGE90_BRIEFING_CLEAN", True):
+            lines.append(f"Adaptive ZigZag: {_side_badge(zside)} · ≈ {zwindow} H1 до вероятного угла")
+        else:
+            lines.append(f"Adaptive ZigZag: {_side_badge(zside)} · ≈ {zwindow} закрытых H1-свечей до вероятного угла")
     else:
         lines.append(f"Adaptive ZigZag: {_side_badge(zside)} · окно до следующего угла пока без достаточной статистики")
+
+    # Stage90: trend and KILLER directly under the engine stack (most read).
+    lines.extend(x for x in (bundle.get("trend_text"), bundle.get("killer_text")) if x)
 
     # Preserve the established four-line engine stack and blank separator.
     lines.append("")
@@ -635,11 +835,21 @@ def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
     # Temporal provenance follows the normal period row; it is still ahead
     # of Levels in the compact caption and is never a trading confirmation.
     anchor = str(bundle.get("h1_closed_at") or "").strip()
-    if anchor:
+    if anchor and getattr(cfg, "STAGE90_BRIEFING_CLEAN", True):
+        lines.append(f"Срез: закрытие H1 {anchor}")
+    elif anchor:
         lines.append(f"Срез: закрытие H1 {anchor} · M15/M5 ≤ H1 · сила Echo/Pivot 8H, брифинг 1/4/12/24H")
     else:
         lines.append("Срез H1: НЕ СИНХРОНИЗИРОВАН · модель силы Echo/Pivot 8H, брифинг 1/4/12/24H")
-    lines.extend(_levels_lines(symbol, bundle.get("levels_brief")))
+    level_lines = _levels_lines(symbol, bundle.get("levels_brief"))
+    if getattr(cfg, "STAGE90_BRIEFING_CLEAN", True):
+        # In a photo caption the rows are self-labelled («Поддержка:» …).
+        level_lines = [x for x in level_lines if x != "Уровни поддержки / сопротивления:"]
+    lines.extend(level_lines)
+    for extra in (atr_line_text(symbol, bundle.get("atr_levels") or {}, short=True),
+                  qm_line_text(symbol, bundle.get("quasimodo") or {}, short=True)):
+        if extra:
+            lines.append(extra)
     character = bundle.get("pair_character") or {}
     if character:
         lines.append(pair_character_matrix.compact_text(character))
@@ -664,7 +874,8 @@ def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
             lines.append(f"Связка: Pivot — локальная зона; реакция {reaction_text} учитывается только после подтверждения M15/H1.")
     if pivot_cancel:
         lines.append(pivot_cancel)  # Stage32 B2: below the 4-line engine stack
-    lines.append("Единый график: Adaptive ZigZag + Echo + Next Pivot + зоны Levels")
+    if not getattr(cfg, "STAGE90_BRIEFING_CLEAN", True):
+        lines.append("Единый график: Adaptive ZigZag + Echo + Next Pivot + зоны Levels")
     lines.append("Информационный вероятностный сценарий, не торговый сигнал.")
     text = "\n".join(lines)
     # Stage47: Telegram counts UTF-16 units (🟢/🔴/⚪ = 2), not len().
@@ -693,7 +904,14 @@ def render_unified_scenario_chart(bundle: dict, by_tf: dict) -> io.BytesIO:
     zz = bundle.get("zigzag") or zigzag_scanner.analyze_symbol(symbol, by_tf)
     levels_brief = bundle.get("levels_brief") or {}
 
-    width, height = 1200, 790
+    atr_info = bundle.get("atr_levels") or {}
+    qm_info = bundle.get("quasimodo") or {}
+    trend_info = bundle.get("trend") or {}
+    stage90 = any(getattr(cfg, f, True) for f in ("STAGE90_CHART_ATR_LEVELS", "STAGE90_CHART_QUASIMODO",
+                                                   "STAGE90_CHART_TREND", "STAGE90_CHART_KILLER"))
+    footer_lines = [x for x in (bundle.get("trend_text"), bundle.get("killer_text"),
+                                atr_line_text(symbol, atr_info), qm_line_text(symbol, qm_info)) if x] if stage90 else []
+    width, height = 1200, 790 + 30 * len(footer_lines)
     image = Image.new("RGB", (width, height), "#10131d")
     draw = ImageDraw.Draw(image, "RGBA")
     try:
@@ -784,6 +1002,17 @@ def render_unified_scenario_chart(bundle: dict, by_tf: dict) -> io.BytesIO:
         prices += [float(pivot.get("zone_low", current)), float(pivot.get("zone_high", current))]
         if not getattr(cfg, "STAGE67_UNIFIED_PIVOT_SIDE", True):
             prices.append((float(pivot.get("zone_low", current))+float(pivot.get("zone_high", current)))/2 + av*.9)
+    if qm_info:
+        prices += [float(qm_info["zone_low"]), float(qm_info["zone_high"])]
+    atr_rows = []
+    if atr_info:
+        span = max(prices) - min(prices)
+        for key, tag in (("upper", "ATR↑"), ("lower", "ATR↓")):
+            value = float(atr_info[key])
+            near = (min(prices) - span * .35) <= value <= (max(prices) + span * .35)
+            atr_rows.append((tag, value, near))
+            if near:
+                prices.append(value)
     lo, hi = min(prices), max(prices); pad=max((hi-lo)*.09,av*.25); lo-=pad; hi+=pad
     def x_at(i): return left + i/max(1,total-1)*(right-left)
     def y_at(v): return bottom-(v-lo)/max(1e-12,hi-lo)*(bottom-top)
@@ -827,7 +1056,8 @@ def render_unified_scenario_chart(bundle: dict, by_tf: dict) -> io.BytesIO:
         cx,cy=zp[1]
         draw.ellipse((cx-6,cy-6,cx+6,cy+6),outline="#f1f5fb",width=2)
         if zz_low and zz_high:
-            draw.text((max(left,cx-95),max(top,cy-31)),f"≈ {zz_low}–{zz_high} H1 до угла",fill="#f1f5fb",font=small)
+            zwin = str(zz_low) if (zz_low == zz_high and getattr(cfg, "STAGE90_BRIEFING_CLEAN", True)) else f"{zz_low}–{zz_high}"
+            draw.text((max(left,cx-95),max(top,cy-31)),f"≈ {zwin} H1 до угла",fill="#f1f5fb",font=small)
         draw.text((min(right-250,zp[2][0]-110),max(top,zp[2][1]+8)),"схема: возможное продолжение",fill="#cbd3df",font=small)
 
     boundary=x_at(len(bars)-1); draw.line((boundary,top,boundary,bottom),fill="#707b8d",width=2)
@@ -907,19 +1137,127 @@ def render_unified_scenario_chart(bundle: dict, by_tf: dict) -> io.BytesIO:
         draw.rounded_rectangle((tx, ytag, tx + tag_width, ytag + 27),
                                radius=7, fill="#161b27e8", outline=color, width=2)
         draw.text((tx + 7, ytag + 3), label, fill=color, font=small)
+    # ── Stage90 layers ──
+    def hdash(y, color, width_px=2, dash=14, gap=9):
+        x = left
+        while x < right:
+            draw.line((x, y, min(right, x + dash), y), fill=color, width=width_px)
+            x += dash + gap
+
+    if qm_info:
+        # QM zone from its left shoulder (or the chart edge) to the right edge.
+        qcol = "#c58bff"
+        start_i = 0
+        for i, b in enumerate(bars):
+            if str(b.dt) >= str(qm_info.get("created_dt") or ""):
+                start_i = i
+                break
+        qx1 = x_at(start_i)
+        qy1, qy2 = y_at(float(qm_info["zone_high"])), y_at(float(qm_info["zone_low"]))
+        draw.rectangle((qx1, qy1, right, qy2), fill=qcol + "26", outline=qcol, width=2)
+        hdash(y_at(float(qm_info["qml"])), qcol + "cc", 1, 6, 6)
+        qlabel = f"QM {_ru_side(qm_info['side'])} {_fmt_level_price(symbol, float(qm_info['qml']))}"
+        qw = int(draw.textlength(qlabel, font=small)) + 14
+        qy = max(top + 2, qy1 - 28)
+        draw.rounded_rectangle((qx1 + 4, qy, qx1 + 4 + qw, qy + 25), radius=6, fill="#161b27e8", outline=qcol, width=1)
+        draw.text((qx1 + 11, qy + 2), qlabel, fill=qcol, font=small)
+
+    for tag, value, near in atr_rows:
+        acol = "#ffa94d"
+        if near:
+            y = y_at(value)
+            hdash(y, acol + "dd", 2)
+            draw.rounded_rectangle((left + 4, y - 13, left + 168, y + 13), radius=6, fill="#161b27e8", outline=acol, width=1)
+            draw.text((left + 10, y - 11), f"{tag} {_fmt_level_price(symbol, value)}", fill=acol, font=small)
+        else:
+            # Off the visible scale: an edge note instead of squashing the candles.
+            y = top + 4 if tag == "ATR↑" else bottom - 26
+            draw.text((left + 8, y), f"{tag} {_fmt_level_price(symbol, value)} · за пределами графика", fill=acol, font=small)
+
+    if getattr(cfg, "STAGE90_CHART_TREND", True):
+        # H1 trend line through the two latest CONFIRMED same-kind swings that
+        # agree with the H1 ZigZag direction (higher lows up / lower highs down).
+        zdir_h1 = int((zz.get("zigzag_directions") or {}).get("H1", 0) or 0)
+        kind = "low" if zdir_h1 > 0 else ("high" if zdir_h1 < 0 else "")
+        # Full confirmed history (not only the 40 visible bars): the earlier
+        # swing may sit left of the window; the line is then clipped at the edge.
+        same = ([_Swing(int(p["index"]) - offset, float(p["price"]), p["kind"])
+                 for p in (raw_swings or []) if p["kind"] == kind] if kind else [])
+        if len(same) >= 2:
+            a, b = same[-2], same[-1]
+            rising = b.price > a.price
+            if b.index > a.index and ((zdir_h1 > 0 and rising) or (zdir_h1 < 0 and not rising)):
+                slope = (b.price - a.price) / (b.index - a.index)
+                end_i = min(total - 1, len(bars) + 2)  # do not run through the forecast area
+                # Own colour: green/red already mean the Echo / Pivot routes.
+                tcol = "#56d6e8"
+                start_i = max(0, a.index)
+                p1 = (x_at(start_i), y_at(a.price + slope * (start_i - a.index)))
+                p2 = (x_at(end_i), y_at(a.price + slope * (end_i - a.index)))
+                draw.line((p1[0], p1[1], p2[0], p2[1]), fill=tcol + "aa", width=2)
+                # Label near the start of the line (left half: no forecast drawings there).
+                lx = p1[0] + 0.25 * (p2[0] - p1[0])
+                ly = p1[1] + 0.25 * (p2[1] - p1[1])
+                draw.text((max(left, min(right - 170, lx)),
+                           max(top + 30, min(bottom - 22, ly + (12 if zdir_h1 > 0 else -32)))),
+                          "линия тренда H1 " + ("↑" if zdir_h1 > 0 else "↓"), fill=tcol, font=small)
+
+    def badge(x, text, color):
+        w = int(draw.textlength(text, font=small)) + 18
+        draw.rounded_rectangle((x - w, 16, x, 44), radius=8, fill="#161b27f0", outline=color, width=2)
+        draw.text((x - w + 9, 19), text, fill=color, font=small)
+        return x - w - 10
+
+    def side_color(text):
+        up = str(text).upper()
+        if "ЛОНГ" in up or "LONG" in up or "ВВЕРХ" in up:
+            return "#42e889"
+        if "ШОРТ" in up or "SHORT" in up or "ВНИЗ" in up:
+            return "#ff6575"
+        return "#ffd35d"
+
+    killer_info = bundle.get("killer") or {}
+    bx = width - 12
+    if killer_info and getattr(cfg, "STAGE90_CHART_KILLER", True):
+        kl, ks = int(killer_info.get("long_n", 0)), int(killer_info.get("short_n", 0))
+        bx = badge(bx, f"KILLER Л{kl} / Ш{ks}", side_color(_ru_side(killer_info.get("lead")) if killer_info.get("lead") else ""))
+    if trend_info and getattr(cfg, "STAGE90_CHART_TREND", True):
+        tstate = _trend_word(trend_info.get("state") or "").split(" · ")[0][:24]
+        badge(bx, f"ТРЕНД {tstate}", side_color(tstate))
+
+    base_y = 716
+    if footer_lines:
+        for n, text in enumerate(footer_lines):
+            color = "#cbd3df"
+            if text.startswith("Тренд"):
+                color = side_color(text.split("·")[0])
+            elif text.startswith("KILLER"):
+                lead = (killer_info or {}).get("lead")
+                color = side_color(_ru_side(lead)) if lead else "#cbd3df"
+            elif text.startswith("ATR"):
+                color = "#ffa94d"
+            elif text.startswith("Quasimodo"):
+                color = "#c58bff"
+            draw.text((left, base_y + 30 * n), text[:112], fill=color, font=small)
+        base_y += 30 * len(footer_lines)
+
     if not levels_brief.get("lifecycle_synced"):
-        draw.text((left, 716), "Levels: журнал состояний не сверён с последней H1", fill="#ffd35d", font=small)
+        draw.text((left, base_y), "Levels: журнал состояний не сверён с последней H1", fill="#ffd35d", font=small)
 
     zdir=(zz.get("zigzag_directions") or {}).get("H1",0); zword="LONG" if zdir>0 else "SHORT" if zdir<0 else "RANGE"
-    draw.text((left,24),f"{symbol} · H1 · ЭХО + NEXT PIVOT + ADAPTIVE ZIGZAG",fill="#f1f5fb",font=font)
-    eta = f" · до вероятного угла ≈ {zz_low}–{zz_high} H1" if zz_low and zz_high else ""
-    draw.text((left,51),f"ZigZag H1: {zword} · белый: структура + прогноз двумя ветвями{eta}",fill="#b9c3d3",font=small)
+    title = (f"{symbol} · H1" if stage90 else f"{symbol} · H1 · ЭХО + NEXT PIVOT + ADAPTIVE ZIGZAG")
+    draw.text((left,24),title,fill="#f1f5fb",font=font)
+    window = (str(zz_low) if zz_low == zz_high else f"{zz_low}–{zz_high}") if stage90 else f"{zz_low}–{zz_high}"
+    eta = f" · до вероятного угла ≈ {window} H1" if zz_low and zz_high else ""
+    subtitle = (f"Эхо + Next Pivot + ZigZag H1 {zword}{eta}" if stage90 else
+                f"ZigZag H1: {zword} · белый: структура + прогноз двумя ветвями{eta}")
+    draw.text((left,51),subtitle,fill="#b9c3d3",font=small)
     h1_open = str(levels_brief.get("as_of_h1") or bars[-1].dt)
     draw.text((left, 646), f"Закрытие H1: {levels.candle_close_time(h1_open, 'H1')}", fill="#aeb8c9", font=small)
     movement = str(levels_brief.get("movement") or "Цена между уровнями · направление H1 не подтверждено")
     # Dedicated footer space: don't overprint support/resistance labels or candles.
     draw.text((left, 677), movement[:104], fill="#f6d77a", font=small)
-    draw.text((left,758),"Зоны S/R из закрытых свечей · без гарантии отскока или пробоя · не сигнал",fill="#9aa4b5",font=small)
+    draw.text((left,height-32),"Зоны S/R из закрытых свечей · без гарантии отскока или пробоя · не сигнал",fill="#9aa4b5",font=small)
     out=io.BytesIO(); out.name=f"echo_pivot_zigzag_{symbol.replace('/','')}.png"; image.save(out,format="PNG",optimize=True); out.seek(0); return out
 
 def _one_level_map(symbol: str, fresh: dict | None) -> dict:
@@ -981,9 +1319,11 @@ def pending_report_bundles(
         dxy_bias = 1 if usd >= gap else (-1 if usd <= -gap else 0)
     session_sides = {}
     session_levels: dict[str, dict] = {}
+    session_briefs: dict[str, object] = {}
     try:
         briefs = briefing.build_pair_briefs(market, strength or {}, events, datetime.now(timezone.utc))
         for brief in briefs:
+            session_briefs[brief.symbol] = brief
             side = brief.side or briefing.technical_pair_side(brief)
             if side:
                 session_sides[brief.symbol] = side
@@ -1030,12 +1370,44 @@ def pending_report_bundles(
             pb_states[symbol] = {"stage": pullback.get("stage"), "continuation": pullback.get("continuation")}
             if len(pb_states) > 20:
                 state["session_pullback_consensus"] = {k: pb_states[k] for k in list(pb_states)[-20:]}
+            _attach_stage90_layers(bundle, state, symbol, by_tf, session_id, session_briefs.get(symbol))
             bundle["caption"] = combined_pair_caption(bundle)
             bundle["image"] = render_unified_scenario_chart(bundle, by_tf)
             bundles.append(bundle)
         except Exception:
             log.exception("SESSION_BUNDLE_BUILD_FAILED symbol=%s session=%s", symbol, session_id)
     return bundles
+
+
+def _attach_stage90_layers(bundle: dict, state: dict, symbol: str, by_tf: dict,
+                           session_id: str, brief) -> None:
+    """ATR / QM / trend / KILLER for one card. A failure only drops that layer."""
+    try:
+        bundle["atr_levels"] = atr_day_levels(symbol, by_tf)
+    except Exception:
+        log.exception("STAGE90_ATR_LAYER_FAILED symbol=%s", symbol)
+        bundle["atr_levels"] = {}
+    bundle["quasimodo"] = active_quasimodo(symbol, by_tf)
+    trend = _trend_snapshot(brief) if getattr(cfg, "STAGE90_CHART_TREND", True) else {}
+    killer = {}
+    if getattr(cfg, "STAGE90_CHART_KILLER", True):
+        try:
+            import killer_engine
+            killer = killer_engine.family_tally(symbol)
+        except Exception:
+            log.exception("STAGE90_KILLER_LAYER_FAILED symbol=%s", symbol)
+    previous = {}
+    if trend or killer:
+        try:
+            previous = session_history(state, symbol, session_id, trend, killer)
+        except Exception:
+            log.exception("STAGE90_SESSION_HISTORY_FAILED symbol=%s", symbol)
+    bundle["trend"] = trend
+    bundle["killer"] = killer
+    bundle["previous_session"] = previous
+    bundle["trend_text"] = trend_line_text(trend, previous)
+    bundle["killer_text"] = killer_line_text(killer, previous)
+
 
 def mark_delivered(state: dict, key: str) -> None:
     delivered = state.setdefault("session_projection_delivered", {})

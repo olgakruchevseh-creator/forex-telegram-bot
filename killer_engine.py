@@ -202,6 +202,32 @@ def _memory_texts(pair,side,now=None):
   seen.add(fp); out.append(f["text"])
  return out
 
+_FAMILY_RU={"structure":"структура","liquidity":"ликвидность","imbalance":"FVG/имбаланс",
+ "po3_fvg_scenario":"PO3×FVG","blocks":"OB/Breaker","levels":"уровни","smc_fib":"Fib/SMC",
+ "session_setup":"сессия/CRT","reversal":"разворот","entry_location_execution":"точка входа",
+ "demand_supply_pd_array":"спрос/предложение"}
+
+def family_tally(pair, now=None):
+ """Stage90 · display only: fresh KILLER families per side for one pair.
+
+ Reads the same fact memory KILLER votes from, with the same per-TF freshness,
+ but never mutates or saves it (no expiry write, no new facts). One family is
+ counted once per side; the opposite side is counted separately, so the chart
+ can say «ЛОНГ 3 семейства · ШОРТ 1»."""
+ _ensure_memory_loaded()
+ now=float(now if now is not None else time.time())
+ out={"LONG":set(),"SHORT":set()}
+ for (p,side,fam),fact in list(_FACT_MEMORY.items()):
+  if p!=pair or side not in out: continue
+  try:
+   if now-float(fact.get("seen_at",0)) > _fresh_seconds(fact.get("tf","H1")): continue
+  except (TypeError,ValueError): continue
+  out[side].add(fam)
+ longs,shorts=sorted(out["LONG"]),sorted(out["SHORT"])
+ lead=("LONG" if len(longs)>len(shorts) else "SHORT" if len(shorts)>len(longs) else None)
+ return {"LONG":longs,"SHORT":shorts,"long_n":len(longs),"short_n":len(shorts),"lead":lead,
+         "labels":{f:_FAMILY_RU.get(f,f) for f in longs+shorts}}
+
 def reset_memory():
  """Test/maintenance hook; clears RAM and skips reloading a leftover state file."""
  global _MEMORY_LOADED, _LAST_HUNTER_SCAN_H1

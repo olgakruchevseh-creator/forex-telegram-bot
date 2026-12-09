@@ -168,13 +168,20 @@ def format_block(report: StrengthCheck) -> list[str]:
             lines.append(f"Закрытие общей H1: {local:%d.%m.%Y %H:%M} Amsterdam · {report.last_closed_at:%H:%M} UTC")
         except Exception:
             lines.append(f"Закрытие общей H1: {report.last_closed_at:%Y-%m-%d %H:%M} UTC")
-    lines.extend([
-        "Источник: Twelve Data · 7/7 пар с USD, H1 синхронны",
-        "Расчёт: лог-доходности 1/4/12/24 H1 · веса 15/35/30/20",
-        "Баллы: разница валют = доходность пары (USD-котировка учитывается по знаку)",
-        "Шкала 0–100: условный индекс (50 — нейтрально), НЕ % курса и НЕ вероятность",
-        "Стрелка: изменение того же балла относительно предыдущей закрытой H1",
-    ])
+    if getattr(cfg, "STAGE90_BRIEFING_CLEAN", True):
+        # Stage90: the same method facts in two lines instead of five.
+        lines.extend([
+            "Twelve Data · 7/7 пар, H1 синхронны · доходности 1/4/12/24 H1 (веса 15/35/30/20)",
+            "Шкала 0–100: 50 — нейтрально, это не % курса и не вероятность · стрелка — изменение за последнюю H1",
+        ])
+    else:
+        lines.extend([
+            "Источник: Twelve Data · 7/7 пар с USD, H1 синхронны",
+            "Расчёт: лог-доходности 1/4/12/24 H1 · веса 15/35/30/20",
+            "Баллы: разница валют = доходность пары (USD-котировка учитывается по знаку)",
+            "Шкала 0–100: условный индекс (50 — нейтрально), НЕ % курса и НЕ вероятность",
+            "Стрелка: изменение того же балла относительно предыдущей закрытой H1",
+        ])
     # Diagnostic provenance: one line per published briefing in Railway logs.
     # Every score can be rebuilt from these 7 x 4 percentage changes and weights.
     log.info("BRIEFING_STRENGTH_AUDIT %s", json.dumps({
