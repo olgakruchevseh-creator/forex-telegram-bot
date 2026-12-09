@@ -14,7 +14,8 @@ from analysis import Candle
 def _outcome(i, mfe, mae, status='SENT', pair='EUR/USD', side='LONG', anchor=None, regime='TREND'):
     return {'schema': 1, 'decision_id': f'd{i}', 'pair': pair, 'side': side, 'status': status,
             'session': 'ЛОНДОН', 'regime': regime, 'atr_source': 'prior_closed_h1',
-            'observed_h1_dt': anchor or f'2026-11-{1 + i // 24:02d}T{i % 24:02d}:00:00Z',
+            # Stage85: decisions 8 H1 apart = independent 8-H1 outcomes (closer ones share a path)
+            'observed_h1_dt': anchor or f'2026-11-{1 + i // 3:02d}T{(i % 3) * 8:02d}:00:00Z',
             'horizons_h1': {'1': {'mfe_atr': 0.1, 'mae_atr': 0.1},
                             '3': {'mfe_atr': 0.2, 'mae_atr': 0.2},
                             '8': {'mfe_atr': mfe, 'mae_atr': mae}}}

@@ -19,7 +19,7 @@ import evidence_families
 import numerical_parameter_registry
 import pair_character_matrix
 import multi_tf_currency_strength
-from analysis import closed_candles, atr
+from analysis import closed_candles, atr, bar_close_utc
 
 log=logging.getLogger('fxbot.decision_journal')
 TF_MIN={'W1':10080,'D1':1440,'H4':240,'H1':60,'M15':15,'M5':5}
@@ -129,6 +129,9 @@ def _freshness(by_tf):
   raw=str(bars[-1].dt); dt=None
   try: dt=datetime.fromisoformat(raw.replace('Z','+00:00')); dt=dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
   except (ValueError,TypeError): pass
+  if dt and getattr(cfg,'STAGE85_JOURNAL_AGE_FROM_CLOSE',True):
+   # Stage85 (C82-2): age since the bar CLOSED (D1 vendor close 20:00 UTC), not since it opened.
+   dt=bar_close_utc(dt,mins)
   out[tf]={'last_closed':raw,'age_min':round(max(0,(now-dt).total_seconds()/60),1) if dt else None,'close':bars[-1].close}
  return out
 def _ltf_close_evidence(by_tf, direction):
@@ -267,6 +270,13 @@ def _already_written_stage(text, market, status, reason):
   return False
 
 
+def _last_closed_h1(by_tf):
+ """Stage85 (C82-3): label of the newest CLOSED H1 (the features use closed bars)."""
+ raw=(by_tf or {}).get('H1') or []
+ if not raw: return None
+ if not getattr(cfg,'STAGE85_JOURNAL_H1_CLOSED_LABEL',True): return str(raw[-1].dt)
+ bars=closed_candles(raw,60)
+ return str(bars[-1].dt) if bars else None
 def _character_snapshot(pair, by_tf, strength, ctx):
  # Frozen at signal time; these diagnostics never influence the verdict.
  if not pair:
@@ -285,7 +295,7 @@ def _character_snapshot(pair, by_tf, strength, ctx):
    'character_matrix_score':p.get('character_matrix_score'),
    'trend_voice':p.get('trend_voice'),
    'reversion_voice':p.get('reversion_voice'),
-   'h1_closed_at':str(((by_tf or {}).get('H1') or [])[-1].dt) if (by_tf or {}).get('H1') else None,
+   'h1_closed_at':_last_closed_h1(by_tf),
    'layer45_summary':(ctx or {}).get('mathematical_consensus_summary') or {},
    'observe_only':True,
   }

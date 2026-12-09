@@ -670,6 +670,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/diagnostics — часовая диагностика данных и модулей (наблюдение)\n"
         "/module_weights — статистика и вес модулей по журналу (наблюдение)\n"
         "/module_replay, /strength_replay — исследовательский replay по OHLC-архиву\n"
+        "/h1_blocks [дни] — CSV блокировок «H1 не свежая / не на последней H1» для аудита\n"
         "/disbalance_calibration — проверка Disbalance по реальной сохранённой истории\n"
         "/quality_calibration — распределение качества на реальных журналах (29E)\n"
         "/w1_finality — сверка финальности W1 (только наблюдение)\n"
@@ -985,6 +986,34 @@ async def _run_research_command(update, context, title: str, builder) -> None:
         except Exception as exc:
             log.error("RESEARCH_COMMAND_FAILED title=%s error_type=%s", title, type(exc).__name__, exc_info=True)
             await update.message.reply_text(f"{title} временно недоступен. Сигналы не затронуты.")
+
+
+async def cmd_h1_blocks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Stage85: /h1_blocks [дни] — CSV блокировок «H1 не свежая / не на последней H1» + SENT."""
+    if not _owner_allowed(update):
+        await update.message.reply_text("Доступ только основному Telegram-чату.")
+        return
+    args = list(getattr(context, "args", None) or [])
+    try:
+        days = max(1, min(30, int(args[0]))) if args else 7
+    except ValueError:
+        await update.message.reply_text("Формат: /h1_blocks или /h1_blocks 7 (дней, 1–30).")
+        return
+    import io as _io
+    import h1_block_export
+    try:
+        text, payload, count = await asyncio.to_thread(h1_block_export.build, days)
+    except Exception:
+        log.exception("H1_BLOCKS_EXPORT_FAILED")
+        await update.message.reply_text("Не удалось собрать выгрузку /h1_blocks — подробности в логах Railway.")
+        return
+    await update.message.reply_text(text[:3900])
+    if count:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
+        doc = _io.BytesIO(payload)
+        doc.name = f"h1_blocks_{days}d_{stamp}.csv"
+        await update.message.reply_document(document=doc, filename=doc.name,
+                                            caption=f"{count} строк · {days} дн.")
 
 
 async def cmd_module_replay(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -4083,6 +4112,7 @@ def main() -> None:
     app.add_handler(CommandHandler("diagnostics", _owner_handler(cmd_diagnostics)))
     app.add_handler(CommandHandler("module_weights", _owner_handler(cmd_module_weights)))
     app.add_handler(CommandHandler("module_replay", _owner_handler(cmd_module_replay)))
+    app.add_handler(CommandHandler("h1_blocks", _owner_handler(cmd_h1_blocks)))
     app.add_handler(CommandHandler("strength_replay", _owner_handler(cmd_strength_replay)))
     app.add_handler(CommandHandler("disbalance_calibration", _owner_handler(cmd_disbalance_calibration)))
     app.add_handler(CommandHandler("quality_calibration", _owner_handler(cmd_quality_calibration_29e)))

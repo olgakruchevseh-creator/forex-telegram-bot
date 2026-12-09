@@ -9,6 +9,7 @@ from dataclasses import dataclass, asdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 import math
+from datetime import datetime, timedelta, timezone
 import config as cfg
 import decision_journal
 from journal_tail import tail_jsonl_fields
@@ -106,6 +107,30 @@ def _wilson(k,n,z):
     return max(0.0,centre-half),min(1.0,centre+half)
 
 
+def _one_per_horizon(rows):
+    """Stage85 (C80-2 class): one outcome per SETUP_MEMORY_HORIZON_H1 window.
+
+    Cards of the same pair+side decided 1–7 H1 apart share most of the 8-H1
+    outcome path; the exact-anchor dedupe kept them all, so n (and the Wilson
+    bound) counted one move several times.  Keep the first decision of each
+    window that starts at a kept decision.  Rows without an anchor stay.
+    """
+    span=timedelta(hours=max(1,int(str(getattr(cfg,'SETUP_MEMORY_HORIZON_H1','8')))))
+    dated=[]; out=[]
+    for r in rows:
+        try:
+            t=datetime.fromisoformat(str(r.get('anchor') or '').replace('Z','+00:00').replace(' ','T'))
+            t=t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t.astimezone(timezone.utc)
+            dated.append((t,r))
+        except ValueError:
+            out.append(r)
+    dated.sort(key=lambda it:it[0]); start=None
+    for t,r in dated:
+        if start is None or t-start>=span:
+            start=t; out.append(r)
+    return out
+
+
 def analyze(symbol,direction,regime='',session='',min_samples=None):
     replay=_FROZEN_REPLAY.get()
     if replay is not None:
@@ -122,10 +147,13 @@ def analyze(symbol,direction,regime='',session='',min_samples=None):
         if getattr(cfg,'STAGE72_SETUP_MEMORY_REPLAY_OUTCOMES',True):
             outcomes=_outcome_rows()
             if outcomes:
-                rows=[(o['mfe'],o['mae']) for o in outcomes
+                picked=[o for o in outcomes
                       if o['pair']==symbol and o['side']==side
                       and not (regime and o['regime'] and o['regime']!=regime)
                       and not (session and o['session'] and o['session']!=session)]
+                if getattr(cfg,'STAGE85_SETUP_MEMORY_HORIZON_CLUSTER',True):
+                    picked=_one_per_horizon(picked)
+                rows=[(o['mfe'],o['mae']) for o in picked]
                 source='decision_replay'
         if rows is None:
             rows=_legacy_journal_rows(symbol,side,regime,session)

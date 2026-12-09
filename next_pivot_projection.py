@@ -186,6 +186,15 @@ def _tf_projection(tf: str, raw: list) -> dict | None:
     structure = ("HH" if continuation_probability >= .5 else "LH") if target_kind == "high" else (
         "LL" if continuation_probability >= .5 else "HL")
     probability = int(round(max(continuation_probability, 1-continuation_probability)*100))
+    if getattr(cfg, "STAGE85_PIVOT_PROBABILITY_SHRINK", True):
+        # Stage85 (C67-1): max(p̂, 1−p̂) over 10–18 legs is biased up — at a true
+        # 50% its mean is ≈59% and 21% of pure noise passed the Navigator gate
+        # 65 (synthetic 250-H1 windows).  Posterior predictive with a symmetric
+        # Beta(a, a) prior centred on 50%: (k + a)/(n + 2a).  a = 7 keeps the
+        # noise pass rate below 5%; the side (HH/LH) is unchanged.
+        prior = max(0.0, float(getattr(cfg, "NEXT_PIVOT_PRIOR_STRENGTH", 7.0)))
+        hits = max(sum(continuation), len(continuation)-sum(continuation))
+        probability = int(round((hits+prior)/(len(continuation)+2*prior)*100))
     current = bars[-1].close
     margin = av*float(getattr(cfg, "NEXT_PIVOT_NEAR_ATR", .55))
     distance = max(0.0, zone_low-current) if direction > 0 else max(0.0, current-zone_high)

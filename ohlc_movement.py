@@ -237,7 +237,11 @@ def early_entry_check(by_tf: dict, side) -> dict:
         return {"allow": True, "reason": "impulse_is_fresh", "impulse_age": age,
                 "travel_atr": round(travel, 3), "impulse_body_atr": round(body_atr, 3)}
     if travel <= retest:
-        return {"allow": True, "reason": "retest_of_origin", "impulse_age": age,
+        # Stage85 (C65-3): a close far beyond the impulse origin is not a retest
+        # of it.  Same decision (allow), honest journal label.
+        reason = ("beyond_origin" if getattr(cfg, "STAGE85_EARLY_ENTRY_BEYOND_ORIGIN_LABEL", True)
+                  and travel < -retest else "retest_of_origin")
+        return {"allow": True, "reason": reason, "impulse_age": age,
                 "travel_atr": round(travel, 3), "impulse_body_atr": round(body_atr, 3)}
     if travel >= max_travel or age > max_age:
         return {"allow": False, "reason": "late_after_impulse", "impulse_age": age,

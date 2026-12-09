@@ -6,7 +6,7 @@ It never changes LONG/SHORT, thresholds, ranking, routing, or Telegram delivery.
 from __future__ import annotations
 import json, math, os, random
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import config as cfg
 import structural_break_guard
@@ -194,6 +194,20 @@ def update():
 def _proxy_values(rows):
     return [x for x in (_r_value(r) for r in rows) if x is not None]
 
+def _edge_values(rows):
+    """Stage85 (C80-2): independent units for PSR / MTRL / DSR.
+
+    The proxy is the 3-H1 MFE−MAE.  SENT cards of one pair decided less than
+    3 H1 after a cluster's first card (several modules on one candle, repeated
+    cards) share one price path; counting them as independent inflates n and
+    the edge confidence.  Each cluster contributes the mean of its proxies.
+    """
+    if not getattr(cfg,'STAGE85_EDGE_CLUSTERED_OUTCOMES',True):
+        return _proxy_values(rows)
+    import research_edge_audit
+    pts=[(str(r.get('pair') or '—'),_parse_utc(r.get('observed_h1_dt')),_r_value(r)) for r in rows]
+    return research_edge_audit.cluster_overlapping(pts,int(getattr(cfg,'ROBUST_EDGE_CLUSTER_H1',3)))
+
 def _cost_stress(rows, costs=(0.02,0.05,0.10,0.15)):
     xs=_proxy_values(rows)
     if not xs: return {'status':'INSUFFICIENT_DATA','n':0}
@@ -225,18 +239,18 @@ def _moments(xs):
 
 def _probabilistic_sharpe(rows, benchmark=0.0):
     """PSR-style confidence for the replay proxy; diagnostic only, not broker Sharpe."""
-    xs=_proxy_values(rows); n=len(xs); mom=_moments(xs)
+    xs=_edge_values(rows); n_outcomes=len(_proxy_values(rows)); n=len(xs); mom=_moments(xs)
     if n<8 or mom is None:return {'status':'INSUFFICIENT_DATA','n':n}
     mean,sd,skew,kurt=mom; sr=mean/sd
     denom=max(1e-12,1-skew*sr+((kurt-1)/4.0)*(sr**2))
     z=(sr-float(benchmark))*math.sqrt(max(1,n-1))/math.sqrt(denom)
     prob=0.5*(1+math.erf(z/math.sqrt(2)))
-    return {'status':'OK','n':n,'sharpe_per_observation_proxy':round(sr,4),
+    return {'status':'OK','n':n,'n_outcomes':n_outcomes,'sharpe_per_observation_proxy':round(sr,4),
             'benchmark':float(benchmark),'prob_edge_above_benchmark':round(max(0,min(1,prob)),4)}
 
 def _minimum_track_record(rows, confidence=0.95, benchmark=0.0):
     """Approximate observations required before trusting positive proxy edge."""
-    xs=_proxy_values(rows); n=len(xs); mom=_moments(xs)
+    xs=_edge_values(rows); n_outcomes=len(_proxy_values(rows)); n=len(xs); mom=_moments(xs)
     if n<3 or mom is None:return {'status':'INSUFFICIENT_DATA','n':n}
     mean,sd,skew,kurt=mom; sr=mean/sd
     if sr<=benchmark:return {'status':'NO_POSITIVE_EDGE','n':n,'required_n':None}
@@ -244,7 +258,7 @@ def _minimum_track_record(rows, confidence=0.95, benchmark=0.0):
     z=1.6448536269514722 if confidence>=.95 else 1.2815515655446004
     adj=max(1e-12,1-skew*sr+((kurt-1)/4.0)*(sr**2))
     required=int(math.ceil(1+(z*math.sqrt(adj)/max(1e-12,sr-benchmark))**2))
-    return {'status':'OK','n':n,'confidence':confidence,'required_n':required,
+    return {'status':'OK','n':n,'n_outcomes':n_outcomes,'confidence':confidence,'required_n':required,
             'enough_history':n>=required}
 
 def _embargoed_blocks(rows, blocks=5, embargo=1):
@@ -313,9 +327,9 @@ def build(rows):
                                           for name,rows in sorted(by_source.items())}
         # Looking at N sources and trusting the best one is a selection over
         # N trials: the DSR benchmark rises with N (Bailey & López de Prado).
-        trials=max(1,sum(1 for rows in by_source.values() if len(rows)>=8))
+        trials=max(1,sum(1 for rows in by_source.values() if len(_edge_values(rows))>=8))
         report['research_verdict_by_source']={
-            name:research_edge_audit.research_verdict(_proxy_values(rows),n_trials=trials)
+            name:research_edge_audit.research_verdict(_edge_values(rows),n_trials=trials)
             for name,rows in sorted(by_source.items())}
         report['research_trials_counted']=trials
     except Exception as exc:

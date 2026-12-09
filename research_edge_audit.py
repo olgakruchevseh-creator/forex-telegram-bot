@@ -50,6 +50,34 @@ def _moments(values):
     return n,mu,sd,skew,kurt
 
 
+def cluster_overlapping(points, span_hours):
+    """Stage85 (C80-2): collapse outcomes whose forward windows overlap.
+
+    ``points`` = (group, decision_time | None, value).  Within a group (pair),
+    a cluster starts at its first decision; any later decision less than
+    ``span_hours`` after that start shares the same price path and joins it.
+    Each cluster contributes the mean of its values, in time order.  Points
+    without a time stay single.  PSR/DSR assume independent observations.
+    """
+    from datetime import timedelta
+    span=timedelta(hours=max(1,float(span_hours)))
+    groups={}; out=[]; serial=0
+    for group,t,value in points or []:
+        nums=_nums([value])
+        if not nums: continue
+        serial+=1
+        if t is None: out.append(((0,serial),[nums[0]])); continue
+        groups.setdefault(group,[]).append((t,nums[0]))
+    for items in groups.values():
+        items.sort(key=lambda it:it[0]); start=None; cur=None
+        for t,x in items:
+            if start is None or t-start>=span:
+                cur=[]; start=t; out.append(((1,t.timestamp()),cur))
+            cur.append(x)
+    out.sort(key=lambda c:c[0])
+    return [sum(v)/len(v) for _,v in out if v]
+
+
 def deflated_sharpe_ratio(values, n_trials=1, confidence=.95):
     """Bailey/Lopez de Prado style DSR diagnostic on per-observation proxy returns.
 

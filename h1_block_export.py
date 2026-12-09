@@ -1,0 +1,174 @@
+"""Stage85 · /h1_blocks — compact export of H1-release blocks for the audit.
+
+Reads decision_journal.jsonl newest-first (bounded, never the whole file),
+keeps the last N days of:
+  * BLOCKED unified_h1_not_fresh / unified_h1_not_closed / unified_event_not_current_h1
+  * SENT (for comparison: at which minute released cards actually go out)
+and joins the 3-H1 replay proxy from decision_replay.jsonl when it exists.
+
+Output: a short text summary + a small CSV (one row per decision).
+OBSERVE_ONLY: reads files, changes nothing in trading logic.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from journal_tail import iter_tail_lines_reverse
+
+REASONS = ("unified_h1_not_fresh", "unified_h1_not_closed", "unified_event_not_current_h1")
+BUCKETS = ((0, 16, "0–16"), (16, 30, "16–30"), (30, 45, "30–45"), (45, 60, "45–60"), (60, 10**9, ">60"))
+COLUMNS = ("recorded_local", "status", "reason", "pair", "side", "source", "timeframe",
+           "source_tf_contract", "observed_h1_dt", "min_after_h1_close", "event_close_utc",
+           "event_min_after_h1_close", "m15_last_closed_utc", "mfe3_atr", "mae3_atr", "proxy")
+
+
+def _root() -> Path:
+    raw = os.getenv("STATE_DIR", "").strip()
+    return Path(raw) if raw else Path(__file__).resolve().parent
+
+
+def _utc(raw):
+    try:
+        d = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00").replace(" ", "T"))
+    except (TypeError, ValueError):
+        return None
+    return d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d.astimezone(timezone.utc)
+
+
+def _minutes(later, earlier):
+    if later is None or earlier is None:
+        return None
+    return round((later - earlier).total_seconds() / 60, 1)
+
+
+def _bucket(minutes):
+    if minutes is None:
+        return "?"
+    for lo, hi, name in BUCKETS:
+        if lo <= minutes < hi:
+            return name
+    return "<0"
+
+
+def _proxy(outcome):
+    h = ((outcome or {}).get("horizons_h1") or {}).get("3") or {}
+    try:
+        mf, ma = float(h.get("mfe_atr")), float(h.get("mae_atr") or 0)
+    except (TypeError, ValueError):
+        return None, None, "pending"
+    # same thresholds as daily_calibration_report
+    if mf < .35 or ma > mf:
+        verdict = "unfavorable"
+    elif mf >= .75 and mf > ma:
+        verdict = "favorable"
+    else:
+        verdict = "ambiguous"
+    return round(mf, 3), round(ma, 3), verdict
+
+
+def collect(days: int = 7, *, now=None, max_lines: int = 400000) -> list[dict]:
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=max(1, int(days)))
+    rows, stale_streak = [], 0
+    for line in iter_tail_lines_reverse(_root() / "decision_journal.jsonl", max_lines):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict):
+            continue
+        rec = _utc(r.get("recorded_utc"))
+        if rec is None:
+            continue
+        if rec < cutoff:
+            stale_streak += 1
+            if stale_streak > 2000:      # rotated/out-of-order tail: stop after a long old run
+                break
+            continue
+        stale_streak = 0
+        status, reason = r.get("status"), str(r.get("reason") or "")
+        if not (status == "SENT" or (status == "BLOCKED" and reason in REASONS)):
+            continue
+        h1_open = _utc(r.get("observed_h1_dt"))
+        h1_close = _utc(r.get("verified_h1_close_utc")) or (h1_open + timedelta(hours=1) if h1_open else None)
+        event_close = _utc(r.get("source_event_close_utc"))
+        m15 = ((r.get("ltf_close_evidence") or {}).get("M15") or {}).get("closed_at_utc")
+        rows.append({
+            "event_id": r.get("event_id"), "recorded_utc": rec,
+            "recorded_local": r.get("recorded_local") or rec.isoformat(),
+            "status": status, "reason": reason or ("SENT" if status == "SENT" else ""),
+            "pair": r.get("pair") or "", "side": r.get("side") or "", "source": r.get("source") or "",
+            "timeframe": r.get("timeframe") or "", "source_tf_contract": r.get("source_tf_contract") or "",
+            "observed_h1_dt": r.get("observed_h1_dt") or "",
+            "min_after_h1_close": _minutes(rec, h1_close),
+            "event_close_utc": event_close.isoformat() if event_close else "",
+            "event_min_after_h1_close": _minutes(event_close, h1_close),
+            "m15_last_closed_utc": m15 or "",
+        })
+    _join_replay(rows)
+    rows.sort(key=lambda x: x["recorded_utc"])
+    return rows
+
+
+def _join_replay(rows: list[dict]) -> None:
+    wanted = {r["event_id"] for r in rows if r.get("event_id")}
+    found = {}
+    if wanted:
+        for line in iter_tail_lines_reverse(_root() / "decision_replay.jsonl", 200000):
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            did = o.get("decision_id") if isinstance(o, dict) else None
+            if did in wanted and did not in found:
+                found[did] = o
+                if len(found) == len(wanted):
+                    break
+    for r in rows:
+        r["mfe3_atr"], r["mae3_atr"], r["proxy"] = _proxy(found.get(r.get("event_id")))
+
+
+def summary(rows: list[dict], days: int) -> str:
+    if not rows:
+        return f"/h1_blocks · {days} дн.: записей нет (журнал пуст или блокировок H1 не было)."
+    by_reason = Counter(r["reason"] for r in rows)
+    lines = [f"🔎 H1-БЛОКИРОВКИ · {days} дн. · OBSERVE_ONLY",
+             "Причины: " + " · ".join(f"{k} {v}" for k, v in by_reason.most_common())]
+    lines.append("Минута после закрытия H1 (когда пришла карточка):")
+    for reason in [k for k, _ in by_reason.most_common()]:
+        c = Counter(_bucket(r["min_after_h1_close"]) for r in rows if r["reason"] == reason)
+        lines.append(f"  {reason}: " + " · ".join(f"{name} {c[name]}" for _, _, name in BUCKETS if c[name])
+                     + (f" · ? {c['?']}" if c["?"] else ""))
+    blocked = [r for r in rows if r["status"] == "BLOCKED"]
+    src = defaultdict(Counter)
+    for r in blocked:
+        src[r["source"] or "—"][r["timeframe"] or "?"] += 1
+    top = sorted(src.items(), key=lambda kv: -sum(kv[1].values()))[:8]
+    lines.append("Блокировки по модулю (ТФ события): " + "; ".join(
+        f"{name} {sum(c.values())} ({', '.join(f'{tf} {n}' for tf, n in c.most_common())})" for name, c in top))
+    ltf = [r for r in blocked if r["timeframe"] in ("M15", "M5")]
+    lines.append(f"Из них событие M15/M5: {len(ltf)}")
+    pv = Counter(r["proxy"] for r in blocked)
+    lines.append("3H proxy блокировок: " + " · ".join(f"{k} {v}" for k, v in pv.most_common()))
+    lines.append("Полные строки — в файле CSV.")
+    return "\n".join(lines)
+
+
+def to_csv(rows: list[dict]) -> bytes:
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=COLUMNS, extrasaction="ignore")
+    w.writeheader()
+    for r in rows:
+        w.writerow({k: ("" if r.get(k) is None else r.get(k)) for k in COLUMNS})
+    return buf.getvalue().encode("utf-8-sig")
+
+
+def build(days: int = 7, *, now=None) -> tuple[str, bytes, int]:
+    rows = collect(days, now=now)
+    return summary(rows, days), to_csv(rows), len(rows)

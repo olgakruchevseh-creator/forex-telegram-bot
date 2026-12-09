@@ -388,11 +388,18 @@ def evaluate(basket: dict[str, dict[datetime, Candle]], *, tune: bool = False,
         common = sorted(set.intersection(*(set(v) for v in keyed.values())), key=lambda k: (k[1], k[0]))
         matrix = [[keyed[m][k] for m in METHODS] for k in common]
         trials = len(METHODS) * (len(EPS_GRID) if tune else 1)
+        def _test_values(m):
+            picked = [r for r in results["test"][m][4] if abs(r["gap"]) > threshold[m]]
+            if not getattr(cfg, "STAGE85_EDGE_CLUSTERED_OUTCOMES", True):
+                return [r["direction_return_atr"] for r in picked]
+            # Stage85 (C80-2): consecutive hours of one pair share 3 of 4 H1 of
+            # the H4 outcome window — one independent unit per 4 H1 cluster.
+            return research_edge_audit.cluster_overlapping(
+                [(r["pair"], datetime.fromisoformat(r["stamp"]), r["direction_return_atr"]) for r in picked], 4)
         output["research"] = {m: research_edge_audit.research_verdict(
-            [r["direction_return_atr"] for r in results["test"][m][4] if abs(r["gap"]) > threshold[m]],
-            n_trials=trials, returns_matrix=matrix) for m in METHODS}
+            _test_values(m), n_trials=trials, returns_matrix=matrix) for m in METHODS}
         output["research_meta"] = {"trials": trials, "pbo_rows_common_pair_hours": len(common),
-                                   "note": "PBO по общим паро-часам H4-горизонта; перекрывающиеся окна зависимы"}
+                                   "note": "PBO по общим паро-часам H4-горизонта; перекрывающиеся окна зависимы; DSR — по кластерам 4 H1 (Stage85)"}
     except Exception as exc:
         output["research_error"] = type(exc).__name__
     for phase in ("train", "test"):
