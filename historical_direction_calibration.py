@@ -387,6 +387,12 @@ def evaluate(basket: dict[str, dict[datetime, Candle]], *, tune: bool = False,
                      if abs(r["gap"]) > threshold[m]} for m in METHODS}
         common = sorted(set.intersection(*(set(v) for v in keyed.values())), key=lambda k: (k[1], k[0]))
         matrix = [[keyed[m][k] for m in METHODS] for k in common]
+        pbo_clustered = bool(getattr(cfg, "STAGE86_PBO_CLUSTERED_ROWS", True))
+        if pbo_clustered:
+            # Stage86 (C85-1): consecutive pair-hours share 3 of 4 H1 of the H4
+            # window — one PBO row per 4 H1 cluster, as for DSR (Stage85).
+            matrix = research_edge_audit.cluster_matrix_rows(
+                [(k[0], datetime.fromisoformat(k[1])) for k in common], matrix, 4)
         trials = len(METHODS) * (len(EPS_GRID) if tune else 1)
         def _test_values(m):
             picked = [r for r in results["test"][m][4] if abs(r["gap"]) > threshold[m]]
@@ -399,7 +405,9 @@ def evaluate(basket: dict[str, dict[datetime, Candle]], *, tune: bool = False,
         output["research"] = {m: research_edge_audit.research_verdict(
             _test_values(m), n_trials=trials, returns_matrix=matrix) for m in METHODS}
         output["research_meta"] = {"trials": trials, "pbo_rows_common_pair_hours": len(common),
-                                   "note": "PBO по общим паро-часам H4-горизонта; перекрывающиеся окна зависимы; DSR — по кластерам 4 H1 (Stage85)"}
+                                   "pbo_rows": len(matrix),
+                                   "note": ("PBO и DSR — по кластерам 4 H1 (Stage86/Stage85)" if pbo_clustered else
+                                            "PBO по общим паро-часам H4-горизонта; перекрывающиеся окна зависимы; DSR — по кластерам 4 H1 (Stage85)")}
     except Exception as exc:
         output["research_error"] = type(exc).__name__
     for phase in ("train", "test"):
@@ -509,7 +517,7 @@ def format_report(report: dict) -> str:
     if report.get("research"):
         lines.extend(["", "## Поправка на множественный выбор (DSR / PBO)", ""])
         meta_r = report.get("research_meta") or {}
-        lines.append(f"Сравнивалось вариантов: {meta_r.get('trials')}; общих паро-часов для PBO: {meta_r.get('pbo_rows_common_pair_hours')}.")
+        lines.append(f"Сравнивалось вариантов: {meta_r.get('trials')}; общих паро-часов: {meta_r.get('pbo_rows_common_pair_hours')}; строк PBO (кластеры 4 H1): {meta_r.get('pbo_rows', meta_r.get('pbo_rows_common_pair_hours'))}.")
         for method in METHODS:
             r = report["research"][method]
             dsr = r.get("deflated_sharpe_proxy") or {}

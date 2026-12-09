@@ -20,6 +20,7 @@ class ICTRouteContext:
     structure_state:str; target:float|None; alignment:int; ready:bool
     source_liquidity_state:str="UNKNOWN"; source_sweep_reclaimed:bool=False
     sequence_step:str="WAIT_SOURCE_LIQUIDITY"
+    conflict_level:str=""  # Stage86 (C65-4): "HARD" | "SOFT" | ""
 
 
 def analyze_symbol(symbol:str, by_tf:dict, side:int, events=None)->ICTRouteContext|None:
@@ -53,12 +54,18 @@ def analyze_symbol(symbol:str, by_tf:dict, side:int, events=None)->ICTRouteConte
     source_ok=source_reclaimed or not require_source
     ready=location_ok and source_ok and idm_ok and route_open and structure_ok
 
-    conflict=bool((pd and pd.alignment<0) or (inducement and inducement.alignment<0) or
-                  (liq and liq.residual_state in ("LOW","EXHAUSTED")) or struct_align<0)
+    # Stage86 (C65-4): HARD = the route itself is broken (structure against,
+    # ERL exhausted, source swept and not reclaimed). SOFT = location/IDM/LOW
+    # ERL; Premium/Discount already has its own Master penalty (PD_CONFLICT).
+    hard=bool(struct_align<0 or (liq and liq.residual_state=="EXHAUSTED"))
+    soft=bool((pd and pd.alignment<0) or (inducement and inducement.alignment<0) or
+              (liq and liq.residual_state=="LOW"))
     # An actual source sweep without reclaim is an incomplete lifecycle, not a
     # reversal signal. Penalise only when configured; otherwise keep neutral.
     if liq and swept_side==source_side and not source_reclaimed and getattr(cfg,"ICT_ROUTE_UNRECLAIMED_SOURCE_IS_CONFLICT",True):
-        conflict=True
+        hard=True
+    conflict=hard or soft
+    conflict_level="HARD" if hard else "SOFT" if soft else ""
 
     alignment=1 if ready else (-1 if conflict else 0)
     if ready:
@@ -78,15 +85,25 @@ def analyze_symbol(symbol:str, by_tf:dict, side:int, events=None)->ICTRouteConte
 
     return ICTRouteContext(side,state,location,idm_state,liquidity_state,structure_state,
                            getattr(liq,"erl_target",None) if liq else None,alignment,ready,
-                           source_state,source_reclaimed,step)
+                           source_state,source_reclaimed,step,conflict_level)
 
 
 def score_delta(ctx:ICTRouteContext|None)->int:
     if not ctx:return 0
     # Bounded coherence adjustment inside the existing liquidity-route family.
     if ctx.ready:return int(getattr(cfg,"ICT_ROUTE_CONFIRM_BONUS",2))
-    if ctx.alignment<0:return -int(getattr(cfg,"ICT_ROUTE_CONFLICT_PENALTY",3))
+    if ctx.alignment<0:return -conflict_penalty(ctx)
     return 0
+
+
+def conflict_penalty(ctx)->int:
+    """Stage86 (C65-4): −3 only for a broken route, −1 for a soft conflict."""
+    if not ctx or getattr(ctx,"alignment",0)>=0:return 0
+    full=int(getattr(cfg,"ICT_ROUTE_CONFLICT_PENALTY",3))
+    if not getattr(cfg,"STAGE86_ICT_ROUTE_SOFT_CONFLICT",True):return full
+    if getattr(ctx,"conflict_level","HARD")=="SOFT":
+        return int(getattr(cfg,"ICT_ROUTE_SOFT_CONFLICT_PENALTY",1))
+    return full
 
 
 def describe(ctx:ICTRouteContext|None)->str:

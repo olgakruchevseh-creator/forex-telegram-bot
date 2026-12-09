@@ -13,7 +13,7 @@ TZ=ZoneInfo(getattr(cfg,"LOCAL_TZ_NAME","Europe/Amsterdam"))
 
 @dataclass(frozen=True)
 class SessionPhase:
-    session:str; phase:str; direction:int=0; high:float=0; low:float=0; reason:str=""; status:str="OBSERVED"
+    session:str; phase:str; direction:int=0; high:float=0; low:float=0; reason:str=""; status:str="OBSERVED"; bars:int=0
 
 def _local_dt(raw):
     """Twelve Data candles are requested in UTC. Naive stamps are UTC, not local."""
@@ -103,7 +103,7 @@ def analyze_symbol(symbol,by_tf,now=None):
         elif bal and eff<.35: phase="БАЛАНС / РАСПРЕДЕЛЕНИЕ"; d=0
         else: phase="ПЕРЕХОД"; d=1 if net>.25 else -1 if net<-.25 else 0
         rank = f" · {pct*100:.0f}-й перцентиль для {len(x)} H1" if pct is not None else ""
-        groups.append(SessionPhase(key,phase,d,hi,lo,f"диапазон {rng:.2f} ATR{rank} · эффективность {eff:.2f}"))
+        groups.append(SessionPhase(key,phase,d,hi,lo,f"диапазон {rng:.2f} ATR{rank} · эффективность {eff:.2f}",bars=len(x)))
     return groups
 
 def describe(phases):

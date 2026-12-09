@@ -787,7 +787,7 @@ def assess_new_signal_significance(source_text: str, market: dict, strength: dic
             result["trade_lifecycle"] = life.describe()
             result["trade_lifecycle_status"] = life.status
             result["trade_lifecycle_reason"] = life.reason
-            if life.reason == "correlated_usd_exposure":
+            if life.reason in ("correlated_usd_exposure", "opposite_active_route"):
                 # Capture the conflicting ACTIVE route as it appeared when the
                 # gate rejected the candidate; never fetch it at replay time.
                 result["correlated_route_snapshot"] = _correlated_route_snapshot(

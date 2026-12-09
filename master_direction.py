@@ -546,7 +546,7 @@ def analyze_symbol(
         quality -= int(getattr(cfg, "IDM_UNSWEPT_PENALTY", 3))
     # Unified ICT route only adds the missing coherence conflict; it is not a new vote.
     if ict_route_ctx and ict_route_ctx.alignment < 0:
-        quality -= int(getattr(cfg, "ICT_ROUTE_CONFLICT_PENALTY", 3))
+        quality -= ict_liquidity_route.conflict_penalty(ict_route_ctx)
     if pdh_pdl_ctx and pdh_pdl_ctx.alignment < 0:
         quality -= int(getattr(cfg, "PDH_PDL_UNSWEPT_PENALTY", 2))
     if profile_confirmation < 0:

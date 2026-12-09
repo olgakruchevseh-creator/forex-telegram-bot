@@ -62,6 +62,9 @@ _REASON_RU = {
     "fresh_impulse_already_extended": "свежий импульс уже растянут",
     "multi_bar_move_already_extended": "многосвечное движение уже растянуто",
     "small_route": "маршрут слишком короткий",
+    # Stage86 (C64-3)
+    "opposite_active_route": "по этой паре уже идёт активный маршрут в обратную сторону",
+    "post_surprise_settling": "новость в нашу сторону, ждём 15 мин, пока уляжется спайк",
 }
 
 
@@ -185,6 +188,7 @@ def session_character(symbol: str, by_tf: dict, now_local: datetime | None = Non
         "status": getattr(current, "status", ""),
         "direction": int(getattr(current, "direction", 0) or 0),
         "reason": getattr(current, "reason", ""),
+        "bars": int(getattr(current, "bars", 0) or 0),
     }
 
 
@@ -295,6 +299,14 @@ def evaluate(
     if mode in (NEWS_POST_NO_SURPRISE, NEWS_POST_UNCERTAIN):
         reason = "post_event_direction_unconfirmed" if mode == NEWS_POST_UNCERTAIN else "post_event_no_surprise"
         return Lifecycle(WATCH, reason, mode, sess["session"], sess["phase"], False, True, detail)
+    if mode == NEWS_SURPRISE_WITH and getattr(cfg, "STAGE86_NEWS_SURPRISE_SETTLE", True):
+        # Stage86 (C64-3): the first minutes after a release are the spike and
+        # its first retrace. A surprise in our favour keeps the direction alive,
+        # but a NEW entry waits until the print has settled.
+        settle = int(getattr(cfg, "NEWS_SURPRISE_WITH_SETTLE_MINUTES", 15))
+        left = news_info.get("minutes_left")
+        if left is not None and -float(left) < settle:
+            return Lifecycle(WATCH, "post_surprise_settling", mode, sess["session"], sess["phase"], False, True, detail)
 
     # 2. Hard significance reasons that mean "direction may live, entry is late"
     late_reasons = {
@@ -317,7 +329,13 @@ def evaluate(
     phase = (sess.get("phase") or "").upper()
     if sess.get("session") == "ASIA" and any(x in phase for x in ("НАКОПЛЕНИЕ", "БАЛАНС")):
         return Lifecycle(WATCH, "asia_compression", mode, sess["session"], sess["phase"], False, True, detail)
-    if any(x in phase for x in ("НАКОПЛЕНИЕ", "БАЛАНС / РАСПРЕДЕЛЕНИЕ")) and sess.get("session") != "EUROPE":
+    europe_exempt = sess.get("session") == "EUROPE"
+    if europe_exempt and getattr(cfg, "STAGE86_EUROPE_BALANCE_AFTER_OPEN", True):
+        # Stage86 (C64-4): the first two Europe H1 building a range are the
+        # normal set-up before the London move. If Europe is still in
+        # accumulation/balance after N closed H1, the session is dead → watch.
+        europe_exempt = int(sess.get("bars") or 0) < int(getattr(cfg, "EUROPE_BALANCE_MIN_CLOSED_H1", 3))
+    if any(x in phase for x in ("НАКОПЛЕНИЕ", "БАЛАНС / РАСПРЕДЕЛЕНИЕ")) and not europe_exempt:
         return Lifecycle(WATCH, "session_balance", mode, sess["session"], sess["phase"], False, True, detail)
     if "COMPRESSION" in (regime_name or "").upper() or "СЖАТИЕ" in (regime_name or "").upper():
         return Lifecycle(WATCH, "regime_compression", mode, sess["session"], sess["phase"], False, True, detail)
@@ -337,10 +355,23 @@ def evaluate(
                 )
             if other_symbol == symbol and other_side == side_s:
                 return Lifecycle(MANAGE, "manage_active_route", mode, sess["session"], sess["phase"], False, True, detail)
+            if (other_symbol == symbol and other_side in ("LONG", "SHORT") and other_side != side_s
+                    and getattr(cfg, "STAGE86_LIFECYCLE_OPPOSITE_ROUTE", True)):
+                # Stage86 (C64-3): the bot's own ACTIVE route on this pair points
+                # the other way. A new entry against it is a contradiction, not a
+                # setup: watch until that route is closed or invalidated.
+                return Lifecycle(
+                    WATCH, "opposite_active_route", mode, sess["session"], sess["phase"],
+                    False, True, f"{other_symbol} {other_side}",
+                )
 
     return Lifecycle(NEW_ENTRY, "ok_new_entry", mode, sess["session"], sess["phase"], True, True, detail)
 
 
 def news_blocks_new_entry(symbol: str, events: list, now_utc: datetime | None = None, side: int = 1) -> bool:
     info = classify_news(symbol, side, events or [], now_utc)
+    if (info["mode"] == NEWS_SURPRISE_WITH and getattr(cfg, "STAGE86_NEWS_SURPRISE_SETTLE", True)
+            and info.get("minutes_left") is not None
+            and -float(info["minutes_left"]) < int(getattr(cfg, "NEWS_SURPRISE_WITH_SETTLE_MINUTES", 15))):
+        return True  # Stage86 (C64-3): same settle window as evaluate().
     return info["mode"] in {NEWS_PRE_EVENT, NEWS_SURPRISE_AGAINST, NEWS_POST_NO_SURPRISE, NEWS_POST_UNCERTAIN}

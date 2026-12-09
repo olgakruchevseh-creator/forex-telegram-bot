@@ -273,7 +273,12 @@ def verdict(ctx: dict) -> tuple[bool, str]:
     # Keep hard blocks only for objectively non-executable/false-reversal cases.
     if ctx["progress"] > max_progress and ctx["mode"] != "PULLBACK":
         return False, "late_tr1"
-    if ctx["against_h4"] or ctx["mode"] == "PULLBACK":
+    transition_strict = (ctx.get("mode") == "TRANSITION"
+                         and getattr(cfg, "STAGE86_TRANSITION_AS_PULLBACK", True))
+    if ctx["against_h4"] or ctx["mode"] == "PULLBACK" or transition_strict:
+        # Stage86 (C67-8): TRANSITION = senior D1/H4 against, pullback NOT yet
+        # confirmed by geometry. It must not be checked softer (35%) than a
+        # confirmed pullback (25%).
         if not allow_pullback:
             return False, "pullback_blocked"
         if ctx["progress"] > pullback_max:
@@ -283,7 +288,7 @@ def verdict(ctx: dict) -> tuple[bool, str]:
             if not getattr(cfg, "CURRENCY_STRENGTH_ADVISORY_ONLY", True):
                 return False, "pullback_strength_crush"
             return True, "pullback_strength_conflict_soft"
-        return True, "pullback"
+        return True, "transition" if transition_strict and not ctx["against_h4"] else "pullback"
     if ctx["junior_n"] < min_junior:
         return True, "junior_conflict_soft"
     if ctx["directed_gap"] < min_gap:
@@ -303,6 +308,12 @@ def _mode_line(ctx: dict, reason: str) -> str:
             "📉 Режим: ОТКАТ, не новый импульс\n"
             f"H4 ZigZag: {zz} · младшие ТФ за {ctx['side']}: {ctx['junior_n']}/3\n"
             "Это коррекция внутри старшего движения. Новый тренд отсюда не объявляем."
+        )
+    if reason == "transition" or (ctx["mode"] == "TRANSITION" and getattr(cfg, "STAGE86_TRANSITION_AS_PULLBACK", True)):
+        return (
+            "↕ Режим: ПЕРЕХОД · против старших ТФ\n"
+            f"H4 ZigZag: {zz} · младшие ТФ за {ctx['side']}: {ctx['junior_n']}/3\n"
+            "D1/H4 против, откат геометрией ещё не подтверждён. Проверяется как откат (порог 25%)."
         )
     if ctx["mode"] == "IMPULSE":
         return (

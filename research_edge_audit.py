@@ -78,6 +78,27 @@ def cluster_overlapping(points, span_hours):
     return [sum(v)/len(v) for _,v in out if v]
 
 
+def cluster_matrix_rows(keys, matrix, span_hours):
+    """Stage86 (C85-1): PBO rows from overlapping outcome windows are not
+    independent. ``keys`` = [(group, decision_time)] aligned with ``matrix``
+    rows; rows of one group starting less than ``span_hours`` after the
+    cluster start are averaged column-wise. Returns rows in time order."""
+    from datetime import timedelta
+    span=timedelta(hours=max(1,float(span_hours)))
+    groups={}
+    for (group,t),row in zip(keys or [],matrix or []):
+        groups.setdefault(group,[]).append((t,list(row)))
+    out=[]
+    for items in groups.values():
+        items.sort(key=lambda it:it[0]); start=None; cur=None
+        for t,row in items:
+            if start is None or t-start>=span:
+                cur=[]; start=t; out.append((t,cur))
+            cur.append(row)
+    out.sort(key=lambda c:c[0])
+    return [[sum(col)/len(col) for col in zip(*rows)] for _,rows in out if rows]
+
+
 def deflated_sharpe_ratio(values, n_trials=1, confidence=.95):
     """Bailey/Lopez de Prado style DSR diagnostic on per-observation proxy returns.
 

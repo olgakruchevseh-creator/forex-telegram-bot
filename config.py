@@ -2260,3 +2260,14 @@ STAGE85_JOURNAL_AGE_FROM_CLOSE = True          # decision_journal (C82-2): tf_sn
 STAGE85_JOURNAL_H1_CLOSED_LABEL = True         # decision_journal (C82-3): h1_closed_at = последняя ЗАКРЫТАЯ H1, а не формирующаяся. Только подпись
 STAGE85_EARLY_ENTRY_BEYOND_ORIGIN_LABEL = True # ohlc_movement (C65-3): цена дальше начала импульса против стороны (travel < −0,40 ATR) — метка beyond_origin вместо retest_of_origin. Решение (пропуск) то же
 STAGE85_SETUP_MEMORY_HORIZON_CLUSTER = True    # Setup Memory (класс C80-2): один исход на окно 8 H1 по паре+стороне. Карточки той же пары и стороны через 1–7 H1 делят путь цены 8-часового исхода, а сравнивались только точные совпадения часа — n и граница Уилсона завышались. Влияет на ±2 Master/Killer (реже, пока история короткая)
+
+# ── Stage86 · раунд 28 · правила бота (C64-3, C64-4, C65-4, C67-8) и PBO (C85-1) ──
+STAGE86_LIFECYCLE_OPPOSITE_ROUTE = True        # C64-3: есть АКТИВНЫЙ маршрут бота по этой же паре в обратную сторону → новый вход = наблюдение (opposite_active_route)
+STAGE86_NEWS_SURPRISE_SETTLE = True            # C64-3: после новости «в нашу сторону» новый вход только через NEWS_SURPRISE_WITH_SETTLE_MINUTES (до этого — наблюдение post_surprise_settling)
+NEWS_SURPRISE_WITH_SETTLE_MINUTES = 15
+STAGE86_EUROPE_BALANCE_AFTER_OPEN = True       # C64-4: правило «накопление/баланс → наблюдение» действует и для Европы, начиная с EUROPE_BALANCE_MIN_CLOSED_H1 закрытых H1 сессии (первые 2 H1 — нормальная подготовка к выходу)
+EUROPE_BALANCE_MIN_CLOSED_H1 = 3
+STAGE86_ICT_ROUTE_SOFT_CONFLICT = True         # C65-4: −3 только при сломанном маршруте (структура против / ERL исчерпан / сбор не возвращён); P/D против, IDM против, малый ERL → ICT_ROUTE_SOFT_CONFLICT_PENALTY (P/D уже штрафуется отдельно PD_CONFLICT_PENALTY)
+ICT_ROUTE_SOFT_CONFLICT_PENALTY = 1
+STAGE86_TRANSITION_AS_PULLBACK = True          # C67-8: режим TRANSITION (D1/H4 против, откат не подтверждён) проверяется как откат — порог пройденного пути 25%, подпись «ПЕРЕХОД · против старших ТФ»
+STAGE86_PBO_CLUSTERED_ROWS = True              # C85-1: строки матрицы PBO калибровки направления — по кластерам 4 H1 (как DSR). Только отчёт
