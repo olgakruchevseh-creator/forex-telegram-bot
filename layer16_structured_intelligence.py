@@ -19,6 +19,7 @@ import liquidity_context
 import choch
 import mss
 import cisd
+import structure_shift_window
 import market_regime
 import premium_discount
 import module_evidence_bus
@@ -55,7 +56,28 @@ def assess(pair:str, side, by_tf:dict, ctx:dict|None=None)->dict:
     except Exception as e: errors.append("structure:"+type(e).__name__)
 
     # 2) Explicit delivery/structure transitions.  Preserve levels and displacement.
-    for name,mod,event in (("cisd",cisd,"CISD"),("choch",choch,"CHOCH"),("mss",mss,"MSS")):
+    # Stage84 (F53-2/3/4 recheck): the detectors fire only on the FIRST close
+    # through the level, so «now» saw an M15/M5 shift printed a few minutes
+    # earlier as absent and the fact depended on the scan minute.  Report every
+    # shift since the newest closed H1 opened (one fact per engine: the latest;
+    # both directions inside the window = CONFLICT).
+    window_start=structure_shift_window.h1_window_start(by_tf) if structure_shift_window.enabled() else None
+    if window_start is not None and s:
+        try:
+            evs=structure_shift_window.events_in_window(by_tf,window_start,None,s)
+            for event in ("CISD","CHOCH","MSS"):
+                mine=[e for e in evs if e.name==event]
+                if not mine: continue
+                last=mine[-1]
+                mixed=len({e.alignment for e in mine})>1
+                facts.append(_fact("STRUCTURE_DELIVERY_SHIFT",event,last.side,last.timeframe,
+                    "CONFLICT" if mixed else "CONFIRMED",last.level,
+                    displacement_atr=last.displacement_atr,
+                    alignment=0 if mixed else last.alignment,
+                    event_closed_at=last.closed_at.isoformat(),window="SINCE_LAST_CLOSED_H1_OPEN"))
+        except Exception as e: errors.append("structure_shift_window:"+type(e).__name__)
+    for name,mod,event in (() if window_start is not None and s else
+                           (("cisd",cisd,"CISD"),("choch",choch,"CHOCH"),("mss",mss,"MSS"))):
         try:
             x=mod.analyze_symbol(pair,by_tf,s)
             if x:

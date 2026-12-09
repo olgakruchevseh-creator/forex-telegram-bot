@@ -20,7 +20,8 @@ import pullback_regime
 import choch
 import cisd
 import mss
-from analysis import Candle, analyze_tf, atr, closed_candles, split_pair
+import structure_shift_window
+from analysis import Candle, analyze_tf, atr, bar_close_utc, closed_candles, split_pair
 
 log = logging.getLogger("fxbot.breaker_block")
 TF_MINUTES = {"H4": 240, "H1": 60, "M15": 15}
@@ -176,11 +177,20 @@ def confirm_breaker(c: BreakerCandidate, d1: list[Candle], h1: list[Candle], h4:
 
     by_tf_local = {"D1": d1, "H4": h4, "H1": h1, "M15": m15}
     structural=[]
-    for name, ctx in (("CHOCH", choch.analyze_symbol(c.symbol, by_tf_local, wanted)),
-                      ("CISD", cisd.analyze_symbol(c.symbol, by_tf_local, wanted)),
-                      ("MSS", mss.analyze_symbol(c.symbol, by_tf_local, wanted))):
-        if ctx is not None and getattr(ctx, "alignment", 0) > 0:
-            structural.append(name)
+    if structure_shift_window.enabled() and reaction.touch_dt:
+        # Stage84 (F53-2/3/4 recheck): the shift may be printed on any closed
+        # M15/H1 between the touch and this H1 close, not only on the last bar
+        # (after Stage53 the detectors fire only on the FIRST close).
+        opened = structure_shift_window.parse_dt(current.dt)
+        end = bar_close_utc(opened, 60) if opened is not None else current.dt
+        structural, _events = structure_shift_window.confirmed_after(
+            by_tf_local, reaction.touch_dt, end, wanted)
+    else:
+        for name, ctx in (("CHOCH", choch.analyze_symbol(c.symbol, by_tf_local, wanted)),
+                          ("CISD", cisd.analyze_symbol(c.symbol, by_tf_local, wanted)),
+                          ("MSS", mss.analyze_symbol(c.symbol, by_tf_local, wanted))):
+            if ctx is not None and getattr(ctx, "alignment", 0) > 0:
+                structural.append(name)
     if getattr(cfg, "BREAKER_BLOCK_REQUIRE_STRUCTURE", True) and not structural:
         return None
 

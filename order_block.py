@@ -21,6 +21,7 @@ import zone_reaction_confirmation as zrc
 import choch
 import cisd
 import mss
+import structure_shift_window
 from analysis import Candle, analyze_tf, atr, closed_candles, split_pair
 
 log = logging.getLogger("fxbot.order_block")
@@ -273,13 +274,23 @@ def confirm_retest(block: OrderBlock, h1: list[Candle], h4: list[Candle], m15: l
     # and MSS are one correlated structure family: any one may confirm, but they
     # are never counted as three independent votes.
     by_tf_local = {"H4": h4, "H1": h1, "M15": m15}
-    choch_ctx = choch.analyze_symbol(block.symbol, by_tf_local, wanted)
-    cisd_ctx = cisd.analyze_symbol(block.symbol, by_tf_local, wanted)
-    mss_ctx = mss.analyze_symbol(block.symbol, by_tf_local, wanted)
-    structural = [
-        name for name, ctx in (("CHOCH", choch_ctx), ("CISD", cisd_ctx), ("MSS", mss_ctx))
-        if ctx is not None and getattr(ctx, "alignment", 0) > 0
-    ]
+    if structure_shift_window.enabled() and reaction.touch_dt:
+        # Stage84 (F53-2/3/4 recheck): after Stage53 CHoCH/MSS/CISD exist only
+        # on the FIRST close through the level.  Asking only the last M15/H1
+        # missed a shift printed at :15/:30 after the touch.  Replay every
+        # closed M15/H1 from the touch to this H1 close; an opposite shift at
+        # or after the last aligned one cancels the confirmation.
+        structural, _events = structure_shift_window.confirmed_after(
+            by_tf_local, reaction.touch_dt,
+            _bar_close(current.dt, 60) or current.dt, wanted)
+    else:
+        choch_ctx = choch.analyze_symbol(block.symbol, by_tf_local, wanted)
+        cisd_ctx = cisd.analyze_symbol(block.symbol, by_tf_local, wanted)
+        mss_ctx = mss.analyze_symbol(block.symbol, by_tf_local, wanted)
+        structural = [
+            name for name, ctx in (("CHOCH", choch_ctx), ("CISD", cisd_ctx), ("MSS", mss_ctx))
+            if ctx is not None and getattr(ctx, "alignment", 0) > 0
+        ]
     if getattr(cfg, "ORDER_BLOCK_REQUIRE_LTF_STRUCTURE", True) and not structural:
         return None
     # Stage31 audit: price arrives INTO a LONG block by falling (and into a

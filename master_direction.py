@@ -17,6 +17,7 @@ import bpr
 import propulsion_block
 import choch
 import mss
+import structure_shift_window
 import erl
 import liquidity_context
 import continuation_liquidity_context
@@ -320,6 +321,16 @@ def analyze_symbol(
     choch_ctx = choch.analyze_symbol(symbol, by_tf, side)
     shift_lifecycle = choch.analyze_lifecycle(symbol, by_tf, side)
     mss_ctx = mss.analyze_symbol(symbol, by_tf, side)
+    # Stage84 (C84-1): after Stage53 an opposite CHoCH/MSS exists only on its
+    # FIRST close; an M15 shift at :30 was invisible at the H1 close.  The
+    # penalty now reads every closed H1/M15 since the newest closed H1 opened.
+    shift_window_kind = None
+    if getattr(cfg, "STAGE84_MASTER_SHIFT_PENALTY_WINDOW", True):
+        try:
+            shift_window_kind, _ = structure_shift_window.opposing_shift(by_tf, side)
+        except Exception:
+            log.exception("MASTER_SHIFT_WINDOW_SKIPPED symbol=%s", symbol)
+            shift_window_kind = None
     structure_ctx = structure_context.analyze_symbol(symbol, by_tf, side)
     weekly_rhythm_ctx = weekly_rhythm_context.analyze_symbol(symbol, by_tf)
     erl_ctx = erl.analyze_symbol(symbol, by_tf, side)
@@ -519,7 +530,12 @@ def analyze_symbol(
         quality -= int(getattr(cfg, "BPR_CONFLICT_PENALTY", 4))
     if propulsion_ctx and propulsion_ctx.alignment < 0:
         quality -= int(getattr(cfg, "PROPULSION_CONFLICT_PENALTY", 4))
-    if mss_ctx and mss_ctx.alignment < 0:
+    if shift_window_kind is not None:
+        if shift_window_kind == "MSS":
+            quality -= int(getattr(cfg, "MSS_CONFLICT_PENALTY", 7))
+        elif shift_window_kind == "CHOCH":
+            quality -= int(getattr(cfg, "CHOCH_CONFLICT_PENALTY", 6))
+    elif mss_ctx and mss_ctx.alignment < 0:
         quality -= int(getattr(cfg, "MSS_CONFLICT_PENALTY", 7))
     elif choch_ctx and choch_ctx.alignment < 0:
         quality -= int(getattr(cfg, "CHOCH_CONFLICT_PENALTY", 6))
@@ -613,6 +629,7 @@ def analyze_symbol(
         "reversal_confirmed": bool(shift_lifecycle and shift_lifecycle.bos_confirmed),
         "mss": mss.describe(mss_ctx),
         "mss_alignment": mss_ctx.alignment if mss_ctx else 0,
+        "shift_conflict_window": shift_window_kind or "",
         "erl": erl.describe(erl_ctx), "erl_alignment": erl_ctx.alignment if erl_ctx else 0,
         "premium_discount": premium_discount.describe(premium_discount_ctx), "pd_alignment": premium_discount_ctx.alignment if premium_discount_ctx else 0,
         "inducement": idm.describe(idm_sweep_ctx), "inducement_alignment": idm_sweep_ctx.alignment if idm_sweep_ctx else 0,
