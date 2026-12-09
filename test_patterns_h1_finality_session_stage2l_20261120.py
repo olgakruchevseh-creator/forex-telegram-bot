@@ -44,7 +44,8 @@ def test_first_seen_precision_and_current_settling_provenance(tmp_path):
     assert 'НЕ доказывает' in out
 
 
-def test_d1_48_hours_with_four_h1_is_conditional_not_verified():
+def test_d1_48_hours_with_four_h1_is_conditional_not_verified(monkeypatch):
+    monkeypatch.setattr(cfg, 'STAGE81_REPLAY_LIVE_WEEKEND_VIEW', False)  # legacy view; Stage81 → test_stage81_round24
     daily_start=datetime(2026,9,1,tzinfo=UTC)
     daily=[Candle((daily_start+timedelta(days=i)).isoformat(),1.1,1.2,1.,1.12)
            for i in range(81)]

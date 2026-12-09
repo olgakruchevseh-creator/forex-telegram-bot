@@ -94,7 +94,7 @@ def analyze(pair: str, *, db_path: Path | None = None,
         mtf_coverage = {tf: (int(count), _utc(first), _utc(last))
                         for tf, count, first, last in db.execute(
                             'SELECT tf,COUNT(*),MIN(opened_utc),MAX(opened_utc) '
-                            'FROM candles WHERE pair=? AND tf IN ("H1","D1","W1") GROUP BY tf',
+                            "FROM candles WHERE pair=? AND tf IN ('H1','D1','W1') GROUP BY tf",
                             (pair,)).fetchall()}
         try:
             revisions = db.execute(

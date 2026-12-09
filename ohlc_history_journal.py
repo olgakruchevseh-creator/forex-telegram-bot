@@ -46,6 +46,30 @@ LIVE_CAPTURE_SOURCES = frozenset({
 })
 
 
+def closed_at(ts: datetime, tf: str) -> datetime:
+    """Close moment of an archived bar (C79-2, Stage81: the live rule).
+
+    D1 labelled X is final at 20:00 UTC of X (analysis.bar_close_utc); every
+    other TF keeps open + length. With the flag off: the old 24 h rule.
+    """
+    minutes = INTERVALS[tf][0]
+    if tf == "D1" and getattr(cfg, "STAGE81_SERVICE_D1_CLOSE_20UTC", True):
+        from analysis import bar_close_utc
+        return bar_close_utc(ts, minutes)
+    return ts + timedelta(minutes=minutes)
+
+
+def _finality_tfs() -> frozenset:
+    """TFs archived only after settling and from a post-close request.
+
+    D1 joins once it is archived at its real 20:00 UTC close: the first
+    response after that moment may still carry a provisional close.
+    """
+    if getattr(cfg, "STAGE81_SERVICE_D1_CLOSE_20UTC", True):
+        return INTRADAY_FINALITY_TFS | {"D1"}
+    return INTRADAY_FINALITY_TFS
+
+
 def db_default() -> Path:
     return Path(os.getenv("STATE_DIR", "").strip() or ".") / "forex_ohlc_history.sqlite"
 
@@ -111,7 +135,7 @@ def _valid_time(ts: datetime, tf: str, as_of: datetime) -> None:
             raise ValueError(f"{tf}: время открытия не на границе часа UTC")
     elif (utc.hour * 60 + utc.minute) % minutes != 0:
         raise ValueError(f"{tf}: неверная UTC-сетка времени открытия")
-    if utc + timedelta(minutes=minutes) > as_of.astimezone(timezone.utc):
+    if closed_at(utc, tf) > as_of.astimezone(timezone.utc):
         raise ValueError("будущая или незакрытая свеча")
 
 
@@ -265,7 +289,7 @@ def fetch(db: sqlite3.Connection, *, start: date, end: date,
                         ts = opened_utc(row["datetime"])
                     except (KeyError, TypeError, ValueError) as exc:
                         raise ValueError(f"{pair}/{tf}: источник вернул неверную метку") from exc
-                    if cursor <= ts < next_cursor and ts + timedelta(minutes=INTERVALS[tf][0]) <= datetime.now(timezone.utc):
+                    if cursor <= ts < next_cursor and closed_at(ts, tf) <= datetime.now(timezone.utc):
                         bounded.append(row)
                 stat = put_rows(db, pair, tf, bounded, source=PROVIDER, accept_revisions=accept_revisions)
                 for name, count in stat.items():
@@ -353,15 +377,15 @@ def capture_market(market: dict, *, db_path: Path | None = None,
                         if recent and iso(ts) <= recent:
                             stats["skipped_existing"] += 1
                             continue
-                        closed_at = ts + timedelta(minutes=INTERVALS[tf][0])
-                        if closed_at > now:
+                        bar_closed = closed_at(ts, tf)
+                        if bar_closed > now:
                             stats["skipped_open"] += 1
                             continue
-                        if tf in INTRADAY_FINALITY_TFS:
+                        if tf in _finality_tfs():
                             # An early response may still carry the provisional
                             # Close/High/Low. Wait for ordinary scheduled fetches
                             # rather than freezing the first version in SQLite.
-                            if closed_at + timedelta(seconds=ARCHIVE_SETTLING_SECONDS) > now:
+                            if bar_closed + timedelta(seconds=ARCHIVE_SETTLING_SECONDS) > now:
                                 stats["skipped_settling"] += 1
                                 stats["by_tf"][tf]["delayed"] += 1
                                 continue
@@ -371,7 +395,7 @@ def capture_market(market: dict, *, db_path: Path | None = None,
                                 try:
                                     request_time = float(request_time)
                                     postclose_fetch = (math.isfinite(request_time) and
-                                                       request_time >= closed_at.timestamp() and
+                                                       request_time >= bar_closed.timestamp() and
                                                        request_time <= now.timestamp() + 1)
                                 except (TypeError, ValueError, OverflowError):
                                     postclose_fetch = False

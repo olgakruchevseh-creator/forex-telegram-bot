@@ -138,7 +138,8 @@ def test_future_request_timestamp_cannot_fabricate_provenance(tmp_path):
     assert rows(tmp_path) == []
 
 
-def test_daily_date_not_shifted_or_reinterpreted_as_utc_session(tmp_path):
+def test_daily_date_not_shifted_or_reinterpreted_as_utc_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg, 'STAGE81_SERVICE_D1_CLOSE_20UTC', False)  # legacy 24 h D1; Stage81 → test_stage81_round24
     opened = datetime(2026, 11, 16, tzinfo=timezone.utc)
     market = Basket(tf="D1", bars=[bar(opened)], requested=None)
     result = capture(tmp_path, market, opened + timedelta(days=1, seconds=1), tf="D1")

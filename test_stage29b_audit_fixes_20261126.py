@@ -46,6 +46,7 @@ def test_29b_nav_source_tr1_kept_even_when_near_senior_swing(monkeypatch):
 
 
 def test_29b_pdh_same_date_not_yesterday_evening(monkeypatch):
+    monkeypatch.setattr(cfg, 'STAGE81_SERVICE_D1_CLOSE_20UTC', False)  # legacy 24 h D1; Stage81 → test_stage81_round24
     # NY day Wed 04 Nov 2026 closes Wed at 22:00 UTC. Vendor D1 stamped
     # 04 Nov is not closed before Thu 00:00 UTC.
     wed = datetime(2026, 11, 4, tzinfo=timezone.utc)
@@ -120,6 +121,7 @@ def _historical_csvs(root: Path):
 
 
 def test_29b_disbalance_scans_sequential_hours_and_resumes_without_duplicates(tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg, 'STAGE81_REPLAY_LIVE_WEEKEND_VIEW', False)  # legacy view; Stage81 → test_stage81_round24
     _historical_csvs(tmp_path)
     path = tmp_path / 'disbalance_replay_29b_ALL.json'
     monkeypatch.setattr(cfg, 'STAGE29_CALIBRATION_ALL_HOURS', True)
@@ -156,6 +158,7 @@ def test_29b_disbalance_progress_reset_on_vendor_revisions(tmp_path, monkeypatch
 
 
 def test_29b_disbalance_real_raw_h1_impulse_seen_in_sequential_scan(tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg, 'STAGE81_REPLAY_LIVE_WEEKEND_VIEW', False)  # legacy view; Stage81 → test_stage81_round24
     _historical_csvs(tmp_path)
     path = tmp_path / 'EURUSD_H1.csv'
     rows = list(csv.reader(path.open(newline='', encoding='utf-8')))

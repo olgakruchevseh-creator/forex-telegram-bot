@@ -62,7 +62,7 @@ def inspect(pair: str, *, db_path: Path | None = None, cache: list | None = None
         db.execute('PRAGMA query_only=ON')
         for stamp, op, hi, lo, cl, source, first_seen in db.execute(
             'SELECT opened_utc,open,high,low,close,source,first_seen_utc FROM candles '
-            'WHERE pair=? AND tf="H1" ORDER BY opened_utc DESC LIMIT ?', (pair,MAX_DB)):
+            "WHERE pair=? AND tf='H1' ORDER BY opened_utc DESC LIMIT ?", (pair,MAX_DB)):
             dt = _utc(stamp)
             if dt is None or dt not in current:
                 continue

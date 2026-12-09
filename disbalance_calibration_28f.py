@@ -20,7 +20,7 @@ from analysis import atr, currency_strength
 import disbalance
 import market_hours
 from historical_direction_calibration import read_basket
-from historical_module_replay import _index, snapshot
+from historical_module_replay import _index, snapshot, _service_close
 from market_data_coherence import opened_utc
 
 HORIZON_H1 = 8
@@ -42,9 +42,9 @@ def _archive_signature(timelines: dict, end) -> str:
     for pair in sorted(timelines):
         for tf in sorted(timelines[pair]):
             stamps, candles = timelines[pair][tf]
-            period = timedelta(minutes=disbalance.TF_MINUTES[tf])
+            minutes = disbalance.TF_MINUTES[tf]
             for stamp in stamps:
-                if stamp + period > end_close:
+                if _service_close(stamp, minutes) > end_close:
                     break
                 candle = candles[stamp]
                 sha.update((f'{pair}|{tf}|{stamp.isoformat()}|'
@@ -282,11 +282,12 @@ def _evaluate_impl(directory, *, max_anchors: int = 96, pair_filter: str | None 
                         bars_tf = frames.get(tf) or []
                         if not bars_tf:
                             continue
-                        period = timedelta(minutes=disbalance.TF_MINUTES[tf])
-                        if opened_utc(bars_tf[-1].dt) + period != close:
+                        minutes = disbalance.TF_MINUTES[tf]
+                        # C79-2 (Stage81): D1 closes at 20:00 UTC of its label day.
+                        if _service_close(opened_utc(bars_tf[-1].dt), minutes) != close:
                             continue
                         raw = disbalance._candidate(pair, tf, bars_tf)
-                        if raw and opened_utc(raw.dt) + period == close:
+                        if raw and _service_close(opened_utc(raw.dt), minutes) == close:
                             fresh_pairs.add(pair)
                             if tf == 'H1':
                                 raw_counts['H1'] += 1
@@ -328,7 +329,7 @@ def _evaluate_impl(directory, *, max_anchors: int = 96, pair_filter: str | None 
             tf_counts[signal.tf] += 1
             try:
                 event_open = opened_utc(signal.dt)
-                event_close = event_open + timedelta(minutes=disbalance.TF_MINUTES[signal.tf])
+                event_close = _service_close(event_open, disbalance.TF_MINUTES[signal.tf])
                 lag_minutes = round((close-event_close).total_seconds()/60)
             except (TypeError, ValueError, KeyError, OverflowError):
                 event_close, lag_minutes = None, None

@@ -2667,15 +2667,25 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                              json.dumps(summary, ensure_ascii=False))
                     # Read-only MTF/session audit: separate from live market
                     # validity and trade decisions; runs at most every 6h.
+                    # Stage81 (F81-1): the audit streams the whole archive (seconds
+                    # per year of history); run it in a worker thread so the
+                    # event loop and Telegram commands are not frozen.
                     try:
-                        from ohlc_quality_audit import observe as observe_ohlc_quality
-                        quality = observe_ohlc_quality()
-                        log.info("OHLC_QUALITY_OBSERVE_ONLY grade=%s flags=%s "
-                                    "source_ambiguous=%s/weekend_h1=%s",
-                                    quality["replay_quality_grade"],
-                                    ",".join(quality["flags"]) or "NONE",
-                                    quality["source_provenance"]["ambiguous_rows"],
-                                    quality["weekend_open_utc"]["H1"]["rows"])
+                        quality_task = getattr(_scan_job_impl, "_ohlc_quality_task", None)
+                        if quality_task is None or quality_task.done():
+                            async def _run_ohlc_quality():
+                                try:
+                                    from ohlc_quality_audit import observe as observe_ohlc_quality
+                                    quality = await asyncio.to_thread(observe_ohlc_quality)
+                                    log.info("OHLC_QUALITY_OBSERVE_ONLY grade=%s flags=%s "
+                                             "source_ambiguous=%s/weekend_h1=%s",
+                                             quality["replay_quality_grade"],
+                                             ",".join(quality["flags"]) or "NONE",
+                                             quality["source_provenance"]["ambiguous_rows"],
+                                             quality["weekend_open_utc"]["H1"]["rows"])
+                                except Exception:
+                                    log.exception("OHLC_QUALITY_OBSERVE_UNAVAILABLE")
+                            _scan_job_impl._ohlc_quality_task = asyncio.create_task(_run_ohlc_quality())
                     except Exception:
                         log.exception("OHLC_QUALITY_OBSERVE_UNAVAILABLE")
                     # One bounded, direct Twelve Data re-query of eight

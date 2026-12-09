@@ -25,6 +25,14 @@ def _session_date(closed_utc: datetime):
     return local.date()
 
 
+def _d1_close(opened: datetime) -> datetime:
+    """C79-2 (Stage81): vendor D1 labelled X is final at 20:00 UTC of X, as live."""
+    if getattr(cfg, 'STAGE81_SERVICE_D1_CLOSE_20UTC', True):
+        from analysis import bar_close_utc
+        return bar_close_utc(opened, 1440)
+    return opened + timedelta(days=1)
+
+
 def _valid(bar) -> bool:
     try:
         o, h, l, c = (float(getattr(bar, k)) for k in ('open','high','low','close'))
@@ -52,7 +60,7 @@ def inspect_pair(by_tf: dict, *, as_of: datetime | None = None, min_h1: int = 15
                 h1.append((opened, bar))
         for bar in raw_d1:
             opened = opened_utc(bar)
-            if (_valid(bar) and opened + timedelta(days=1) <= as_of
+            if (_valid(bar) and _d1_close(opened) <= as_of
                     and not market_hours.is_weekend_bar(opened.isoformat(), 'D1')):
                 d1.append((opened, bar))
     except (TypeError, ValueError, OverflowError):
@@ -77,7 +85,7 @@ def inspect_pair(by_tf: dict, *, as_of: datetime | None = None, min_h1: int = 15
         matched = [(stamp, row) for stamp, row in d1 if stamp.date() == prior_day]
         if not matched:
             # Distinguish a still-forming D1 from a missing vendor record.
-            vendor_due = datetime.combine(prior_day + timedelta(days=1), time.min, tzinfo=timezone.utc)
+            vendor_due = _d1_close(datetime.combine(prior_day, time.min, tzinfo=timezone.utc))
             status = ('VENDOR_D1_NOT_CLOSED_YET' if as_of < vendor_due
                       else 'VENDOR_D1_DATE_MISSING')
             return {'status': status,

@@ -91,6 +91,6 @@ def test_live_source_and_historical_policy_are_separate():
     history = (root/'patterns_history_sources.py').read_text(encoding='utf-8')
     assert '"timezone": "UTC"' in bot
     assert 'CACHE[(s, tf["key"])]' in bot  # direct transport into current memory cache
-    assert 'not definitely_closed_fx(ts)' in history  # only historical trade replay
+    assert 'not _closed_market_h1(ts)' in history  # only historical trade replay (Stage81: live closure calendar)
     assert 'ohlc_calendar_profiles' not in bot  # no effect on live entry path
     assert 'from ohlc_calendar_profiles' not in history

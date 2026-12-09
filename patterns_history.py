@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import sqlite3
+from contextlib import closing
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass, replace
@@ -190,7 +191,7 @@ def _archive_h1(symbol: str, *, limit: int = MAX_ARCHIVED_H1) -> list[Candle]:
     try:
         # Read-only DB so the Telegram request cannot alter live journal state.
         uri = path.resolve().as_uri() + '?mode=ro'
-        with sqlite3.connect(uri, uri=True, timeout=3) as db:
+        with closing(sqlite3.connect(uri, uri=True, timeout=3)) as db:
             rows = db.execute(
                 'SELECT opened_utc, open, high, low, close FROM candles '
                 'WHERE pair=? AND tf=? ORDER BY opened_utc DESC LIMIT ?',
@@ -615,7 +616,12 @@ def format_report(symbol: str, by_tf: dict, *, max_steps: int = REPLAY_MAX_STEPS
             # A raw source containing weekend rows or contested prices has
             # not passed independent provenance verification. Never publish
             # success percentages from that provisional retrospective subset.
-            provisional = bool(original_audit.weekend or archive_audit.weekend or conflicts)
+            # Stage81 (F81-2): Twelve Data quotes Forex through the weekend
+            # (checked 24.11.2026); those hours are excluded from the replay
+            # above, so they no longer veto the rate forever. Price conflicts
+            # between archive and cache still do.
+            provisional = (bool(conflicts) if getattr(cfg, 'STAGE81_REPLAY_LIVE_WEEKEND_VIEW', True)
+                           else bool(original_audit.weekend or archive_audit.weekend or conflicts))
             if len(resolved) >= MIN_HISTORY_FOR_RATE and not provisional:
                 lines.append(f"    +1 ATR раньше −0,75 ATR: {wins}/{len(resolved)} ({wins/len(resolved):.0%}) "
                              f"среди однозначно разрешённых; неоднозначно "

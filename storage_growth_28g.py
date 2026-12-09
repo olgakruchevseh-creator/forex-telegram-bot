@@ -47,8 +47,14 @@ def collect(root: Path, *, at: datetime | None = None, max_files: int = 60_000) 
         folders[:] = [n for n in folders if not (Path(directory)/n).is_symlink()]
         for n in files:
             f=Path(directory)/n
-            if f.is_symlink(): continue
-            totals[_category(n)] += f.stat().st_size
+            try:
+                if f.is_symlink(): continue
+                size = f.stat().st_size
+            except FileNotFoundError:
+                # Atomic writers (state.json.tmp, journal rotation) replace
+                # files while we walk; a vanished file is not a failure.
+                continue
+            totals[_category(n)] += size
             seen += 1
             if seen > max_files: raise ValueError('лимит файлов')
     return {'time_utc': at.astimezone(timezone.utc).isoformat(),

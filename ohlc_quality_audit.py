@@ -16,6 +16,7 @@ from pathlib import Path
 import sqlite3
 
 import config as cfg
+import market_hours
 from ohlc_history_journal import INTERVALS, db_default, iso
 
 _AUDITED_TFS = ("H1", "H4", "D1", "W1", "M15", "M5")
@@ -139,17 +140,79 @@ def _alignment(archive: dict, large_tf: str, small_tf: str,
             "caveat": "Сравнение готовых свечей; причина сдвига и время источника ещё не доказаны"}
 
 
+_COMPARISONS = (
+    # key, large TF, small TF, offsets (hours), last large bars compared
+    ("D1_vs_H1", "D1", "H1", tuple(range(-8, 9)), 21),
+    ("W1_vs_H1", "W1", "H1", tuple(range(-8, 9)), 4),
+    ("H4_vs_H1", "H4", "H1", (0,), 50),
+    ("H1_vs_M15", "H1", "M15", (0,), 90),
+    ("M15_vs_M5", "M15", "M5", (0,), 300),
+)
+
+
+def _weekend_bar(opened: datetime, tf: str) -> bool:
+    """Stage81: the live calendar (Fri 22:00 - Sun 21:00 UTC, D1 Sat/Sun labels).
+
+    The old weekday() >= 5 rule flagged the normal Sunday 21:00+ reopen every
+    week and missed the Friday 22:00-24:00 closure hours.
+    """
+    if not bool(getattr(cfg, "STAGE81_REPLAY_LIVE_WEEKEND_VIEW", True)):
+        return opened.weekday() >= 5
+    if tf == "D1":
+        return opened.weekday() in (5, 6)
+    if tf == "W1":
+        return False
+    # Only Friday evening .. Sunday can lie inside the closure.
+    return (opened.weekday() >= 4
+            and market_hours.inside_weekend_closure(opened, INTERVALS[tf][0]))
+
+
+def _load_windows(db: sqlite3.Connection, archive: dict) -> None:
+    """Stage81 (F81-1): read only the bars the MTF comparisons can touch.
+
+    The old audit loaded the whole SQLite table into memory every six hours
+    (about 660 MB peak for one year of the seven-pair, six-TF archive). Each
+    comparison uses the newest ``max_windows`` large bars and the small bars
+    inside their offset windows, so the result is identical.
+    """
+    def put(pair, tf, rows):
+        target = archive.setdefault((pair, tf), {})
+        for stamp, op, hi, lo, cl in rows:
+            try:
+                target[_parse_utc(stamp)] = (op, hi, lo, cl)
+            except (ValueError, TypeError, OverflowError):
+                continue
+
+    for _, large_tf, small_tf, offsets, max_windows in _COMPARISONS:
+        span = timedelta(minutes=INTERVALS[large_tf][0])
+        for pair in cfg.PAIRS:
+            large = db.execute(
+                "SELECT opened_utc,open,high,low,close FROM candles WHERE pair=? AND tf=? "
+                "ORDER BY opened_utc DESC LIMIT ?", (pair, large_tf, int(max_windows))).fetchall()
+            put(pair, large_tf, large)
+            labels = []
+            for row in large:
+                try:
+                    labels.append(_parse_utc(row[0]))
+                except (ValueError, TypeError, OverflowError):
+                    continue
+            if not labels:
+                continue
+            low = min(labels) + timedelta(hours=min(offsets))
+            high = max(labels) + timedelta(hours=max(offsets)) + span
+            put(pair, small_tf, db.execute(
+                "SELECT opened_utc,open,high,low,close FROM candles WHERE pair=? AND tf=? "
+                "AND opened_utc>=? AND opened_utc<?", (pair, small_tf, iso(low), iso(high))))
+
+
 def audit(db_path: Path | str | None = None, *, as_of: datetime | None = None) -> dict:
     """Read-only scan of an existing SQLite file; never creates a database."""
     file = Path(db_path or db_default()).resolve()
     if not file.is_file():
         raise FileNotFoundError(f"OHLC файл отсутствует: {file.name}")
-    with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True, timeout=5.0)) as db:
-        db.execute("PRAGMA query_only=ON")
-        rows = db.execute("SELECT pair,tf,opened_utc,open,high,low,close,source,first_seen_utc "
-                          "FROM candles ORDER BY pair,tf,opened_utc").fetchall()
 
     archive: dict[tuple[str, str], dict] = {}
+    h1_hours: dict[str, set] = {pair: set() for pair in cfg.PAIRS}
     sources = Counter()
     by_tf = Counter()
     weekend = Counter()
@@ -158,59 +221,62 @@ def audit(db_path: Path | str | None = None, *, as_of: datetime | None = None) -
     weekend_examples = []
     weekend_per_pair = Counter()
     bad_time = Counter()
-    for pair, tf, stamp, op, hi, lo, cl, source, first_seen in rows:
-        if pair not in cfg.PAIRS or tf not in _AUDITED_TFS:
-            continue
-        by_tf[tf] += 1
-        sources[str(source)] += 1
-        try:
-            opened = _parse_utc(stamp)
-            seen_at = _parse_utc(first_seen)
-        except (ValueError, TypeError, OverflowError):
-            bad_time[tf] += 1
-            continue
-        archive.setdefault((pair, tf), {})[opened] = (op, hi, lo, cl)
-        # Calendar anomaly, NOT proof of fictitious prices. Sunday can reopen.
-        if opened.weekday() >= 5:
-            weekend[tf] += 1
-            if hi > lo:
-                weekend_moving[tf] += 1
-            if tf == "H1" and weekend_per_pair[pair] < 2:
-                tick = 0.001 if pair.endswith("/JPY") else 0.00001
-                weekend_examples.append({"pair": pair, "opened_utc": iso(opened),
-                                         "range_quote_ticks": round((hi - lo) / tick, 3),
-                                         "source_label": str(source)})
-                weekend_per_pair[pair] += 1
-        # Delayed first capture proves hindsight/backfill, not when the bot knew it.
-        if seen_at > opened + timedelta(minutes=INTERVALS[tf][0] + 120):
-            seen_late[tf] += 1
+    total_rows = 0
+    with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True, timeout=5.0)) as db:
+        db.execute("PRAGMA query_only=ON")
+        # Stream the table: counters only, no OHLC kept for old rows.
+        for pair, tf, stamp, op, hi, lo, cl, source, first_seen in db.execute(
+                "SELECT pair,tf,opened_utc,open,high,low,close,source,first_seen_utc "
+                "FROM candles ORDER BY pair,tf,opened_utc"):
+            total_rows += 1
+            if pair not in cfg.PAIRS or tf not in _AUDITED_TFS:
+                continue
+            by_tf[tf] += 1
+            sources[str(source)] += 1
+            try:
+                opened = _parse_utc(stamp)
+                seen_at = _parse_utc(first_seen)
+            except (ValueError, TypeError, OverflowError):
+                bad_time[tf] += 1
+                continue
+            if tf == "H1":
+                h1_hours[pair].add(opened)
+            # Calendar anomaly, NOT proof of fictitious prices.
+            if _weekend_bar(opened, tf):
+                weekend[tf] += 1
+                if hi > lo:
+                    weekend_moving[tf] += 1
+                if tf == "H1" and weekend_per_pair[pair] < 2:
+                    tick = 0.001 if pair.endswith("/JPY") else 0.00001
+                    weekend_examples.append({"pair": pair, "opened_utc": iso(opened),
+                                             "range_quote_ticks": round((hi - lo) / tick, 3),
+                                             "source_label": str(source)})
+                    weekend_per_pair[pair] += 1
+            # Delayed first capture proves hindsight/backfill, not when the bot knew it.
+            if seen_at > opened + timedelta(minutes=INTERVALS[tf][0] + 120):
+                seen_late[tf] += 1
+        _load_windows(db, archive)
 
     matched = sum(by_tf.values())
     ambiguous = sum(count for src, count in sources.items()
                     if src in _AMBIGUOUS_SOURCES or "CACHE" in src.upper())
-    h1_stamps = [set(archive.get((pair, "H1"), {})) for pair in cfg.PAIRS]
+    h1_stamps = [h1_hours[pair] for pair in cfg.PAIRS]
     all_stamps = set().union(*h1_stamps)
     common = set.intersection(*h1_stamps) if h1_stamps else set()
     gaps = {}
     for pair in cfg.PAIRS:
-        hours = sorted(archive.get((pair, "H1"), {}))
+        hours = sorted(h1_hours[pair])
         gaps[pair] = sum((b - a) != timedelta(hours=1) for a, b in zip(hours, hours[1:]))
 
-    offsets = tuple(range(-8, 9))
-    comparisons = {
-        "D1_vs_H1": _alignment(archive, "D1", "H1", offsets, 21),
-        "W1_vs_H1": _alignment(archive, "W1", "H1", offsets, 4),
-        "H4_vs_H1": _alignment(archive, "H4", "H1", (0,), 50),
-        "H1_vs_M15": _alignment(archive, "H1", "M15", (0,), 90),
-        "M15_vs_M5": _alignment(archive, "M15", "M5", (0,), 300),
-    }
+    comparisons = {key: _alignment(archive, large, small, offsets, windows)
+                   for key, large, small, offsets, windows in _COMPARISONS}
     flags = []
     if any(weekend.get(tf, 0) for tf in ("H1", "M15", "M5")):
         flags.append("WEEKEND_INTRADAY_BARS_REQUIRE_SOURCE_CHECK")
     if any(comparisons[tf]["label_offset_hours_for_best_match"] not in (None, 0)
            for tf in ("D1_vs_H1", "W1_vs_H1")):
         flags.append("HIGH_TF_TIME_BASIS_DIFFERENCE")
-    if ambiguous or matched != len(rows):
+    if ambiguous or matched != total_rows:
         flags.append("SOURCE_PROVENANCE_NOT_VERIFIABLE")
     if seen_late["H1"]:
         flags.append("H1_FIRST_CAPTURE_AFTER_BAR_CLOSE")
@@ -230,7 +296,7 @@ def audit(db_path: Path | str | None = None, *, as_of: datetime | None = None) -
         "replay_quality_grade": "UNVERIFIED_NEEDS_SOURCE_AND_SESSION_CONFIRMATION",
         "independent_vendor_verification": False,
         "generated_utc": iso(as_of or datetime.now(timezone.utc)),
-        "counts": {"total_rows": len(rows), "analyzed_rows": matched,
+        "counts": {"total_rows": total_rows, "analyzed_rows": matched,
                    "by_tf": {tf: by_tf[tf] for tf in _AUDITED_TFS}},
         "source_provenance": {"labels": dict(sources), "ambiguous_rows": ambiguous,
                               "live_api_response_rows": sum(sources[x] for x in _DIRECT_API_SOURCES),

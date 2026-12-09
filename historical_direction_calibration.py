@@ -89,6 +89,14 @@ def read_basket(directory: Path) -> dict[str, dict[datetime, Candle]]:
                     candles[ts] = b
                 except (ValueError, TypeError, OverflowError) as exc:
                     raise ValueError(f"{pair}, строка {line}: {exc}") from exc
+        if getattr(cfg, "STAGE81_REPLAY_LIVE_WEEKEND_VIEW", True):
+            # Stage81 (F81-2): the live bot never sees vendor quotes inside
+            # the Fri 22:00 - Sun 21:00 UTC closure (bot.fetch_market drops
+            # them) and never scans there. A replay must use the same view,
+            # otherwise ~28% of its decision hours are weekend hours.
+            import market_hours
+            candles = {ts: bar for ts, bar in candles.items()
+                       if market_hours.is_trading_h1(ts.isoformat())}
         if len(candles) < 30:
             raise ValueError(f"{pair}: недостаточно H1 ({len(candles)}); требуется хотя бы 30")
         data[pair] = candles

@@ -22,7 +22,7 @@ import sqlite3
 
 import config as cfg
 from market_data_coherence import opened_utc
-from ohlc_history_journal import INTERVALS, db_default, iso
+from ohlc_history_journal import INTERVALS, closed_at, db_default, iso
 
 VERSION = "stage5-20261117-v1"
 FIELDS = ("open", "high", "low", "close")
@@ -41,7 +41,7 @@ def _valid_bar(bar, tf: str, now: datetime):
         stamp = opened_utc(bar)
         values = tuple(float(getattr(bar, key)) for key in FIELDS)
         op, hi, lo, cl = values
-        if (stamp + timedelta(minutes=INTERVALS[tf][0]) > now or
+        if (closed_at(stamp, tf) > now or
                 not all(math.isfinite(v) and v > 0 for v in values) or
                 hi < max(op, lo, cl) or lo > min(op, hi, cl)):
             return None
@@ -134,7 +134,7 @@ def _observe(market: dict, *, db_path: Path, now: datetime, tail: int):
                         "id": fingerprint, "pair": pair, "tf": tf,
                         "opened_utc": stamp,
                         "time_basis": "D1_W1_LOCAL_DATE_UNVERIFIED" if tf in ("D1", "W1") else "UTC_INTRADAY_ASSUMED",
-                        "closed_at_utc": iso(opened_utc(stamp) + timedelta(minutes=INTERVALS[tf][0])),
+                        "closed_at_utc": iso(closed_at(opened_utc(stamp), tf)),
                         "archive_first_seen_utc": first_seen,
                         "archive_transport_source": source_at_capture,
                         "observed_transport_source": path_source,

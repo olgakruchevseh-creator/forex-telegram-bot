@@ -11,8 +11,10 @@ from datetime import datetime, timezone
 import math
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 import statistics
 
+import config as cfg
 from analysis import Candle
 from patterns_history_integrity import audit_h1, H1Integrity, definitely_closed_fx
 
@@ -36,7 +38,7 @@ def archive_metadata(symbol: str, *, limit: int = MAX_META_ROWS) -> dict[datetim
         if not path.is_file():
             return {}
         uri = path.resolve().as_uri() + '?mode=ro'
-        with sqlite3.connect(uri, uri=True, timeout=3) as db:
+        with closing(sqlite3.connect(uri, uri=True, timeout=3)) as db:
             rows = db.execute(
                 'SELECT opened_utc, source, first_seen_utc, last_seen_utc '
                 'FROM candles WHERE pair=? AND tf=? ORDER BY opened_utc DESC LIMIT ?',
@@ -150,6 +152,21 @@ def report_lines(info: dict, live_audit: H1Integrity,
     return lines
 
 
+def _closed_market_h1(ts: datetime) -> bool:
+    """H1 the live bot never sees (Stage81, F81-2).
+
+    The conservative filter alone (Saturday, Sunday before 20:00) kept the
+    vendor's moving Friday 22:00/23:00 and Sunday 20:00 quotes in the replay:
+    the live view drops every H1 inside Fri 22:00 - Sun 21:00 UTC.
+    """
+    if definitely_closed_fx(ts):
+        return True
+    if getattr(cfg, 'STAGE81_REPLAY_LIVE_WEEKEND_VIEW', True):
+        import market_hours
+        return market_hours.inside_weekend_closure(ts, 60)
+    return False
+
+
 def _hard_issues(report: H1Integrity) -> bool:
     """Weekend-only contamination can be quarantined; corrupt grids cannot."""
     return any((report.invalid_time, report.off_grid, report.duplicate,
@@ -206,7 +223,7 @@ def choose_replay_h1(cache: list[Candle], archive: list[Candle],
     # Forex core trading observations. Do not repair, shift or interpolate.
     clean = [bar for bar in series
              if (ts := _time(bar.dt)) is not None
-             and ts not in conflicts and not definitely_closed_fx(ts)]
+             and ts not in conflicts and not _closed_market_h1(ts)]
     clean.sort(key=lambda b: _time(b.dt))
     if not clean:
         return [], 'НЕТ_НАДЁЖНОГО_ИСТОЧНИКА', len(series)

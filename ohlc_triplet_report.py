@@ -93,7 +93,7 @@ def _recent_capture(path: Path, pair: str, now: datetime, current: dict) -> dict
         db.execute('PRAGMA query_only=ON')
         for stamp, first, op, hi, lo, cl in db.execute(
             'SELECT opened_utc,first_seen_utc,open,high,low,close FROM candles '
-            'WHERE pair=? AND tf="H1" AND opened_utc>=? AND opened_utc<=? '
+            "WHERE pair=? AND tf='H1' AND opened_utc>=? AND opened_utc<=? "
             'ORDER BY opened_utc DESC LIMIT 150',
             (pair, start.strftime('%Y-%m-%dT%H:%M:%SZ'), now.strftime('%Y-%m-%dT%H:%M:%SZ'))):
             dt, seen = _utc(stamp), _utc(first)

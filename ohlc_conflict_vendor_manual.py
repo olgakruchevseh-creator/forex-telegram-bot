@@ -90,7 +90,11 @@ def check(*, pair: str, timestamps: list[str], db_path: Path,
     for item in doc['cases']:
         item=dict(item)
         item['checked_utc']=doc['requested_utc']
-        history[(item['pair'],item['tf'],item['archive_label_utc'])]=item
+        key=(item['pair'],item['tf'],item['archive_label_utc'])
+        # Re-insert at the end: the bounded tail keeps the NEWEST checks; an
+        # updated old hour used to keep its first position and was evicted.
+        history.pop(key,None)
+        history[key]=item
     merged={**doc,'cases':list(history.values())[-MAX_SAVED_CASES:],
             'last_batch_size':len(doc['cases']),
             'note':'Каждая запись — последняя повторная проверка часа; старые OHLC не переписаны.'}

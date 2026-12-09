@@ -281,8 +281,15 @@ def _archived_h1(rec: dict) -> list[Candle]:
     except (sqlite3.Error, OSError) as exc:
         log.warning("REPLAY_ARCHIVE_READ_UNAVAILABLE pair=%s error=%s", pair, type(exc).__name__)
         return []
-    return [Candle(stamp_utc, op, hi, lo, cl) for stamp_utc, op, hi, lo, cl in reversed(old)] + [
+    bars = [Candle(stamp_utc, op, hi, lo, cl) for stamp_utc, op, hi, lo, cl in reversed(old)] + [
         Candle(stamp_utc, op, hi, lo, cl) for stamp_utc, op, hi, lo, cl in new]
+    if getattr(cfg, "STAGE81_REPLAY_LIVE_WEEKEND_VIEW", True):
+        # Stage81 (F81-2): the archive keeps vendor weekend quotes; the live
+        # H1 (first evaluation path) never has them. A Friday-evening signal
+        # must not get an "8H outcome" from Fri 22:00/23:00 weekend quotes.
+        import market_hours
+        bars = market_hours.drop_weekend_bars(bars, "H1")
+    return bars
 
 
 def update(market:dict)->int:

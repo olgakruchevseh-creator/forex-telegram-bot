@@ -19,7 +19,8 @@ from pathlib import Path
 from statistics import mean
 
 import config as cfg
-from analysis import Candle, atr, build_stack
+from analysis import Candle, atr, bar_close_utc, build_stack
+import market_hours
 from historical_direction_calibration import read_basket, _outcome, _same_local_day
 from market_data_coherence import opened_utc
 import echo_projection
@@ -32,6 +33,29 @@ TF_FILES = ('H4', 'D1', 'W1', 'M15', 'M5')
 HORIZONS = (1, 2, 4, 8)
 TRAIN_RATIO = .70
 PURGE_H1 = max(HORIZONS)
+
+
+def _service_close(opened: datetime, minutes: int) -> datetime:
+    """C79-2 (Stage81): the live close rule (D1 = 20:00 UTC of its label day)."""
+    if getattr(cfg, 'STAGE81_SERVICE_D1_CLOSE_20UTC', True):
+        return bar_close_utc(opened, minutes)
+    return opened + timedelta(minutes=minutes)
+
+
+def _live_weekend_view() -> bool:
+    return bool(getattr(cfg, 'STAGE81_REPLAY_LIVE_WEEKEND_VIEW', True))
+
+
+def _trading_step(a: datetime, b: datetime) -> bool:
+    """Consecutive H1 opens, or a gap that is exactly the weekend closure."""
+    gap = b - a
+    if gap == timedelta(hours=1):
+        return True
+    if not _live_weekend_view() or gap <= timedelta(hours=1):
+        return False
+    missing = gap - timedelta(hours=1)
+    return abs(market_hours.closure_minutes_between(a + timedelta(hours=1), b)
+               - missing.total_seconds() / 60.0) < 1e-6
 
 
 def _load_optional(directory: Path, pair: str, tf: str) -> dict[datetime, Candle] | None:
@@ -49,7 +73,7 @@ def _load_optional(directory: Path, pair: str, tf: str) -> dict[datetime, Candle
                 t = opened_utc(row['datetime'])
                 if t.minute % (minutes if minutes < 60 else 60) or t.second or t.microsecond:
                     raise ValueError('неровная временная метка свечи')
-                if t + timedelta(minutes=minutes) > datetime.now(timezone.utc):
+                if _service_close(t, minutes) > datetime.now(timezone.utc):
                     raise ValueError('незакрытая или будущая свеча')
                 values = [float(row[key]) for key in ('open','high','low','close')]
                 op, hi, lo, cl = values
@@ -57,6 +81,9 @@ def _load_optional(directory: Path, pair: str, tf: str) -> dict[datetime, Candle
                     raise ValueError('некорректные OHLC')
                 if t in result:
                     raise ValueError('дубликат временной метки')
+                if _live_weekend_view() and market_hours.is_weekend_bar(t.isoformat(), tf):
+                    # Stage81 (F81-2): the live view drops vendor weekend quotes.
+                    continue
                 result[t] = Candle(t.strftime('%Y-%m-%d %H:%M:%S'), *values)
             except (ValueError, TypeError, OverflowError) as exc:
                 raise ValueError(f'{filename.name}:{number}: {exc}') from exc
@@ -82,8 +109,14 @@ def snapshot(tf_index: dict, decision_close: datetime, *, max_h1: int = 250) -> 
     """
     out = {}
     for tf, (stamps, candles) in tf_index.items():
-        period = timedelta(minutes=MINUTES[tf])
-        end = bisect_right(stamps, decision_close - period)
+        if MINUTES[tf] == 1440 and getattr(cfg, 'STAGE81_SERVICE_D1_CLOSE_20UTC', True):
+            # C79-2: a D1 labelled X is final at 20:00 UTC of X, as in live.
+            end = 0
+            while end < len(stamps) and _service_close(stamps[end], 1440) <= decision_close:
+                end += 1
+        else:
+            period = timedelta(minutes=MINUTES[tf])
+            end = bisect_right(stamps, decision_close - period)
         limit = max_h1 if tf == 'H1' else next((x['candles'] for x in cfg.TIMEFRAMES if x['key'] == tf), 250)
         values = [candles[t] for t in stamps[max(0, end-limit):end]]
         if values:
@@ -162,7 +195,7 @@ def _future_rows(stamps: list[datetime], candles: dict, at: datetime, horizon: i
         return None
     i = bisect_right(stamps, at)
     prefix_stamps = stamps[max(0, i-15):i]
-    if len(prefix_stamps) < 15 or any((b-a) != timedelta(hours=1) for a, b in zip(prefix_stamps, prefix_stamps[1:])):
+    if len(prefix_stamps) < 15 or any(not _trading_step(a, b) for a, b in zip(prefix_stamps, prefix_stamps[1:])):
         return None
     return [candles[t] for t in prefix_stamps + future_stamps]
 
@@ -250,6 +283,8 @@ def evaluate(directory: Path, *, step: int = 12, max_points: int = 24,
         stamp = timeline[i]
         phase = 'train' if stamp < train_limit else 'test' if stamp >= test_start else None
         if phase is None: continue
+        if _live_weekend_view() and not market_hours.is_trading_h1(stamp.isoformat()):
+            continue  # Stage81: the live bot never scans inside the weekend closure
         decision_close = stamp + timedelta(hours=1)
         for pair in cfg.PAIRS:
             if stamp not in basket[pair]: continue

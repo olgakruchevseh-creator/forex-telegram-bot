@@ -17,7 +17,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
-from ohlc_history_journal import INTERVALS, db_default, iso
+from ohlc_history_journal import INTERVALS, closed_at, db_default, iso
 
 VERSION = "stage4-20261117-v1"
 _URL = "https://api.twelvedata.com/time_series"
@@ -139,7 +139,7 @@ def audit_once(*, db_path: Path, session, api_key: str, now: datetime | None = N
         stored = _load_archived(db_path, pair, tf, opened)
         if stored is None:
             item["status"] = "ARCHIVE_BAR_MISSING"
-        elif stamp + timedelta(minutes=INTERVALS[tf][0]) > now:
+        elif closed_at(stamp, tf) > now:
             item["status"] = "BAR_NOT_YET_CLOSED"
         else:
             response, failure = _fetch_sample(session, pair, tf, stamp, api_key)

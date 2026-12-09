@@ -32,7 +32,7 @@ def preview(path: Path, *, days: int = 30) -> dict:
     try:
         with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=3)) as db:
             rows = db.execute('SELECT pair,tf,MIN(opened_utc) FROM candles '
-                              'WHERE tf IN ("H1","D1","W1") '
+                              "WHERE tf IN ('H1','D1','W1') "
                               'GROUP BY pair,tf').fetchall()
     except (OSError, sqlite3.Error, ValueError):
         return {'state':'НЕТ_СХЕМЫ'}

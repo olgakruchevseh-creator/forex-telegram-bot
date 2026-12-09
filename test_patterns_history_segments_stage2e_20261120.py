@@ -7,6 +7,7 @@ from patterns import Pattern
 from patterns_history_integrity import audit_h1, definitely_closed_fx
 from patterns_history_sources import overlap_diagnostics, choose_replay_h1, report_lines
 import patterns_history as ph
+import config as cfg
 
 UTC = timezone.utc
 START = datetime(2026, 11, 5, 13, tzinfo=UTC)
@@ -22,7 +23,8 @@ def hours(start=START, count=358):
     return [bar(start + timedelta(hours=i), i) for i in range(count)]
 
 
-def test_358_hour_user_shaped_calendar_recovered_without_weekend_or_conflict():
+def test_358_hour_user_shaped_calendar_recovered_without_weekend_or_conflict(monkeypatch):
+    monkeypatch.setattr(cfg, 'STAGE81_REPLAY_LIVE_WEEKEND_VIEW', False)  # legacy view; Stage81 → test_stage81_round24
     archive = hours()
     cache = archive[-249:].copy()
     # Precisely 25 midweek overlaps disagree (the originals remain untouched).
@@ -91,6 +93,7 @@ def test_no_claim_of_vendor_origin_from_transport_source_labels():
 
 
 def test_clean_fragment_report_does_not_publish_historical_win_rate(monkeypatch):
+    monkeypatch.setattr(cfg, 'STAGE81_REPLAY_LIVE_WEEKEND_VIEW', False)  # legacy view; Stage81 → test_stage81_round24
     archive = hours()
     cache = archive[-249:]
     monkeypatch.setattr(ph, '_archive_h1', lambda symbol, limit=12000: archive)

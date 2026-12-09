@@ -90,7 +90,8 @@ def test_disbalance_raw_detector_is_real_module_not_fabricated_signal():
     assert candidate.impulse_atr > 1.25
 
 
-def test_insufficient_real_archive_reports_insufficient_not_fake_calibration(tmp_path):
+def test_insufficient_real_archive_reports_insufficient_not_fake_calibration(tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg, 'STAGE81_REPLAY_LIVE_WEEKEND_VIEW', False)  # legacy view; Stage81 → test_stage81_round24
     start=datetime(2026,11,1,0,tzinfo=timezone.utc)
     # Seven legitimate CSV shapes, no fabricated success or quality statistics.
     for pair in cfg.PAIRS:
