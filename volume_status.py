@@ -108,8 +108,17 @@ def report_ru(root: Path | None = None) -> str:
     # несжатая история остается на Volume после атомарной ротации.
     from journal_storage import MANAGED_NAMES, archive_files
     archived = [f for name in MANAGED_NAMES for f in archive_files(Path(target) / name)]
-    archive_bytes = sum(p.stat().st_size for p in archived)
-    legacy = [p for p in archived if p.suffix == '.jsonl' and p.stat().st_size > 128_000_000]
+    # Stage80 (F80-3): a part rotated/compressed between listing and stat()
+    # raised FileNotFoundError and the whole /storage reply failed.
+    sizes = {}
+    for p in archived:
+        try:
+            sizes[p] = p.stat().st_size
+        except OSError:
+            continue
+    archived = list(sizes)
+    archive_bytes = sum(sizes.values())
+    legacy = [p for p in archived if p.suffix == '.jsonl' and sizes[p] > 128_000_000]
     if archived:
         lines.append(f"Этап 27D · части журналов: {len(archived)} · {_readable_size(archive_bytes)}; "
                      f"несжатых крупных: {len(legacy)}")
@@ -123,7 +132,13 @@ def report_ru(root: Path | None = None) -> str:
     except Exception:
         lines.append('27E · статус внешней копии недоступен; удаление запрещено')
     rotations = list(Path(target).glob("unified_signal_decisions.*.jsonl"))
-    rotated_bytes = sum(p.stat().st_size for p in rotations if p.is_file() and not p.is_symlink())
+    rotated_bytes = 0
+    for p in rotations:
+        try:
+            if p.is_file() and not p.is_symlink():
+                rotated_bytes += p.stat().st_size
+        except OSError:
+            continue
     lines.append(f"Ротации unified_signal_decisions: {len(rotations)} файлов · {_readable_size(rotated_bytes)}")
     lines.append("Самые большие файлы:")
     for size, path in data["top"]:

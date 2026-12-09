@@ -27,6 +27,32 @@ def _read_jsonl(path, limit=12000):
         except Exception: pass
     return out
 
+def _parse_utc(raw):
+    try:
+        d=datetime.fromisoformat(str(raw).strip().replace('Z','+00:00').replace(' ','T'))
+    except (TypeError,ValueError):
+        return None
+    return d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d.astimezone(timezone.utc)
+
+_EPOCH=datetime(1970,1,1,tzinfo=timezone.utc)
+
+def _chrono(rows):
+    """Stage80 (F80-1): order outcomes by the DECISION time, not by when replay
+    evaluated them. Archive sweeps (every 6 h) evaluate old SENT decisions days
+    later, and their evaluated_utc put them at the end of every OOS window,
+    embargo block and structural-break chunk. Legacy rows without
+    observed_h1_dt keep their evaluated_utc."""
+    if not getattr(cfg,'STAGE80_ROBUST_DECISION_ORDER',True):
+        return sorted(rows,key=lambda r:str(r.get('evaluated_utc') or ''))
+    def key(r):
+        ev=_parse_utc(r.get('evaluated_utc')) or _EPOCH
+        return (_parse_utc(r.get('observed_h1_dt')) or ev, ev)
+    return sorted(rows,key=key)
+
+def _sent_rows(rows):
+    sent=[r for r in rows if r.get('status')=='SENT']
+    return _chrono(sent) if getattr(cfg,'STAGE80_ROBUST_DECISION_ORDER',True) else sent
+
 def _save(obj):
     p=_output(); p.parent.mkdir(parents=True,exist_ok=True); t=p.with_suffix('.tmp')
     t.write_text(json.dumps(obj,ensure_ascii=False,indent=2),encoding='utf-8'); t.replace(p)
@@ -69,7 +95,7 @@ def _metrics(rows):
 
 def _rolling_oos(rows, train_min=20, test_size=10):
     """Parameter-free rolling OOS stability check; no optimization, no leakage."""
-    ordered=sorted(rows,key=lambda r:str(r.get('evaluated_utc') or ''))
+    ordered=_chrono(rows)
     if len(ordered)<train_min+test_size: return {'status':'INSUFFICIENT_DATA','n':len(ordered),'windows':[]}
     windows=[]
     start=train_min
@@ -101,7 +127,7 @@ def _groups(rows, key):
     return {k:_metrics(v) for k,v in sorted(g.items())}
 
 def build(rows):
-    sent=[r for r in rows if r.get('status')=='SENT']
+    sent=_sent_rows(rows)
     iterations=int(getattr(cfg,'ROBUSTNESS_MONTE_CARLO_ITERATIONS',1000))
     return {'schema':1,'mode':'OBSERVE_ONLY','updated_utc':datetime.now(timezone.utc).isoformat(timespec='seconds'),
       'metric_note':'Proxy metrics use 3h MFE_ATR - MAE_ATR, not broker P&L. No fees/slippage are invented without fill data.',
@@ -179,7 +205,7 @@ def _cost_stress(rows, costs=(0.02,0.05,0.10,0.15)):
     return {'status':'OK','n':len(xs),'scenarios':scenarios}
 
 def _dual_oos(rows, min_total=30):
-    ordered=sorted(rows,key=lambda r:str(r.get('evaluated_utc') or ''))
+    ordered=_chrono(rows)
     n=len(ordered)
     if n<min_total:return {'status':'INSUFFICIENT_DATA','n':n}
     cut1=max(1,int(n*.60)); cut2=max(cut1+1,int(n*.80))
@@ -223,7 +249,7 @@ def _minimum_track_record(rows, confidence=0.95, benchmark=0.0):
 
 def _embargoed_blocks(rows, blocks=5, embargo=1):
     """Leakage-resistant descriptive OOS blocks with a gap around boundaries."""
-    ordered=sorted(rows,key=lambda r:str(r.get('evaluated_utc') or ''))
+    ordered=_chrono(rows)
     n=len(ordered)
     if n<max(20,blocks*4):return {'status':'INSUFFICIENT_DATA','n':n}
     size=max(1,n//blocks); out=[]
@@ -253,7 +279,7 @@ def _quality_groups(rows,key):
 
 _original_build=build
 def build(rows):
-    report=_original_build(rows); sent=[r for r in rows if r.get('status')=='SENT']
+    report=_original_build(rows); sent=_sent_rows(rows)
     report['schema']=2
     report['cost_stress']=_cost_stress(sent)
     report['dual_oos']=_dual_oos(sent)
@@ -278,7 +304,7 @@ def build(rows):
     try:
         import edge_drift_guard
         import research_edge_audit
-        ordered=sorted(sent,key=lambda r:str(r.get('evaluated_utc') or ''))
+        ordered=_chrono(sent)
         report['edge_health_overall']=edge_drift_guard.edge_health(_proxy_values(ordered))
         by_source=defaultdict(list)
         for row in ordered:

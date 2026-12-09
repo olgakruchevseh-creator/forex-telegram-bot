@@ -109,8 +109,32 @@ def correlated_voting(journal):
     return {'n':total,'decisions_with_correlated_votes':dup,'rate':round(dup/total,3) if total else 0.0,
             'repeated_families':dict(sorted(families.items(),key=lambda x:-x[1]))}
 
+def _decision_time(r):
+    for key in ('observed_h1_dt','evaluated_utc'):
+        try:
+            d=datetime.fromisoformat(str(r.get(key) or '').strip().replace('Z','+00:00').replace(' ','T'))
+        except ValueError:
+            continue
+        return d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d.astimezone(timezone.utc)
+    return datetime(1970,1,1,tzinfo=timezone.utc)
+
+
+def _validation_rows(rows):
+    """Stage80 (F80-2): post-trade validation = SENT decisions only, in decision order.
+
+    decision_replay.jsonl also holds BLOCKED/ALLOWED candidates (never sent).
+    They were mixed into success rate by source, confidence calibration and
+    walk-forward folds, so a module whose candidates are mostly blocked was
+    judged on trades it never made. Walk-forward folds were cut in evaluation
+    order; archive sweeps evaluate old decisions days later.
+    """
+    if not getattr(cfg,'STAGE80_VALIDATION_SENT_ONLY',True):
+        return rows
+    return sorted((r for r in rows if r.get('status')=='SENT'), key=_decision_time)
+
+
 def build():
-    rows=_load_jsonl('decision_replay.jsonl'); journal=_load_jsonl('decision_journal.jsonl', fields=('confirmation_families',))
+    rows=_validation_rows(_load_jsonl('decision_replay.jsonl')); journal=_load_jsonl('decision_journal.jsonl', fields=('confirmation_families',))
     return {'schema':1,'mode':'OBSERVE_ONLY','updated_utc':datetime.now(timezone.utc).isoformat(timespec='seconds'),
             'trade_effect':False,'threshold_effect':False,'telegram_effect':False,
             'calibration_reliability':calibration_reliability(rows),'signal_attribution':attribution(rows),
