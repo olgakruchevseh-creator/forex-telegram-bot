@@ -456,3 +456,357 @@ def ack_digest(ids: list[str], *, path: Path | None = None, sent: bool = True) -
                              (_stamp(_now()), event_id))
             else:
                 conn.execute("UPDATE watch_events SET claimed_until='' WHERE id=? AND sent_at=''", (event_id,))
+
+
+# ── Stage91 · отдельная карточка Levels на каждую пару + картинка + направление ──
+# Только отображение и доставка. Логика касаний/пробоев выше не меняется;
+# лизинг и ACK по исходным event ID те же, что у общего дайджеста.
+
+_KIND_RU = {"support": "поддержка", "resistance": "сопротивление", "current": "текущая зона"}
+
+
+def event_direction(kind: str, event: str, title: str = "") -> tuple[int, str]:
+    """What a watch event means for the next move: (vote, short Russian reading).
+
+    vote > 0 → upward (ЛОНГ), < 0 → downward (ШОРТ), 0 → no side. Weights:
+    a touch or wick is only a test (±1), a confirmed break / failed break /
+    new role is structural (±2). The current zone Z1 never gets a side.
+    """
+    up = kind == "support"   # side that a HOLD of this zone favours
+    sign = 1 if up else -1
+    if kind == "current":
+        return 0, "цена в текущей зоне — направление покажет выход из неё"
+    if event in ("touch1", "touch2"):
+        return sign, ("цена у поддержки: ждём отскок вверх" if up else "цена у сопротивления: ждём отбой вниз")
+    if event in ("wick", "false_wick"):
+        return sign, ("прокол вниз не удержался — покупатели защищают уровень" if up
+                      else "прокол вверх не удержался — продавцы защищают уровень")
+    if event == "break":
+        return -2 * sign, ("поддержка пробита вниз: две H1 закрылись ниже" if up
+                           else "сопротивление пробито вверх: две H1 закрылись выше")
+    if event == "hold":
+        return -sign, ("цена держится ниже поддержки" if up else "цена держится выше сопротивления")
+    if event == "false_break":
+        return 2 * sign, ("ложный пробой вниз: цена вернулась" if up else "ложный пробой вверх: цена вернулась")
+    if event == "hold_end":
+        if "в зону" in (title or ""):
+            return 0, "цена вернулась в зону: давление ослабло, сторона не выбрана"
+        return sign, ("цена вернулась выше поддержки" if up else "цена вернулась ниже сопротивления")
+    if event == "role":
+        return -2 * sign, ("бывшая поддержка стала сопротивлением" if up
+                           else "бывшее сопротивление стало поддержкой")
+    if event == "failed_break":
+        return sign, ("пробой вниз отменён: цена снова выше зоны" if up
+                      else "пробой вверх отменён: цена снова ниже зоны")
+    return 0, ""
+
+
+def _h1_bias(by_tf: dict) -> int:
+    try:
+        from analysis import analyze_tf
+        bars = closed_candles((by_tf or {}).get("H1") or [], 60)
+        view = analyze_tf("H1", "Час", bars[-200:])
+        return int(view.bias) if view else 0
+    except Exception:
+        log.exception("STAGE91_H1_BIAS_FAILED")
+        return 0
+
+
+def _pips(symbol: str, delta: float) -> float:
+    return delta / (0.01 if "JPY" in symbol else 0.0001)
+
+
+def pair_outlook(symbol: str, events: list[dict], zones: list[dict], by_tf: dict) -> dict:
+    """Recalculated next direction for one pair after this H1.
+
+    score = sum of event votes + H1 structure bias (±1). The target is the
+    next published zone in that direction; the invalidation is the far edge
+    of the zone price is in, else of the nearest zone on the opposite side.
+    Without a side: «выше X → ЛОНГ, ниже Y → ШОРТ».
+    """
+    bars = closed_candles((by_tf or {}).get("H1") or [], 60)
+    price = float(bars[-1].close) if bars else None
+    votes = sum(int(e.get("vote", 0)) for e in events)
+    bias = _h1_bias(by_tf)
+    score = votes + bias
+    side = "LONG" if score > 0 else ("SHORT" if score < 0 else None)
+    out = {"price": price, "votes": votes, "h1_bias": bias, "score": score, "side": side,
+           "target": None, "invalid": None, "above": None, "below": None,
+           "break_up": None, "break_down": None}
+    if price is None:
+        return out
+    above = sorted((z for z in zones if z["low"] > price), key=lambda z: z["low"])
+    below = sorted((z for z in zones if z["high"] < price), key=lambda z: -z["high"])
+    inside = [z for z in zones if z["low"] <= price <= z["high"]]
+    out["above"] = above[0] if above else None
+    out["below"] = below[0] if below else None
+    if side == "LONG":
+        out["target"] = above[0] if above else None
+        ref = inside[0] if inside else (below[0] if below else None)
+        out["invalid"] = ref["low"] if ref else None
+    elif side == "SHORT":
+        out["target"] = below[0] if below else None
+        ref = inside[0] if inside else (above[0] if above else None)
+        out["invalid"] = ref["high"] if ref else None
+    else:
+        ref = inside[0] if inside else None
+        out["break_up"] = ref["high"] if ref else (above[0]["low"] if above else None)
+        out["break_down"] = ref["low"] if ref else (below[0]["high"] if below else None)
+    return out
+
+
+def _lower_first(text: str) -> str:
+    text = str(text or "")
+    return text[:1].lower() + text[1:] if text[1:2].islower() else text
+
+
+def format_pair_card(symbol: str, h1_open: datetime, events: list[dict], outlook: dict,
+                     published: str = "") -> str:
+    price = levels.fmt_price
+    closed = h1_open + timedelta(hours=1)
+    try:
+        from zoneinfo import ZoneInfo
+        local = closed.astimezone(ZoneInfo(getattr(cfg, "LOCAL_TZ_NAME", "Europe/Amsterdam")))
+        when = f"{local:%d.%m %H:%M} Амстердам"
+    except Exception:
+        when = f"{closed:%d.%m %H:%M} UTC"
+    side = outlook.get("side")
+    head_icon = "🟢" if side == "LONG" else ("🔴" if side == "SHORT" else "🟡")
+    side_ru = "ЛОНГ" if side == "LONG" else ("ШОРТ" if side == "SHORT" else "НЕЙТРАЛЬНО")
+    lines = [f"📍 LEVELS · {symbol} · {head_icon} {side_ru}", f"Закрытая H1: {when}"]
+    if outlook.get("price") is not None:
+        lines.append(f"Цена: {price(symbol, outlook['price'])}")
+    lines.append("")
+    for e in events:
+        icon = "🟢" if e["vote"] > 0 else ("🔴" if e["vote"] < 0 else "🟡")
+        lines.append(f"{icon} {e['label']} {_KIND_RU.get(e['kind'], e['kind'])} "
+                     f"{price(symbol, e['low'])}–{price(symbol, e['high'])}: {_lower_first(e['title'])}")
+        if e.get("reading"):
+            lines.append(f"→ {e['reading']}")
+    lines.append("")
+    p = outlook.get("price")
+    if side in ("LONG", "SHORT"):
+        word = "вверх" if side == "LONG" else "вниз"
+        lines.append(f"Направление дальше: {head_icon} {side_ru} ({word})")
+        target = outlook.get("target")
+        if target and p is not None:
+            edge = target["low"] if side == "LONG" else target["high"]
+            lines.append(f"Цель: {target['label']} {price(symbol, edge)} ({abs(_pips(symbol, edge - p)):.0f} п.)")
+        else:
+            lines.append("Цель: следующей зоны брифинга в эту сторону нет")
+        if outlook.get("invalid") is not None:
+            lim = "ниже" if side == "LONG" else "выше"
+            lines.append(f"Отмена: закрытие H1 {lim} {price(symbol, outlook['invalid'])}")
+    else:
+        lines.append("Направление дальше: 🟡 НЕЙТРАЛЬНО · сигналы уравновешены")
+        up, down = outlook.get("break_up"), outlook.get("break_down")
+        cond = []
+        if up is not None:
+            cond.append(f"закрытие H1 выше {price(symbol, up)} → 🟢 ЛОНГ")
+        if down is not None:
+            cond.append(f"ниже {price(symbol, down)} → 🔴 ШОРТ")
+        if cond:
+            lines.append("Ждём: " + "; ".join(cond))
+    h1_word = {1: "вверх", -1: "вниз"}.get(outlook.get("h1_bias"), "без направления")
+    lines.append(f"Расчёт: события уровней {outlook.get('votes', 0):+d} · структура H1 {h1_word}")
+    if published:
+        lines.append(f"Зоны из брифинга {published}")
+    lines.append("Наблюдение по уровням брифинга, не торговый сигнал.")
+    return "\n".join(lines)
+
+
+def _card_fonts():
+    from PIL import ImageFont
+    path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    try:
+        return ImageFont.truetype(path, 22), ImageFont.truetype(path, 16)
+    except OSError:
+        try:
+            return ImageFont.load_default(size=22), ImageFont.load_default(size=16)
+        except TypeError:  # Pillow < 10.1
+            default = ImageFont.load_default()
+            return default, default
+
+
+def render_pair_card(symbol: str, by_tf: dict, zones: list[dict], events: list[dict],
+                     outlook: dict, h1_open: datetime):
+    """H1 picture: frozen briefing zones, the event candle, the next-move arrow."""
+    import io
+    from PIL import Image, ImageDraw
+    bars = closed_candles((by_tf or {}).get("H1") or [], 60)[-48:]
+    if len(bars) < 8:
+        return None
+    width, height = 1100, 680
+    img = Image.new("RGB", (width, height), "#10131d")
+    draw = ImageDraw.Draw(img, "RGBA")
+    font, small = _card_fonts()
+    left, right, top, bottom = 70, 930, 70, 600
+    future = 15  # room for the zone tags and the next-move arrow, right of the last candle
+    total = len(bars) + future
+    side = outlook.get("side")
+    p = float(bars[-1].close)
+    prices = [v for b in bars for v in (b.low, b.high)]
+    for z in zones:
+        if z["low"] < max(prices) * 1.03 and z["high"] > min(prices) * 0.97:
+            prices += [z["low"], z["high"]]
+    target = outlook.get("target")
+    goal = None
+    if side in ("LONG", "SHORT"):
+        av = float(atr(bars, 14) or p * .001)
+        goal = (target["low"] if side == "LONG" else target["high"]) if target else p + (1 if side == "LONG" else -1) * 1.5 * av
+        prices.append(goal)
+    lo, hi = min(prices), max(prices)
+    pad = (hi - lo) * .07 or p * .001
+    lo, hi = lo - pad, hi + pad
+    x_at = lambda i: left + i / max(1, total - 1) * (right - left)
+    y_at = lambda v: bottom - (v - lo) / max(1e-12, hi - lo) * (bottom - top)
+    price = levels.fmt_price
+    for r in range(6):
+        y = top + r * (bottom - top) / 5
+        draw.line((left, y, right, y), fill="#293143")
+        draw.text((right + 10, y - 9), price(symbol, hi - r * (hi - lo) / 5), fill="#9aa4b5", font=small)
+    colors = {"support": "#42e889", "resistance": "#ff6575", "current": "#ffd35d"}
+    hit = {e["watch_id"] for e in events}
+    tags = []
+    for z in zones:
+        if z["high"] < lo or z["low"] > hi:
+            continue
+        c = colors.get(z["kind"], "#9aa4b5")
+        y1, y2 = y_at(z["high"]), y_at(z["low"])
+        draw.rectangle((left, y1, right, y2), fill=c + ("38" if z["id"] in hit else "1a"))
+        w = 3 if z["id"] in hit else 1
+        draw.line((left, y1, right, y1), fill=c, width=w)
+        draw.line((left, y2, right, y2), fill=c, width=w)
+        ty = max(top, min(bottom - 24, (y1 + y2) / 2 - 11))
+        for prior in tags:
+            if abs(ty - prior) < 26:
+                ty = prior + 26
+        tags.append(ty)
+        draw.rounded_rectangle((right - 168, ty, right - 4, ty + 23), radius=6, fill="#161b27ee", outline=c, width=2)
+        draw.text((right - 161, ty + 2), f"{z['label']} {price(symbol, (z['low'] + z['high']) / 2)}", fill=c, font=small)
+    cw = max(4, int((right - left) / total * .55))
+    event_idx = None
+    for i, b in enumerate(bars):
+        x = x_at(i)
+        c = "#37d67a" if b.close >= b.open else "#ff5c6c"
+        draw.line((x, y_at(b.high), x, y_at(b.low)), fill=c, width=2)
+        ya, yb = y_at(b.open), y_at(b.close)
+        draw.rectangle((x - cw / 2, min(ya, yb), x + cw / 2, max(ya, yb) + 1), fill=c)
+        if _parse_dt(b.dt) == h1_open:
+            event_idx = i
+    if event_idx is not None:
+        x = x_at(event_idx)
+        draw.rectangle((x - cw, top, x + cw, bottom), outline="#ffffff99", width=2)
+        draw.text((max(left, x - 60), bottom + 6), "событие H1", fill="#ffffff", font=small)
+    now_x = x_at(len(bars) - 1)
+    draw.line((now_x, top, now_x, bottom), fill="#707b8d", width=1)
+    draw.line((left, y_at(p), right, y_at(p)), fill="#cbd3df88", width=1)
+    if goal is not None:
+        ac = "#42e889" if side == "LONG" else "#ff6575"
+        a = (now_x, y_at(p)); b = (x_at(len(bars) - 1 + 5), y_at(goal))
+        draw.line((a[0], a[1], b[0], b[1]), fill=ac, width=5)
+        dy = 14 if side == "LONG" else -14
+        draw.polygon([(b[0], b[1]), (b[0] - 12, b[1] + dy), (b[0] + 12, b[1] + dy)], fill=ac)
+        if outlook.get("invalid") is not None and lo <= outlook["invalid"] <= hi:
+            yi = y_at(outlook["invalid"])
+            x = now_x
+            while x < right:
+                draw.line((x, yi, min(right, x + 10), yi), fill="#ffffffaa", width=2)
+                x += 16
+            draw.text((now_x + 6, yi + (6 if side == "LONG" else -24)), f"отмена {price(symbol, outlook['invalid'])}",
+                      fill="#ffffff", font=small)
+    if side not in ("LONG", "SHORT"):
+        for key, word, col, dy in (("break_up", "выше → ЛОНГ ↑", "#42e889", -24), ("break_down", "ниже → ШОРТ ↓", "#ff6575", 6)):
+            lvl = outlook.get(key)
+            if lvl is None or not (lo <= lvl <= hi):
+                continue
+            yl = y_at(lvl)
+            x = now_x
+            while x < x_at(len(bars) - 1 + 6):
+                draw.line((x, yl, x + 8, yl), fill=col, width=3)
+                x += 14
+            draw.text((now_x + 6, yl + dy), word, fill=col, font=small)
+    side_ru = "ЛОНГ ↑" if side == "LONG" else ("ШОРТ ↓" if side == "SHORT" else "НЕЙТРАЛЬНО")
+    sc = "#42e889" if side == "LONG" else ("#ff6575" if side == "SHORT" else "#ffd35d")
+    draw.text((left, 22), f"{symbol} · LEVELS · H1", fill="#f1f5fb", font=font)
+    tw = int(draw.textlength(side_ru, font=font)) + 26
+    draw.rounded_rectangle((width - 20 - tw, 16, width - 20, 52), radius=9, fill="#161b27", outline=sc, width=3)
+    draw.text((width - 20 - tw + 13, 21), side_ru, fill=sc, font=font)
+    draw.text((left, height - 32), "Зоны зафиксированы при брифинге · наблюдение, не торговый сигнал", fill="#9aa4b5", font=small)
+    out = io.BytesIO(); out.name = f"levels_{symbol.replace('/', '')}.png"
+    img.save(out, format="PNG", optimize=True); out.seek(0)
+    return out
+
+
+def claim_pair_cards(market: dict | None = None, *, path: Path | None = None,
+                     now: datetime | None = None, limit: int = 7) -> list[dict]:
+    """Stage91: the events of the oldest pending H1, one card per pair.
+
+    Same lease/ACK contract as claim_short_digests: every card carries the ids
+    of its own events; a failed send releases only that pair. Zones shown and
+    used for target/invalidation come only from the briefing session(s) that
+    produced this pair's events, never from an older still-active briefing.
+    """
+    now = now or _now()
+    cards: list[dict] = []
+    with _open(path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cutoff = _stamp(now - timedelta(hours=30))
+        conn.execute("UPDATE watch_events SET sent_at='expired' WHERE sent_at='' AND h1<?", (cutoff,))
+        rows = conn.execute("""SELECT id, watch_id, symbol, h1, event, report
+            FROM watch_events WHERE sent_at='' AND (claimed_until='' OR claimed_until<=?)
+            ORDER BY h1, symbol, created_at LIMIT 100""", (_stamp(now),)).fetchall()
+        if not rows:
+            return []
+        h1 = rows[0]["h1"]
+        h1_open = _parse_dt(h1)
+        if h1_open is None:
+            return []
+        by_symbol: dict[str, list] = {}
+        for row in rows:
+            if row["h1"] != h1:
+                break
+            by_symbol.setdefault(row["symbol"], []).append(row)
+        hold = _stamp(now + timedelta(minutes=10))
+        for symbol, items in list(by_symbol.items())[:max(1, min(7, int(limit)))]:
+            watch_ids = sorted({r["watch_id"] for r in items})
+            marks = ",".join("?" * len(watch_ids))
+            sessions = [r["session"] for r in conn.execute(
+                f"SELECT DISTINCT session FROM watched WHERE id IN ({marks})", watch_ids).fetchall()]
+            smarks = ",".join("?" * len(sessions)) or "''"
+            zone_rows = conn.execute(
+                f"SELECT * FROM watched WHERE symbol=? AND (id IN ({marks}) OR "
+                f"(active=1 AND session IN ({smarks})))", (symbol, *watch_ids, *sessions)).fetchall()
+            zones = [{"id": z["id"], "label": z["label"], "kind": z["kind"], "low": float(z["low"]),
+                      "high": float(z["high"]), "published_at": z["published_at"]} for z in zone_rows]
+            zmap = {z["id"]: z for z in zones}
+            events = []
+            for r in items:
+                z = zmap.get(r["watch_id"])
+                if not z:
+                    continue
+                title = next((v.removeprefix("Событие: ") for v in r["report"].splitlines()
+                              if v.startswith("Событие: ")), r["event"])
+                vote, reading = event_direction(z["kind"], r["event"], title)
+                events.append({"watch_id": z["id"], "label": z["label"], "kind": z["kind"],
+                               "low": z["low"], "high": z["high"], "event": r["event"],
+                               "title": title, "vote": vote, "reading": reading})
+            by_tf = (market or {}).get(symbol) or {}
+            outlook = pair_outlook(symbol, events, zones, by_tf)
+            published = ""
+            stamps = sorted({zmap[e["watch_id"]]["published_at"] for e in events})
+            if stamps:
+                pub = _parse_dt(stamps[0])
+                published = f"{pub:%d.%m %H:%M} UTC" if pub else ""
+            report = format_pair_card(symbol, h1_open, events, outlook, published)
+            image = None
+            try:
+                image = render_pair_card(symbol, by_tf, zones, events, outlook, h1_open)
+            except Exception:
+                log.exception("STAGE91_LEVEL_CARD_IMAGE_FAILED pair=%s", symbol)
+            ids = [r["id"] for r in items]
+            for event_id in ids:
+                conn.execute("UPDATE watch_events SET claimed_until=? WHERE id=? AND sent_at=''", (hold, event_id))
+            cards.append({"ids": ids, "symbol": symbol, "h1": h1, "report": report, "image": image,
+                          "outlook": outlook})
+    return cards

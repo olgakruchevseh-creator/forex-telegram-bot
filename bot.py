@@ -1506,11 +1506,18 @@ async def _observe_and_send_brief_levels(app: Application, chat_id: int, market:
     """Informational H1 follow-ups; separate from trade-score and signal limits."""
     if not getattr(cfg, "BRIEF_LEVEL_WATCH_ENABLED", True):
         return
+    per_pair = bool(getattr(cfg, "STAGE91_LEVEL_WATCH_PER_PAIR", True))
     try:
         briefing_level_watch.observe_market(market, settle_minutes=5)
-        batch = briefing_level_watch.claim_short_digests(limit=7)
+        if per_pair:
+            batch = briefing_level_watch.claim_pair_cards(market, limit=7)
+        else:
+            batch = briefing_level_watch.claim_short_digests(limit=7)
     except Exception:
         log.exception("BRIEF_LEVEL_WATCH_OBSERVE_FAILED")
+        return
+    if per_pair:
+        await _send_level_pair_cards(app, int(chat_id), batch)
         return
     for event in batch:
         try:
@@ -1527,6 +1534,33 @@ async def _observe_and_send_brief_levels(app: Application, chat_id: int, market:
             except Exception:
                 # An ACK failure can cause retry; keep this auditable in logs.
                 log.exception("BRIEF_LEVEL_WATCH_ACK_FAILED event_id=%s", event.get("ids"))
+
+
+
+async def _send_level_pair_cards(app: Application, chat_id: int, batch: list[dict]) -> None:
+    """Stage91: one Levels card per pair — photo with caption, text if no photo."""
+    for card in batch:
+        sent = False
+        image = card.get("image")
+        text = card.get("report") or ""
+        if image is not None:
+            try:
+                image.seek(0)
+                caption = card_caption.fit_lines(text, 1000)
+                await app.bot.send_photo(chat_id=int(chat_id), photo=image, caption=caption)
+                sent = True
+            except Exception:
+                log.exception("BRIEF_LEVEL_CARD_PHOTO_FAILED pair=%s", card.get("symbol"))
+        if not sent:
+            try:
+                await send(app, int(chat_id), text)
+                sent = True
+            except Exception:
+                log.exception("BRIEF_LEVEL_WATCH_SEND_FAILED pair=%s ids=%s", card.get("symbol"), card.get("ids"))
+        try:
+            briefing_level_watch.ack_digest(card["ids"], sent=sent)
+        except Exception:
+            log.exception("BRIEF_LEVEL_WATCH_ACK_FAILED ids=%s", card.get("ids"))
 
 
 async def _maybe_send_session_briefing(
