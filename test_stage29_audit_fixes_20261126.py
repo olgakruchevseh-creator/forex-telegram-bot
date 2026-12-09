@@ -56,6 +56,11 @@ def test_29a_crt_detector_records_actual_confirmation_close(monkeypatch, tmp_pat
 
 def test_29a_crt_old_confirmation_is_blocked_by_real_release_guard(monkeypatch, tmp_path):
     market = _crt_scenario(monkeypatch, tmp_path, True)
+    # Stage88: such a CRT is no longer produced for Telegram at all.
+    assert crt.process_market(market, {'EUR': .1, 'USD': 0.}) == []
+    # The legacy path still yields it, and the real guard still blocks it.
+    monkeypatch.setattr(cfg, 'STAGE88_CRT_FRESH_CANDIDATE', False, raising=False)
+    crt._save({'bootstrapped': True, 'pending': {}, 'sent': {}})
     messages = crt.process_market(market, {'EUR': .1, 'USD': 0.})
     assert len(messages) == 1
     text = messages[0]

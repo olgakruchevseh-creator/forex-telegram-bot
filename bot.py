@@ -3543,6 +3543,14 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             allied_texts = [source_text] + list(bundle.get("allies") or [])
             if any(_event_already_delivered(state, _source_event_id(item)) for item in allied_texts):
                 log.warning("DUPLICATE_EVENT_BLOCKED pair=%s side=%s", bundle.get("pair"), bundle.get("side"))
+                if getattr(cfg, "STAGE88_JOURNAL_SILENT_EXITS", True):
+                    # Stage88 (F88-2): after context ALLOWED this exit left no row.
+                    try:
+                        decision_journal.record_stage(source_text, market, strength, "BLOCKED",
+                            bundle.get("allies") or [], bundle.get("ctx") or {},
+                            reason="final_duplicate_event_already_delivered")
+                    except Exception:
+                        log.exception("DUPLICATE_EVENT_JOURNAL_SKIPPED")
                 if "📦 ВЫХОД ИЗ ЗОНЫ КОНСОЛИДАЦИИ" in source_text:
                     try: consolidation_zone.mark_delivered(source_text)
                     except Exception: log.exception("Consolidation duplicate ack")
@@ -3711,6 +3719,15 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                     context.application, int(chat_id), text, source_image, companion_text=companion_inline)
                 if not card_delivered:
                     # Outbox keeps the source; no ACK, cooldown or noise memory.
+                    if getattr(cfg, "STAGE88_JOURNAL_SILENT_EXITS", True):
+                        # Stage88 (F88-2): one row per H1 (journal dedup); a later
+                        # successful retry still writes SENT.
+                        try:
+                            decision_journal.record_stage(source_text, market, strength, "BLOCKED",
+                                bundle.get("allies") or [], bundle.get("ctx") or {},
+                                reason="final_telegram_send_failed_retry_queued")
+                        except Exception:
+                            log.exception("SEND_FAILED_JOURNAL_SKIPPED")
                     save_state(state)
                     continue
             else:

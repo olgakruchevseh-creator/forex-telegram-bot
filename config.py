@@ -2274,3 +2274,8 @@ STAGE86_PBO_CLUSTERED_ROWS = True              # C85-1: строки матри�
 # Stage87 · эхо недоставленных карточек (только журнал/отчёты, торговля не меняется)
 STAGE87_JOURNAL_ECHO_SUPPRESS = True           # повтор уже записанной карточки с причиной h1_not_fresh / event_not_current_h1 / event_too_old в decision_journal не пишется
 STAGE87_FUNNEL_ECHO_KEEPS_FIRST = True         # в дневной воронке эхо «опоздала/не текущая H1» не затирает первую причину блокировки
+
+# ── Stage88 · раунд 30 · CRT, путь карточки после ALLOWED, /h1_blocks ──
+STAGE88_CRT_FRESH_CANDIDATE = True             # CRT (F88-1): лучший сетап выбирается только из НОВЫХ (без уже отправленных/ожидающих/списанных) и только с подтверждением на последней закрытой H1. Раньше старый CRT с более высоким качеством заслонял новый, а подтверждение часовой давности всегда блокировалось гейтом как event_not_current_h1
+CRT_TELEGRAM_MAX_CONFIRM_AGE_H1 = 0            # возраст подтверждения CRT для Telegram (0 = последняя закрытая H1; гейт H1 старше не пропускает). Брифинг и Next Pivot по-прежнему используют CRT_MAX_CONFIRM_AGE_H1
+STAGE88_JOURNAL_SILENT_EXITS = True            # F88-2: DUPLICATE_EVENT_BLOCKED и неудачная отправка в Telegram теперь пишутся в decision_journal (раньше карточка после ALLOWED/MASTER пропадала без следа)

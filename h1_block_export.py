@@ -26,7 +26,11 @@ BUCKETS = ((0, 16, "0–16"), (16, 30, "16–30"), (30, 45, "30–45"), (45, 60,
 COLUMNS = ("recorded_local", "status", "reason", "pair", "side", "source", "timeframe",
            "source_tf_contract", "observed_h1_dt", "min_after_h1_close", "event_close_utc",
            "event_min_after_h1_close", "m15_last_closed_utc", "mfe3_atr", "mae3_atr", "proxy",
-           "echo", "first_status", "first_reason", "first_recorded_local", "first_min_after_h1_close")
+           "echo", "first_status", "first_reason", "first_recorded_local", "first_min_after_h1_close",
+           "event_id", "same_scan_n", "path", "card_sent")
+# Stage88: стадии воронки после контекста (порядок = насколько далеко прошла карточка)
+_PASSED = ("ALLOWED", "MASTER_CONFIRMED", "DELIVERY_GATES_PASSED")
+_PATH_MAX = 8
 
 
 def _root() -> Path:
@@ -77,6 +81,7 @@ def collect(days: int = 7, *, now=None, max_lines: int = 400000) -> list[dict]:
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=max(1, int(days)))
     rows, stale_streak, firsts = [], 0, {}
+    chains = defaultdict(list)
     for line in iter_tail_lines_reverse(_root() / "decision_journal.jsonl", max_lines):
         try:
             r = json.loads(line)
@@ -103,6 +108,8 @@ def collect(days: int = 7, *, now=None, max_lines: int = 400000) -> list[dict]:
             firsts[key] = {"recorded_utc": rec, "status": status or "", "reason": reason,
                            "recorded_local": r.get("recorded_local") or rec.isoformat(),
                            "min_after_h1_close": _minutes(rec, h1_close)}
+            if len(chains[key]) < 64:
+                chains[key].append((rec, status or "", reason))
         if not (status == "SENT" or (status == "BLOCKED" and reason in REASONS)):
             continue
         event_close = _utc(r.get("source_event_close_utc"))
@@ -121,10 +128,64 @@ def collect(days: int = 7, *, now=None, max_lines: int = 400000) -> list[dict]:
             "_key": key,
         })
     _join_first(rows, firsts)
+    _join_path(rows, chains)
     _join_replay(rows)
     rows.sort(key=lambda x: x["recorded_utc"])
+    collect.last_chains = chains   # для сводки «ALLOWED без отправки»
     return rows
 
+
+def _step(status, reason):
+    return f"{status}:{reason}" if reason and reason != status else status
+
+
+def _join_path(rows: list[dict], chains: dict) -> None:
+    """Stage88: путь карточки (все решения по ней до этой строки) и было ли SENT.
+
+    Одна строка CSV раньше показывала только первое решение, поэтому карточка
+    «ALLOWED → BLOCKED final_…» выглядела как ALLOWED без отправки.
+    """
+    scan = Counter((r.get("_key"), r["recorded_utc"].replace(microsecond=0)) for r in rows if r.get("_key"))
+    for r in rows:
+        key = r.get("_key")
+        chain = sorted(chains.get(key) or [], key=lambda x: x[0])
+        steps = []
+        for rec, status, reason in chain:
+            if rec > r["recorded_utc"]:
+                break
+            step = _step(status, reason)
+            if not steps or steps[-1] != step:
+                steps.append(step)
+        if len(steps) > _PATH_MAX:
+            steps = steps[:2] + ["…"] + steps[-(_PATH_MAX - 3):]
+        r["path"] = " → ".join(steps)
+        r["card_sent"] = ("yes" if any(st == "SENT" for _, st, _ in chain) else "no") if chain else ""
+        r["same_scan_n"] = scan.get((key, r["recorded_utc"].replace(microsecond=0)), 1) if key else 1
+
+
+def passed_but_not_sent(chains: dict) -> tuple[int, Counter, list[str]]:
+    """Карточки, прошедшие контекст (ALLOWED/MASTER/GATES), но без SENT.
+
+    Возвращает: сколько, последняя причина остановки, и «тихие» — у которых
+    после прохода нет ни одного решения (кандидаты на реальную потерю).
+    """
+    stops, silent, n = Counter(), [], 0
+    for key, chain in chains.items():
+        chain = sorted(chain, key=lambda x: x[0])
+        statuses = [st for _, st, _ in chain]
+        if "SENT" in statuses or not any(st in _PASSED for st in statuses):
+            continue
+        n += 1
+        last_pass = max(i for i, st in enumerate(statuses) if st in _PASSED)
+        after = [c for c in chain[last_pass + 1:] if c[1] == "BLOCKED"]
+        passed_at = chain[last_pass][0]
+        if after and not (after[0][2] in REASONS + ("unified_event_too_old",)
+                          and (after[0][0] - passed_at).total_seconds() > 300):
+            stops[after[0][2] or "BLOCKED"] += 1
+        else:
+            stops["нет решения после " + statuses[last_pass]] += 1
+            silent.append(f"{key} @ {chain[last_pass][0].isoformat(timespec='minutes')}")
+    return n, stops, silent
 
 def _card_key(r: dict):
     """Одна карточка без привязки к часу: пара|сторона|источник|закрытие события."""
@@ -192,6 +253,19 @@ def summary(rows: list[dict], days: int) -> str:
                      "Первое решение: " + " · ".join(f"{k} {v}" for k, v in first.most_common(6)))
         late = [r for r in blocked if r.get("echo") == "no" and r["reason"] == "unified_h1_not_fresh"]
         lines.append(f"Настоящие опоздания (карточка впервые пришла позже 16 мин): {len(late)}")
+    sibl = [r for r in blocked if (r.get("same_scan_n") or 1) > 1]
+    if sibl:
+        lines.append(f"Строк-«близнецов» (та же пара/сторона/модуль/событие в ту же секунду — "
+                     f"разные зоны или уровни одного модуля, не копии): {len(sibl)}")
+    chains = getattr(collect, "last_chains", None) or {}
+    if chains:
+        n, stops, silent = passed_but_not_sent(chains)
+        if n:
+            lines.append(f"Прошли контекст (ALLOWED/MASTER), но не отправлены: {n} карточек. Где остановились: "
+                         + " · ".join(f"{k} {v}" for k, v in stops.most_common(6)))
+            if silent:
+                lines.append(f"⚠️ Без решения после прохода (проверить лог отправки): {len(silent)} — "
+                             + "; ".join(silent[:5]))
     pv = Counter(r["proxy"] for r in blocked)
     lines.append("3H proxy блокировок: " + " · ".join(f"{k} {v}" for k, v in pv.most_common()))
     lines.append("Полные строки — в файле CSV.")

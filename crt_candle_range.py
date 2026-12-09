@@ -23,6 +23,7 @@ import amd_power_of_three
 log = logging.getLogger("fxbot.crt")
 TF_MINUTES = {"H4": 240, "H1": 60, "M15": 15}
 _PENDING_CARDS: dict[str, tuple[dict, dict]] = {}
+_STALE_LOGGED: set[str] = set()
 
 
 def _confirm_close_utc(event: dict) -> str:
@@ -88,7 +89,15 @@ def _invalid_crt_path(h1: list[Candle], sweep_i: int, confirm_i: int,
     return ""
 
 
-def detect_crt(symbol: str, h1: list[Candle], h4: list[Candle], m15: list[Candle], strength: dict[str, float]) -> dict | None:
+def detect_crt(symbol: str, h1: list[Candle], h4: list[Candle], m15: list[Candle], strength: dict[str, float],
+               *, skip_keys=None, max_confirm_age: int | None = None) -> dict | None:
+    """Best fresh CRT.
+
+    Stage88: `skip_keys` (already sent / pending / retired) are excluded BEFORE
+    choosing the best candidate, so an older, higher-quality CRT that was
+    already handled can no longer hide a new one. `max_confirm_age` overrides
+    CRT_MAX_CONFIRM_AGE_H1 (Telegram path: 0 = only the last closed H1).
+    """
     if len(h1) < 22 or min(len(h4), len(m15)) < 20: return None
     av = atr(h1, 14)
     if av <= 0: return None
@@ -126,7 +135,9 @@ def detect_crt(symbol: str, h1: list[Candle], h4: list[Candle], m15: list[Candle
             # максимум одна H1 назад. Иначе это уже историческая картинка.
             confirm_i = next((i for i,c in enumerate(h1) if c.dt == confirm.dt), -99)
             age = len(h1)-1-confirm_i
-            if age > int(getattr(cfg, "CRT_MAX_CONFIRM_AGE_H1", 1)): continue
+            age_limit = (int(getattr(cfg, "CRT_MAX_CONFIRM_AGE_H1", 1)) if max_confirm_age is None
+                         else max(0, int(max_confirm_age)))
+            if age > age_limit: continue
             if _invalid_crt_path(h1, s, confirm_i, side, ref, sweep, av): continue
             if _bias("H4", h4) == -wanted or _bias("M15", m15) == -wanted: continue
             ok, gap = _strength(symbol, side, strength)
@@ -164,6 +175,8 @@ def detect_crt(symbol: str, h1: list[Candle], h4: list[Candle], m15: list[Candle
                 "sweep_depth_range": sweep_depth_range, "close_back": close_back, "wick_ratio": wick_ratio,
                 "phase": "P3_DELIVERY_CONFIRMED",
             })
+    if skip_keys:
+        candidates = [e for e in candidates if e["key"] not in skip_keys]
     return max(candidates, key=lambda e: (e["amd_match"], e["quality"], e["confirm_dt"]), default=None)
 
 def _p(symbol: str, v: float) -> str: return f"{v:.3f}" if "JPY" in symbol else f"{v:.5f}"
@@ -260,7 +273,25 @@ def process_market(market: dict, strength: dict[str,float]) -> list[str]:
     for symbol in cfg.PAIRS:
         try:
             by=market.get(symbol) or {}; h1=closed_candles(by.get("H1") or [],60); h4=closed_candles(by.get("H4") or [],240); m15=closed_candles(by.get("M15") or [],15)
-            e=detect_crt(symbol,h1,h4,m15,strength)
+            if getattr(cfg, "STAGE88_CRT_FRESH_CANDIDATE", True):
+                # Stage88: the H1 gate accepts a CRT only when its confirmation
+                # is the LAST closed H1. A confirmation one H1 old was always
+                # blocked as event_not_current_h1, and the old best-of-all
+                # choice let an already handled CRT mask the new one.
+                skip=set(sent)|pkeys|set(expired_keys)
+                e=detect_crt(symbol,h1,h4,m15,strength,skip_keys=skip,
+                             max_confirm_age=int(getattr(cfg,"CRT_TELEGRAM_MAX_CONFIRM_AGE_H1",0)))
+                if e is None and h1:
+                    stale=detect_crt(symbol,h1,h4,m15,strength,skip_keys=skip)
+                    if stale and stale["key"] not in _STALE_LOGGED:
+                        if len(_STALE_LOGGED)>2000: _STALE_LOGGED.clear()
+                        _STALE_LOGGED.add(stale["key"])
+                        # Diagnostic only: confirmed one H1 ago but not seen as
+                        # fresh on the previous hour (filters/data changed).
+                        log.info("CRT_CONFIRM_NOT_CURRENT key=%s confirm=%s last_h1=%s",
+                                 stale["key"], stale["confirm_dt"], h1[-1].dt)
+            else:
+                e=detect_crt(symbol,h1,h4,m15,strength)
             if not e or e["key"] in sent or e["key"] in pkeys or e["key"] in expired_keys: continue
             og=ohlc_movement.guard_event(by,e.get("side"),e.get("quality"))
             if not og.get("allow",True): continue
