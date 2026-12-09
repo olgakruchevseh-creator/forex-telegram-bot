@@ -25,6 +25,7 @@ import config as cfg
 log = logging.getLogger("fxbot.module_funnel")
 
 FILE_NAME = "module_funnel.jsonl"
+_ECHO_REASONS = ("h1_not_fresh", "event_not_current_h1", "event_too_old")
 _SEEN: set[str] = set()
 _SEEN_DAY = ""
 
@@ -182,6 +183,13 @@ def daily_digest(day: str, rows: list[dict] | None = None, window=None) -> str:
             or str(r.get("reason") or "").startswith(_LATE_PREFIXES))
         if cur is not None and cur.get("after_gates") and stage == "BLOCKED" and not late:
             continue  # an earlier-stage block never hides an after-filters stop
+        # Stage87: эхо той же карточки (pending модуля выдаёт её каждую минуту)
+        # с причиной «опоздала / не текущая H1 / старше 90 мин» не затирает
+        # первую, настоящую причину блокировки (ранг BLOCK одинаковый).
+        if (cur is not None and stage == "BLOCK"
+                and getattr(cfg, "STAGE87_FUNNEL_ECHO_KEEPS_FIRST", True)
+                and str(r.get("reason") or "").replace("unified_", "") in _ECHO_REASONS):
+            continue
         if (cur is None or _RANK.get(stage, -1) >= _RANK.get(cur.get("stage"), -1)
                 or (late and cur.get("stage") == "GATES_PASSED")):
             best[ev] = dict(r, after_gates=late)

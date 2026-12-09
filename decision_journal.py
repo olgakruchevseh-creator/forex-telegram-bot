@@ -540,6 +540,7 @@ def record_sent(text,market,strength=None,allies=None,ctx=None,master=None):
  """Record delivery while preserving the Signal Context bundle."""
  _funnel(text,'SENT','telegram_delivered')
  if not getattr(cfg,'DECISION_JOURNAL_ENABLED',True): return
+ _is_echo(text,'SENT','telegram_delivered')
  # Duplicate SENT rows were previously built in full and then discarded
  # by _append; preserve the Killer delivery-gate observation on that path.
  if _already_written_stage(text,market,'SENT','telegram_delivered'):
@@ -567,10 +568,69 @@ def record_sent(text,market,strength=None,allies=None,ctx=None,master=None):
   log.exception('DECISION_SENT_HISTORY_WRITE_SKIPPED')
  _killer_gate_observation(text,'telegram_delivered',market)
 
+# Stage87: «эхо» — недоставленная карточка остаётся в pending модуля до 2 H1 и
+# выдаётся каждую минуту. Первое решение по ней уже записано; повторные
+# h1_not_fresh (после 16-й минуты) и event_not_current_h1 / event_too_old
+# (в следующих часах) — не новые блокировки, а шум, раздувавший /h1_blocks.
+# Ключ без H1: пара|сторона|источник|закрытие события (или отпечаток карточки).
+_ECHO_REASONS=('unified_h1_not_fresh','unified_event_not_current_h1','unified_event_too_old')
+_ECHO_KEYS=set(); _ECHO_ORDER=deque(); _ECHO_PATH=None; _ECHO_SUPPRESSED=[0]
+def _echo_key_parts(pair,side,source,event_close,fingerprint=''):
+ tail=str(event_close or '') or ('fp:'+str(fingerprint or ''))
+ if not pair or not side or tail in ('','fp:'): return None
+ return '|'.join([str(pair),str(side),str(source or ''),tail])
+def _echo_key(text):
+ try:
+  import signal_context
+  import signal_release_guard as _release
+  from signal_contract import event_close_utc as _close
+  sid=_release.infer_source(text)
+  ev=_close(text,sid) if sid else None
+  return _echo_key_parts(signal_context.pair_of(text),signal_context.side_of(text),
+                         signal_context.source_name(text),ev.isoformat() if ev is not None else '',
+                         signal_context.event_fingerprint(text))
+ except Exception:
+  return None
+def _echo_remember(key):
+ if not key or key in _ECHO_KEYS: return
+ _ECHO_KEYS.add(key); _ECHO_ORDER.append(key)
+ while len(_ECHO_ORDER)>_MAX_SEEN_EVENT_IDS:
+  _ECHO_KEYS.discard(_ECHO_ORDER.popleft())
+def _ensure_echo_keys(path):
+ global _ECHO_PATH
+ key=str(path)
+ if _ECHO_PATH==key: return
+ _ECHO_PATH=key; _ECHO_KEYS.clear(); _ECHO_ORDER.clear()
+ try:
+  # После рестарта: карточки с известным закрытием события восстанавливаются из
+  # хвоста журнала (порядок — от старых к новым).
+  for r in tail_jsonl_fields(path,_MAX_SEEN_EVENT_IDS,('pair','side','source','source_event_close_utc')):
+   if r.get('source_event_close_utc'):
+    _echo_remember(_echo_key_parts(r.get('pair'),r.get('side'),r.get('source'),r.get('source_event_close_utc')))
+ except Exception:
+  log.exception('DECISION_JOURNAL_ECHO_LOAD_SKIPPED')
+def _is_echo(text,status,reason):
+ """True — повтор уже записанной карточки с причиной «опоздала/не текущая H1».
+ Любое другое решение только запоминает ключ. Fail-open: при ошибке пишем."""
+ if not getattr(cfg,'STAGE87_JOURNAL_ECHO_SUPPRESS',True): return False
+ try:
+  _ensure_echo_keys(_path())
+  key=_echo_key(text)
+  if not key: return False
+  if status=='BLOCKED' and str(reason or '') in _ECHO_REASONS and key in _ECHO_KEYS:
+   _ECHO_SUPPRESSED[0]+=1
+   return True
+  _echo_remember(key)
+ except Exception:
+  return False
+ return False
+def echo_suppressed_total():
+ return _ECHO_SUPPRESSED[0]
+
 def record_stage(text,market,strength,status,allies=None,ctx=None,reason='',master=None):
  """Passive funnel marker; never participates in a trading verdict."""
  _funnel(text,status,reason)
  if not getattr(cfg,'DECISION_JOURNAL_ENABLED',True): return
- if not _already_written_stage(text,market,status,reason):
+ if not _is_echo(text,status,reason) and not _already_written_stage(text,market,status,reason):
   _append(_base(text,market,strength or {},status,reason,allies,ctx,master))
  _killer_gate_observation(text,f"{status}:{reason}",market)

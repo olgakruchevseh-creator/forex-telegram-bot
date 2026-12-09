@@ -3295,11 +3295,12 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             for (source, _pair, _h1), count in stale_h1_log.items():
                 by_source[source] += count
             log.info("UNIFIED_H1_STALE_SUMMARY raw_blocks=%d distinct_source_pair_h1=%d "
-                     "pairs=%d sources=%s h1_ends=%s journal=preserved",
+                     "pairs=%d sources=%s h1_ends=%s journal=preserved echo_suppressed_total=%d",
                      sum(stale_h1_log.values()), len(stale_h1_log),
                      len({key[1] for key in stale_h1_log}),
                      dict(by_source.most_common(8)),
-                     sorted({key[2] for key in stale_h1_log})[:3])
+                     sorted({key[2] for key in stale_h1_log})[:3],
+                     decision_journal.echo_suppressed_total())
         memory_scan_stage8.mark("admission_unified_done")
         save_state(state)
         source_alerts = admitted

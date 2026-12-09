@@ -2271,3 +2271,6 @@ STAGE86_ICT_ROUTE_SOFT_CONFLICT = True         # C65-4: −3 только при
 ICT_ROUTE_SOFT_CONFLICT_PENALTY = 1
 STAGE86_TRANSITION_AS_PULLBACK = True          # C67-8: режим TRANSITION (D1/H4 против, откат не подтверждён) проверяется как откат — порог пройденного пути 25%, подпись «ПЕРЕХОД · против старших ТФ»
 STAGE86_PBO_CLUSTERED_ROWS = True              # C85-1: строки матрицы PBO калибровки направления — по кластерам 4 H1 (как DSR). Только отчёт
+# Stage87 · эхо недоставленных карточек (только журнал/отчёты, торговля не меняется)
+STAGE87_JOURNAL_ECHO_SUPPRESS = True           # повтор уже записанной карточки с причиной h1_not_fresh / event_not_current_h1 / event_too_old в decision_journal не пишется
+STAGE87_FUNNEL_ECHO_KEEPS_FIRST = True         # в дневной воронке эхо «опоздала/не текущая H1» не затирает первую причину блокировки

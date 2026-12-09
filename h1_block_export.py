@@ -25,7 +25,8 @@ REASONS = ("unified_h1_not_fresh", "unified_h1_not_closed", "unified_event_not_c
 BUCKETS = ((0, 16, "0–16"), (16, 30, "16–30"), (30, 45, "30–45"), (45, 60, "45–60"), (60, 10**9, ">60"))
 COLUMNS = ("recorded_local", "status", "reason", "pair", "side", "source", "timeframe",
            "source_tf_contract", "observed_h1_dt", "min_after_h1_close", "event_close_utc",
-           "event_min_after_h1_close", "m15_last_closed_utc", "mfe3_atr", "mae3_atr", "proxy")
+           "event_min_after_h1_close", "m15_last_closed_utc", "mfe3_atr", "mae3_atr", "proxy",
+           "echo", "first_status", "first_reason", "first_recorded_local", "first_min_after_h1_close")
 
 
 def _root() -> Path:
@@ -75,7 +76,7 @@ def _proxy(outcome):
 def collect(days: int = 7, *, now=None, max_lines: int = 400000) -> list[dict]:
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=max(1, int(days)))
-    rows, stale_streak = [], 0
+    rows, stale_streak, firsts = [], 0, {}
     for line in iter_tail_lines_reverse(_root() / "decision_journal.jsonl", max_lines):
         try:
             r = json.loads(line)
@@ -93,10 +94,17 @@ def collect(days: int = 7, *, now=None, max_lines: int = 400000) -> list[dict]:
             continue
         stale_streak = 0
         status, reason = r.get("status"), str(r.get("reason") or "")
-        if not (status == "SENT" or (status == "BLOCKED" and reason in REASONS)):
-            continue
         h1_open = _utc(r.get("observed_h1_dt"))
         h1_close = _utc(r.get("verified_h1_close_utc")) or (h1_open + timedelta(hours=1) if h1_open else None)
+        # Stage87: первое решение по той же карточке (любой статус). Чтение идёт
+        # от новых к старым, поэтому более старая запись перезаписывает ключ.
+        key = _card_key(r)
+        if key:
+            firsts[key] = {"recorded_utc": rec, "status": status or "", "reason": reason,
+                           "recorded_local": r.get("recorded_local") or rec.isoformat(),
+                           "min_after_h1_close": _minutes(rec, h1_close)}
+        if not (status == "SENT" or (status == "BLOCKED" and reason in REASONS)):
+            continue
         event_close = _utc(r.get("source_event_close_utc"))
         m15 = ((r.get("ltf_close_evidence") or {}).get("M15") or {}).get("closed_at_utc")
         rows.append({
@@ -110,10 +118,33 @@ def collect(days: int = 7, *, now=None, max_lines: int = 400000) -> list[dict]:
             "event_close_utc": event_close.isoformat() if event_close else "",
             "event_min_after_h1_close": _minutes(event_close, h1_close),
             "m15_last_closed_utc": m15 or "",
+            "_key": key,
         })
+    _join_first(rows, firsts)
     _join_replay(rows)
     rows.sort(key=lambda x: x["recorded_utc"])
     return rows
+
+
+def _card_key(r: dict):
+    """Одна карточка без привязки к часу: пара|сторона|источник|закрытие события."""
+    ev = r.get("source_event_close_utc")
+    if not ev or not r.get("pair") or not r.get("side"):
+        return None
+    return f"{r.get('pair')}|{r.get('side')}|{r.get('source') or ''}|{ev}"
+
+
+def _join_first(rows: list[dict], firsts: dict) -> None:
+    for r in rows:
+        f = firsts.get(r.get("_key"))
+        if not f or f["recorded_utc"] >= r["recorded_utc"]:
+            r["echo"] = "no" if f else ""
+            continue
+        r["echo"] = "yes"
+        r["first_status"] = f["status"]
+        r["first_reason"] = f["reason"] or f["status"]
+        r["first_recorded_local"] = f["recorded_local"]
+        r["first_min_after_h1_close"] = f["min_after_h1_close"]
 
 
 def _join_replay(rows: list[dict]) -> None:
@@ -154,6 +185,13 @@ def summary(rows: list[dict], days: int) -> str:
         f"{name} {sum(c.values())} ({', '.join(f'{tf} {n}' for tf, n in c.most_common())})" for name, c in top))
     ltf = [r for r in blocked if r["timeframe"] in ("M15", "M5")]
     lines.append(f"Из них событие M15/M5: {len(ltf)}")
+    echoes = [r for r in blocked if r.get("echo") == "yes"]
+    if echoes:
+        first = Counter(r.get("first_reason") or "?" for r in echoes)
+        lines.append(f"Эхо (по этой карточке раньше уже было решение): {len(echoes)} из {len(blocked)}. "
+                     "Первое решение: " + " · ".join(f"{k} {v}" for k, v in first.most_common(6)))
+        late = [r for r in blocked if r.get("echo") == "no" and r["reason"] == "unified_h1_not_fresh"]
+        lines.append(f"Настоящие опоздания (карточка впервые пришла позже 16 мин): {len(late)}")
     pv = Counter(r["proxy"] for r in blocked)
     lines.append("3H proxy блокировок: " + " · ".join(f"{k} {v}" for k, v in pv.most_common()))
     lines.append("Полные строки — в файле CSV.")
