@@ -2296,3 +2296,30 @@ STAGE90_CHART_KILLER = True                    # график и подпись:
 
 # ── Stage91 · Levels-сопровождение брифинга: отдельная карточка на каждую пару ──
 STAGE91_LEVEL_WATCH_PER_PAIR = True            # вместо общего дайджеста по всем парам — карточка на пару: картинка H1 с зонами брифинга, что значит событие, пересчитанное направление ЛОНГ/ШОРТ (события уровней + структура H1), цель и отмена. Правила касаний/пробоев не меняются
+
+# ── Stage92 · H4 OPEN SWEEP (h4_open_sweep.py) ───────────────────────────────
+# Линия открытия H4 (Лондон/НЙ) → снятие лоу/хая на M15 → закрытие M15 за
+# максимумом/минимумом после открытия → вход. Свои фильтры, своя отправка.
+H4_OPEN_SWEEP_ENABLED = True          # False — модуль полностью выключен
+H4_OPEN_SWEEP_MODE = "send"           # "observe" — только строки H4OS_OBSERVE в логе, без карточек
+H4OS_SESSIONS_UTC = {8: "Лондон", 12: "Нью-Йорк"}  # открытия H4 по UTC (сетка Twelve Data)
+H4OS_PAIRS = None                     # None = все PAIRS; можно список, напр. ["EUR/USD", "GBP/USD"]
+H4OS_WINDOW_MINUTES = 120             # снятие и разворот — в первые 2 часа свечи H4
+H4OS_MIN_SWEEP_ATR = 0.10             # прокол линии не меньше 0.1 × ATR(H1)
+H4OS_MAX_GAP_ATR = 0.15               # гэп открытия больше этого — свеча пропускается
+H4OS_ATR_PERIOD = 14
+H4OS_STOP_BUFFER_ATR = 0.15           # запас за снятым экстремумом (плюс спред)
+H4OS_DEFAULT_SPREAD_PIPS = 1.2
+H4OS_SPREAD_PIPS = {"GBP/USD": 1.5, "NZD/USD": 1.8, "USD/CAD": 1.8, "USD/CHF": 1.6}
+H4OS_MAX_STOP_ATR = 1.0               # стоп шире 1 × ATR(H1) — сделка пропускается
+H4OS_FIB_EXTENSION = 1.618            # TP2 от прошлой свечи H4
+H4OS_H1_FILTER = "strict"             # strict: ЛОНГ только при H1 вверх · soft: не против · off
+H4OS_H4_NOT_AGAINST = True            # H4 против — пропуск
+H4OS_NEWS_MINUTES = 30                # HIGH-новость по валюте пары ±30 мин — нет входа
+H4OS_MAX_LATE_MINUTES = 20            # карточка старше 20 мин после закрытия M15 не уходит
+H4OS_MAX_RUN_R = 0.5                  # цена уже ушла > 0.5R от входа — поздно
+H4OS_MAX_HOLD_HOURS = 24              # сопровождение и бэктест: закрытие по времени
+H4OS_FOLLOWUPS = True                 # сообщения TP1 / стоп / безубыток / TP2
+H4OS_CHART_IMAGES = True
+H4OS_TEST_LABEL = True                # строка «Новый модуль — проверяем на демо»
+H4OS_BACKTEST_M15_BARS = 5000         # /h4sweep_backtest: ~50 дней истории M15

@@ -1,0 +1,764 @@
+"""H4 OPEN SWEEP — снятие ликвидности у линии открытия H4 и разворотный вход на M15.
+
+Форекс-версия идеи «каждые 4 часа: линия открытия → снятие лоу → разворот».
+
+Правила (LONG, SHORT — зеркально):
+ 1. Линия = цена открытия свечи H4. Берутся только свечи начала Лондона и
+    Нью-Йорка (по умолчанию 08:00 и 12:00 UTC; у Twelve Data сетка H4 — UTC).
+    Азия и вечер пропускаются. Если открытие отличается от закрытия прошлой
+    M15 больше чем на H4OS_MAX_GAP_ATR × ATR(H1) — гэп, свеча пропускается.
+ 2. Снятие: минимум M15 уходит под линию минимум на H4OS_MIN_SWEEP_ATR × ATR(H1).
+ 3. Разворот: закрытая M15 закрывается ВЫШЕ максимума, сделанного после открытия
+    H4 (максимум всех M15 этой H4 до свечи-триггера). Вход — закрытие триггера.
+ 4. Окно: снятие и разворот — в первые H4OS_WINDOW_MINUTES (120) минут свечи H4.
+    Не успели — сетап отменён. Одна свеча H4 = максимум один сигнал на пару.
+ 5. Фильтр направления: структура H1 (тот же analyze_tf, что во всём боте) по
+    H1, закрытым к моменту триггера. strict: LONG только при бычьей H1.
+    Опционально H4 не против.
+ 6. Стоп: за снятым экстремумом + спред + H4OS_STOP_BUFFER_ATR × ATR(H1).
+    Стоп шире H4OS_MAX_STOP_ATR × ATR(H1) — сделка пропускается.
+ 7. Цели: TP1 = 1R (или хай/лоу прошлой H4, если он между 0.6R и 1R) —
+    закрыть половину и стоп в безубыток; TP2 = 1.618 прошлой H4
+    (0 на её минимуме, 1 на максимуме; для SHORT зеркально). Если 1.618 уже
+    позади или ближе TP1 + 0.5R — TP2 = 2R.
+ 8. Новости: HIGH по любой валюте пары ±H4OS_NEWS_MINUTES (30) от триггера — нет входа.
+
+Только закрытые свечи (M15 с проверкой «закрылась после начала запроса»),
+поэтому сигнал не перерисовывается. Одна и та же функция evaluate_window()
+используется и в живом скане, и в бэктесте.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import logging
+import math
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import config as cfg
+from analysis import Candle, analyze_tf, atr, closed_candles, split_pair
+
+log = logging.getLogger("fxbot.h4_open_sweep")
+AMSTERDAM = ZoneInfo("Europe/Amsterdam")
+HEADER = "🕓 H4 OPEN SWEEP"
+_PENDING_CARDS: dict[str, tuple[dict, list[Candle]]] = {}
+_SKIP_LOGGED: set[str] = set()
+
+
+# ───────────────────────────── настройки ─────────────────────────────
+def _c(name: str, default):
+    return getattr(cfg, name, default)
+
+
+def _sessions() -> dict[int, str]:
+    raw = _c("H4OS_SESSIONS_UTC", {8: "Лондон", 12: "Нью-Йорк"})
+    return {int(k): str(v) for k, v in dict(raw).items()}
+
+
+def pip_size(symbol: str) -> float:
+    return 0.01 if "JPY" in symbol else 0.0001
+
+
+def spread_price(symbol: str) -> float:
+    table = dict(_c("H4OS_SPREAD_PIPS", {}))
+    pips = float(table.get(symbol, _c("H4OS_DEFAULT_SPREAD_PIPS", 1.2)))
+    return max(0.0, pips) * pip_size(symbol)
+
+
+def fmt(symbol: str, v: float) -> str:
+    return f"{v:.3f}" if "JPY" in symbol else f"{v:.5f}"
+
+
+# ───────────────────────────── время ─────────────────────────────
+def _dt(value) -> datetime | None:
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    try:
+        v = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v.astimezone(timezone.utc)
+
+
+def _final_m15(by_tf: dict) -> list[Candle]:
+    """Closed M15, minus a bar that closed after its download started."""
+    bars = closed_candles((by_tf or {}).get("M15") or [], 15)
+    started = getattr(by_tf, "request_started_by_tf", {}).get("M15")
+    if bars and started:
+        last = _dt(bars[-1].dt)
+        if last and (last + timedelta(minutes=15)).timestamp() > float(started):
+            bars = bars[:-1]
+    return bars
+
+
+def session_opens_between(start: datetime, end: datetime) -> list[datetime]:
+    """Session H4 opens t0 (UTC) with start <= t0 <= end, oldest first."""
+    out = []
+    day = start.replace(hour=0, minute=0, second=0, microsecond=0)
+    while day <= end:
+        for hour in sorted(_sessions()):
+            t0 = day.replace(hour=hour)
+            if start <= t0 <= end and t0.weekday() < 5:
+                out.append(t0)
+        day += timedelta(days=1)
+    return out
+
+
+# ───────────────────────────── ядро ─────────────────────────────
+def _prev_h4(h4: list[Candle], m15: list[Candle], t0: datetime) -> tuple[float, float] | None:
+    """(low, high) of the H4 candle that closed at t0: vendor H4, else 16 M15."""
+    want = t0 - timedelta(hours=4)
+    for bar in reversed(h4 or []):
+        d = _dt(bar.dt)
+        if d == want:
+            return bar.low, bar.high
+        if d and d < want:
+            break
+    part = [b for b in m15 if (d := _dt(b.dt)) and want <= d < t0]
+    if len(part) < 16:
+        return None
+    return min(b.low for b in part), max(b.high for b in part)
+
+
+def _h1_upto(h1: list[Candle], moment: datetime) -> list[Candle]:
+    """H1 bars that had CLOSED by `moment` (causal)."""
+    out = []
+    for b in h1:
+        d = _dt(b.dt)
+        if d and d + timedelta(hours=1) <= moment:
+            out.append(b)
+    return out
+
+
+def _bias(tf: str, bars: list[Candle]) -> int:
+    v = analyze_tf(tf, tf, bars[-250:]) if len(bars) >= 20 else None
+    return v.bias if v else 0
+
+
+def _news_hit(symbol: str, events, moment: datetime) -> str:
+    if not events:
+        return ""
+    base, quote = split_pair(symbol)
+    span = float(_c("H4OS_NEWS_MINUTES", 30)) * 60
+    for ev in events:
+        try:
+            if str(getattr(ev, "impact", "")).upper() != "HIGH":
+                continue
+            if getattr(ev, "currency", "") not in (base, quote):
+                continue
+            if abs((_dt(getattr(ev, "dt_utc")) - moment).total_seconds()) <= span:
+                return f"{ev.currency} {getattr(ev, 'title', '')}".strip()
+        except Exception:
+            continue
+    return ""
+
+
+def find_trigger(window: list[Candle], line: float, sweep_need: float) -> dict | None:
+    """First closed M15 in the window that confirms a sweep + reversal.
+
+    LONG at bar k (k>=1): min low of bars[0..k-1] < line - sweep_need and
+    close[k] > max high of bars[0..k-1] (the high made after the H4 open).
+    """
+    for k in range(1, len(window)):
+        prior = window[:k]
+        lo = min(b.low for b in prior)
+        hi = max(b.high for b in prior)
+        bar = window[k]
+        if lo < line - sweep_need and bar.close > hi:
+            j = min(range(k), key=lambda i: prior[i].low)
+            return {"side": "LONG", "k": k, "sweep_i": j, "break_level": hi,
+                    "extreme": min(lo, bar.low)}
+        if hi > line + sweep_need and bar.close < lo:
+            j = max(range(k), key=lambda i: prior[i].high)
+            return {"side": "SHORT", "k": k, "sweep_i": j, "break_level": lo,
+                    "extreme": max(hi, bar.high)}
+    return None
+
+
+def evaluate_window(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle],
+                    t0: datetime, events=None, *, apply_filters: bool = True) -> tuple[dict | None, str]:
+    """Evaluate ONE session H4 candle. Returns (event, reason).
+
+    `event` is returned only with reason "ok". With apply_filters=False the
+    H1/H4/news/max-stop filters are reported in the event but do not reject
+    (used by the backtest to compare with/without filters).
+    """
+    if t0.hour not in _sessions():
+        return None, "not_session_candle"
+    window_min = int(_c("H4OS_WINDOW_MINUTES", 120))
+    idx = {(_dt(b.dt)): i for i, b in enumerate(m15)}
+    i0 = idx.get(t0)
+    if i0 is None:
+        return None, "no_m15_at_open"
+    n_win = max(2, window_min // 15)
+    # Contiguity: a hole inside the window would fake a sweep or hide it.
+    window = []
+    for a, b in enumerate(m15[i0:i0 + n_win]):
+        if _dt(b.dt) != t0 + timedelta(minutes=15 * a):
+            return None, "m15_gap_in_window"
+        window.append(b)
+    if len(window) < 2:
+        return None, "window_not_started"
+    h1_before = _h1_upto(h1, t0)
+    if len(h1_before) < 20:
+        return None, "not_enough_h1"
+    av = atr(h1_before[-60:], int(_c("H4OS_ATR_PERIOD", 14)))
+    if not av or av <= 0 or not math.isfinite(av):
+        return None, "no_atr"
+    line = window[0].open
+    if i0 == 0:
+        return None, "no_bar_before_open"
+    prev = m15[i0 - 1]
+    if _dt(prev.dt) != t0 - timedelta(minutes=15):
+        return None, "no_bar_before_open"
+    gap = abs(line - prev.close)
+    if gap > float(_c("H4OS_MAX_GAP_ATR", 0.15)) * av:
+        return None, "open_gap"
+    trig = find_trigger(window, line, float(_c("H4OS_MIN_SWEEP_ATR", 0.10)) * av)
+    if trig is None:
+        return None, ("no_setup_window_closed" if len(window) >= n_win else "waiting")
+    side = trig["side"]
+    wanted = 1 if side == "LONG" else -1
+    bar = window[trig["k"]]
+    trig_open = _dt(bar.dt)
+    trig_close = trig_open + timedelta(minutes=15)
+    entry = bar.close
+    buffer = spread_price(symbol) + float(_c("H4OS_STOP_BUFFER_ATR", 0.15)) * av
+    stop = trig["extreme"] - buffer if side == "LONG" else trig["extreme"] + buffer
+    risk = (entry - stop) * wanted
+    if risk <= 0:
+        return None, "bad_risk"
+    prev_h4 = _prev_h4(h4, m15, t0)
+    if prev_h4 is None:
+        return None, "no_prev_h4"
+    p_lo, p_hi = prev_h4
+    # TP1: 1R, or the previous H4 extreme when it sits between 0.6R and 1R.
+    tp1, tp1_src = entry + wanted * risk, "1R"
+    ref = p_hi if side == "LONG" else p_lo
+    dist = (ref - entry) * wanted
+    if 0.6 * risk <= dist <= risk:
+        tp1, tp1_src = ref, ("хай прошлой H4" if side == "LONG" else "лоу прошлой H4")
+    ext = float(_c("H4OS_FIB_EXTENSION", 1.618))
+    fib = p_lo + ext * (p_hi - p_lo) if side == "LONG" else p_hi - ext * (p_hi - p_lo)
+    tp2, tp2_src = fib, f"{ext:g} прошлой H4"
+    if (tp2 - tp1) * wanted < 0.5 * risk:
+        tp2, tp2_src = entry + wanted * 2 * risk, f"2R: {ext:g} уже позади или слишком близко"
+    h1_closed = _h1_upto(h1, trig_close)
+    h1_bias = _bias("H1", h1_closed)
+    h4_closed = [b for b in (h4 or []) if (d := _dt(b.dt)) and d + timedelta(hours=4) <= trig_close]
+    h4_bias = _bias("H4", h4_closed)
+    news = _news_hit(symbol, events, trig_close)
+    sweep_bar = window[trig["sweep_i"]]
+    sweep_price = sweep_bar.low if side == "LONG" else sweep_bar.high
+    e = {
+        "key": f"{symbol}|{t0.isoformat()}", "symbol": symbol, "side": side,
+        "t0": t0.isoformat(), "session": _sessions()[t0.hour], "line": line,
+        "sweep_dt": sweep_bar.dt, "sweep_price": sweep_price,
+        "sweep_depth_atr": abs(sweep_price - line) / av,
+        "break_level": trig["break_level"], "trigger_dt": bar.dt,
+        "trigger_close_utc": trig_close.isoformat(), "entry": entry, "stop": stop,
+        "risk": risk, "risk_atr": risk / av, "atr_h1": av,
+        "tp1": tp1, "tp1_src": tp1_src, "tp2": tp2, "tp2_src": tp2_src,
+        "rr_tp2": (tp2 - entry) * wanted / risk,
+        "prev_h4_low": p_lo, "prev_h4_high": p_hi,
+        "h1_bias": h1_bias, "h4_bias": h4_bias, "news": news,
+        "minutes_from_open": int((trig_close - t0).total_seconds() // 60),
+    }
+    # Filters, in the order a trader would read them.
+    rejects = []
+    if risk > float(_c("H4OS_MAX_STOP_ATR", 1.0)) * av:
+        rejects.append("stop_too_wide")
+    mode = str(_c("H4OS_H1_FILTER", "strict")).lower()
+    if mode == "strict" and h1_bias != wanted:
+        rejects.append("h1_not_aligned")
+    elif mode == "soft" and h1_bias == -wanted:
+        rejects.append("h1_against")
+    if _c("H4OS_H4_NOT_AGAINST", True) and h4_bias == -wanted:
+        rejects.append("h4_against")
+    if news:
+        rejects.append("news")
+    e["rejects"] = rejects
+    if rejects and apply_filters:
+        return e, rejects[0]
+    return e, "ok"
+
+
+# ───────────────────────────── исход сделки ─────────────────────────────
+def simulate(e: dict, after: list[Candle], max_hold_h: float | None = None) -> dict:
+    """Outcome on M15 bars AFTER the trigger. Pessimistic inside one bar:
+    stop before target. Half closed at TP1, rest to TP2 or breakeven."""
+    side = 1 if e["side"] == "LONG" else -1
+    entry, stop, risk = e["entry"], e["stop"], e["risk"]
+    tp1_r = (e["tp1"] - entry) * side / risk
+    tp2_r = (e["tp2"] - entry) * side / risk
+    hold = timedelta(hours=float(max_hold_h if max_hold_h is not None else _c("H4OS_MAX_HOLD_HOURS", 24)))
+    start = _dt(e["trigger_close_utc"])
+    tp1_done = False
+    for b in after:
+        d = _dt(b.dt)
+        if not d or d < start:
+            continue
+        if d + timedelta(minutes=15) - start > hold:
+            r_now = (b.open - entry) * side / risk
+            r = 0.5 * tp1_r + 0.5 * max(0.0, r_now) if tp1_done else r_now
+            return {"result": "TIMEOUT", "r": round(r, 3), "closed_dt": b.dt, "tp1": tp1_done}
+        hit_stop = (b.low <= stop) if side > 0 else (b.high >= stop)
+        if not tp1_done:
+            if hit_stop:
+                return {"result": "SL", "r": -1.0, "closed_dt": b.dt, "tp1": False}
+            if (b.high >= e["tp1"]) if side > 0 else (b.low <= e["tp1"]):
+                tp1_done = True
+                stop = entry  # breakeven for the second half
+                if (b.high >= e["tp2"]) if side > 0 else (b.low <= e["tp2"]):
+                    return {"result": "TP2", "r": round(0.5 * tp1_r + 0.5 * tp2_r, 3), "closed_dt": b.dt, "tp1": True}
+            continue
+        if (b.low <= stop) if side > 0 else (b.high >= stop):
+            return {"result": "TP1_BE", "r": round(0.5 * tp1_r, 3), "closed_dt": b.dt, "tp1": True}
+        if (b.high >= e["tp2"]) if side > 0 else (b.low <= e["tp2"]):
+            return {"result": "TP2", "r": round(0.5 * tp1_r + 0.5 * tp2_r, 3), "closed_dt": b.dt, "tp1": True}
+    return {"result": "OPEN", "r": None, "closed_dt": "", "tp1": tp1_done}
+
+
+# ───────────────────────────── бэктест ─────────────────────────────
+def backtest(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle] | None = None) -> list[dict]:
+    """Every session H4 candle in the history, same code path as live."""
+    if not m15:
+        return []
+    start, end = _dt(m15[0].dt), _dt(m15[-1].dt)
+    rows = []
+    for t0 in session_opens_between(start + timedelta(hours=4), end):
+        e, reason = evaluate_window(symbol, m15, h1, h4 or [], t0, None, apply_filters=False)
+        row = {"symbol": symbol, "t0": t0.isoformat(), "reason": reason, "event": e}
+        if e is not None:
+            row["outcome"] = simulate(e, m15)
+        rows.append(row)
+    return rows
+
+
+def _summary(trades: list[dict]) -> str:
+    done = [t for t in trades if t["outcome"]["r"] is not None]
+    if not done:
+        return "сделок нет"
+    rs = [t["outcome"]["r"] for t in done]
+    wins = sum(1 for r in rs if r > 0)
+    eq = peak = dd = 0.0
+    for r in rs:
+        eq += r; peak = max(peak, eq); dd = max(dd, peak - eq)
+    sl = sum(1 for t in done if t["outcome"]["result"] == "SL")
+    tp2 = sum(1 for t in done if t["outcome"]["result"] == "TP2")
+    return (f"{len(done)} сд. · в плюс {wins / len(done) * 100:.0f}% · итого {sum(rs):+.1f}R · "
+            f"средн. {sum(rs) / len(done):+.2f}R · просадка {dd:.1f}R · стоп {sl} · TP2 {tp2}")
+
+
+def backtest_report(rows: list[dict]) -> str:
+    """Telegram text: with filters vs. raw, per session and per pair."""
+    if not rows:
+        return "Бэктест: нет данных."
+    trig = [r for r in rows if r.get("event") is not None]
+    filtered = [r for r in trig if not r["event"]["rejects"]]
+    pairs = sorted({r["symbol"] for r in rows})
+    first = min(r["t0"] for r in rows)[:10]; last = max(r["t0"] for r in rows)[:10]
+    reasons: dict[str, int] = {}
+    for r in trig:
+        for x in r["event"]["rejects"]:
+            reasons[x] = reasons.get(x, 0) + 1
+    names = {"stop_too_wide": "стоп шире лимита", "h1_not_aligned": "H1 не по направлению",
+             "h1_against": "H1 против", "h4_against": "H4 против", "news": "новости"}
+    lines = [f"{HEADER} · БЭКТЕСТ", f"Период: {first} – {last} · пар: {len(pairs)}",
+             f"Свечей H4 Лондон/НЙ: {len(rows)} · сетапов (снятие + разворот): {len(trig)}", "",
+             "С фильтрами (как в живом модуле):", "  " + _summary(filtered)]
+    for sess in _sessions().values():
+        part = [r for r in filtered if r["event"]["session"] == sess]
+        lines.append(f"  {sess}: " + _summary(part))
+    lines += ["", "Без фильтров (все сетапы):", "  " + _summary(trig)]
+    if reasons:
+        lines.append("Отсеяно фильтрами: " + ", ".join(f"{names.get(k, k)} {v}" for k, v in sorted(reasons.items(), key=lambda kv: -kv[1])))
+    lines += ["", "По парам (с фильтрами):"]
+    for p in pairs:
+        lines.append(f"  {p}: " + _summary([r for r in filtered if r["symbol"] == p]))
+    lines += ["", "Исход внутри одной M15 считается худшим (сначала стоп). Новости в бэктесте не учитываются: "
+              "живой модуль их режет дополнительно. Спред заложен только в стоп."]
+    return "\n".join(lines)
+
+
+def backtest_csv(rows: list[dict]) -> bytes:
+    cols = ["symbol", "t0", "session", "side", "entry", "stop", "tp1", "tp2", "risk_atr",
+            "h1_bias", "h4_bias", "rejects", "result", "r", "closed_dt"]
+    out = [",".join(cols)]
+    for r in rows:
+        e = r.get("event")
+        if not e:
+            continue
+        o = r.get("outcome") or {}
+        vals = [e["symbol"], e["t0"], e["session"], e["side"], fmt(e["symbol"], e["entry"]),
+                fmt(e["symbol"], e["stop"]), fmt(e["symbol"], e["tp1"]), fmt(e["symbol"], e["tp2"]),
+                f"{e['risk_atr']:.2f}", str(e["h1_bias"]), str(e["h4_bias"]), "|".join(e["rejects"]),
+                o.get("result", ""), "" if o.get("r") is None else str(o.get("r")), o.get("closed_dt", "")]
+        out.append(",".join(v.replace(",", ";") for v in vals))
+    return ("\n".join(out) + "\n").encode("utf-8")
+
+
+# ───────────────────────────── карточка ─────────────────────────────
+def _local(iso: str) -> str:
+    d = _dt(iso)
+    return d.astimezone(AMSTERDAM).strftime("%d.%m %H:%M") if d else "?"
+
+
+def _bias_word(v: int) -> str:
+    return "вверх" if v > 0 else "вниз" if v < 0 else "нейтрально"
+
+
+def format_message(e: dict) -> str:
+    s = e["symbol"]
+    long_ = e["side"] == "LONG"
+    pip = pip_size(s)
+    t0_local = _dt(e["t0"]).astimezone(AMSTERDAM).strftime("%H:%M")
+    lines = [
+        f"{HEADER} · {'ЛОНГ 🟢' if long_ else 'ШОРТ 🔴'}",
+        f"💱 {s} · свеча H4 {t0_local} ({e['session']})",
+        f"📏 Линия открытия H4: {fmt(s, e['line'])}",
+        f"🧹 Снят {'минимум' if long_ else 'максимум'}: {fmt(s, e['sweep_price'])} "
+        f"({e['sweep_depth_atr']:.2f} ATR {'под' if long_ else 'над'} линией)",
+        f"↩️ Разворот: M15 закрылась {'выше максимума' if long_ else 'ниже минимума'} после открытия "
+        f"{fmt(s, e['break_level'])}",
+        "",
+        f"▶️ Вход: {fmt(s, e['entry'])} (закрытие M15 {_local(e['trigger_close_utc'])})",
+        f"⛔ Стоп: {fmt(s, e['stop'])} · {e['risk'] / pip:.1f} п. · {e['risk_atr']:.2f} ATR",
+        f"🎯 TP1: {fmt(s, e['tp1'])} ({e['tp1_src']}) — закрыть половину, стоп в безубыток",
+        f"🎯 TP2: {fmt(s, e['tp2'])} ({e['tp2_src']}) · 1:{e['rr_tp2']:.1f}",
+        "",
+        f"Тренд H1: {_bias_word(e['h1_bias'])} · H4: {_bias_word(e['h4_bias'])}",
+        "Новости ±30 мин: " + ("нет важных" if e.get("news_checked", True) else "календарь недоступен"),
+    ]
+    if _c("H4OS_TEST_LABEL", True):
+        lines.append("🧪 Новый модуль — проверяем на демо")
+    lines.append("🕐 " + _local(e["trigger_close_utc"]) + " (Europe/Amsterdam) · M15 закрыта")
+    return "\n".join(lines)
+
+
+# ───────────────────────────── картинка ─────────────────────────────
+def render_chart(e: dict, m15: list[Candle]) -> io.BytesIO:
+    from PIL import Image, ImageDraw, ImageFont
+    s = e["symbol"]; long_ = e["side"] == "LONG"
+    t0 = _dt(e["t0"]); trig_close = _dt(e["trigger_close_utc"])
+    # 12 M15 before the open (context), the window, then whatever closed after.
+    before = [b for b in m15 if (d := _dt(b.dt)) and t0 - timedelta(hours=3) <= d < t0]
+    after = [b for b in m15 if (d := _dt(b.dt)) and t0 <= d < trig_close + timedelta(hours=4)]
+    bars = (before + after)[-60:]
+    W, H = 1200, 760
+    im = Image.new("RGB", (W, H), "#10131d"); d = ImageDraw.Draw(im, "RGBA")
+    try:
+        path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        bold = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+        f_big = ImageFont.truetype(bold, 24); f = ImageFont.truetype(path, 17); f_s = ImageFont.truetype(path, 14)
+    except OSError:
+        f_big = f = f_s = ImageFont.load_default()
+    L, R, T, B = 70, 1010, 92, 660
+    tp_far = e["tp2"]
+    vals = [v for c in bars for v in (c.low, c.high)] + [e["stop"], e["tp1"], tp_far, e["line"]]
+    lo, hi = min(vals), max(vals); pad = (hi - lo) * 0.06 or 1e-4; lo -= pad; hi += pad
+    n = max(1, len(bars))
+    step = (R - L) / n
+    x = lambda i: L + step * (i + 0.5)
+    y = lambda p: B - (p - lo) / (hi - lo) * (B - T)
+    for k in range(6):
+        yy = T + k * (B - T) / 5
+        d.line((L, yy, R, yy), fill="#293143")
+        d.text((R + 8, yy - 8), fmt(s, hi - k * (hi - lo) / 5), fill="#9aa4b5", font=f_s)
+    idx = {b.dt: i for i, b in enumerate(bars)}
+    i_open = idx.get(next((b.dt for b in bars if _dt(b.dt) == t0), ""), 0)
+    i_trig = idx.get(e["trigger_dt"], n - 1)
+    i_sweep = idx.get(e["sweep_dt"], i_open)
+    win_end = x(i_open) - step / 2 + step * (int(_c("H4OS_WINDOW_MINUTES", 120)) // 15)
+    # 2h window shading
+    d.rectangle((x(i_open) - step / 2, T, min(R, win_end), B), fill="#ffffff0d")
+    d.text((x(i_open) - step / 2 + 6, T + 4), "окно 2 ч", fill="#9aa4b5", font=f_s)
+    # risk / reward boxes from the entry bar to the right edge
+    xe = x(i_trig)
+
+    def box(p1: float, p2: float, fill: str, outline: str):
+        y1, y2 = sorted((y(p1), y(p2)))
+        d.rectangle((xe, y1, R, y2), fill=fill, outline=outline)
+
+    box(e["entry"], e["stop"], "#ff5c6c33", "#ff5c6c88")
+    box(e["entry"], e["tp1"], "#37d67a2e", "#37d67a88")
+    box(e["tp1"], e["tp2"], "#37d67a18", "#37d67a66")
+    # H4 open line (dashed)
+    yl = y(e["line"]); xx = x(i_open) - step / 2
+    while xx < R:
+        d.line((xx, yl, min(R, xx + 12), yl), fill="#f4dc4b", width=2); xx += 20
+    # candles
+    cw = max(3, step * 0.6)
+    for i, c in enumerate(bars):
+        col = "#37d67a" if c.close >= c.open else "#ff5c6c"
+        if i < i_open:
+            col = col + "77"
+        d.line((x(i), y(c.high), x(i), y(c.low)), fill=col, width=2)
+        a, b = y(c.open), y(c.close)
+        d.rectangle((x(i) - cw / 2, min(a, b), x(i) + cw / 2, max(a, b) + 1), fill=col)
+    # H4 open marker
+    d.line((x(i_open) - step / 2, T, x(i_open) - step / 2, B), fill="#f4dc4b66", width=1)
+    # break level (high/low after the open) up to the trigger
+    yb = y(e["break_level"])
+    d.line((x(i_open) - step / 2, yb, xe, yb), fill="#7fb2ff", width=2)
+    # sweep marker + arrow
+    sx, sy = x(i_sweep), y(e["sweep_price"])
+    d.ellipse((sx - 9, sy - 9, sx + 9, sy + 9), outline="#ffffff", width=3)
+    ay = sy + (34 if long_ else -34)
+    d.line((sx, ay, sx, sy + (12 if long_ else -12)), fill="#ffffff", width=3)
+    d.polygon([(sx - 7, sy + (16 if long_ else -16)), (sx + 7, sy + (16 if long_ else -16)), (sx, sy + (10 if long_ else -10))], fill="#ffffff")
+    st = f"снятие {fmt(s, e['sweep_price'])}"
+    d.text((sx - d.textlength(st, font=f_s) / 2, ay + (4 if long_ else -22)), st, fill="#ffffff", font=f_s)
+    # entry marker
+    ey = y(e["entry"])
+    d.ellipse((xe - 8, ey - 8, xe + 8, ey + 8), fill="#42e889" if long_ else "#ff6575", outline="#ffffff", width=2)
+
+    def label(price: float, text: str, color: str):
+        yy = y(price)
+        tw = d.textlength(text, font=f_s)
+        d.rounded_rectangle((R - tw - 16, yy - 11, R - 2, yy + 11), radius=5, fill="#161b27ee", outline=color, width=2)
+        d.text((R - tw - 9, yy - 8), text, fill=color, font=f_s)
+
+    label(e["tp2"], f"TP2 {fmt(s, e['tp2'])}", "#37d67a")
+    label(e["tp1"], f"TP1 {fmt(s, e['tp1'])}", "#37d67a")
+    label(e["entry"], f"Вход {fmt(s, e['entry'])}", "#ffffff")
+    label(e["stop"], f"Стоп {fmt(s, e['stop'])}", "#ff5c6c")
+    # Break level sits above the line for LONG, below for SHORT: its label goes
+    # on the far side, the line label on the near side, so they never overlap.
+    d.text((L + 4, yl + 4 if long_ else yl - 22), f"открытие H4 {fmt(s, e['line'])}", fill="#f4dc4b", font=f_s)
+    d.text((L + 4, yb - 22 if long_ else yb + 4),
+           f"{'максимум' if long_ else 'минимум'} после открытия {fmt(s, e['break_level'])}",
+           fill="#7fb2ff", font=f_s)
+    # header + side plaque
+    t0_local = t0.astimezone(AMSTERDAM).strftime("%d.%m %H:%M")
+    d.text((L, 24), f"{s} · H4 OPEN SWEEP · M15", fill="#f1f5fb", font=f_big)
+    d.text((L, 58), f"свеча H4 {t0_local} · {e['session']} · тренд H1 {_bias_word(e['h1_bias'])}", fill="#aeb7c6", font=f)
+    plaque = "ЛОНГ ↑" if long_ else "ШОРТ ↓"; pc = "#37d67a" if long_ else "#ff5c6c"
+    tw = d.textlength(plaque, font=f_big)
+    d.rounded_rectangle((W - 30 - tw - 24, 20, W - 30, 58), radius=9, fill="#161b27", outline=pc, width=3)
+    d.text((W - 30 - tw - 12, 25), plaque, fill=pc, font=f_big)
+    d.text((L, 680), f"Риск {e['risk_atr']:.2f} ATR · TP1 = {e['tp1_src']} · TP2 1:{e['rr_tp2']:.1f}",
+           fill="#f1f5fb", font=f)
+    d.text((L, 712), "Жёлтый пунктир — открытие H4 · синяя — уровень разворота · закрытые M15", fill="#9aa4b5", font=f_s)
+    out = io.BytesIO(); out.name = f"h4os_{s.replace('/', '')}_{e['side']}.png"
+    im.save(out, "PNG"); out.seek(0)
+    return out
+
+
+def image_for_alert(text: str) -> io.BytesIO | None:
+    card = _PENDING_CARDS.get(text)
+    if not card or not _c("H4OS_CHART_IMAGES", True):
+        return None
+    try:
+        return render_chart(card[0], card[1])
+    except Exception:
+        log.exception("H4OS_CHART_FAILED")
+        return None
+
+
+# ───────────────────────────── состояние ─────────────────────────────
+def _path() -> Path:
+    root = os.getenv("STATE_DIR", "").strip()
+    return (Path(root) if root else Path(__file__).resolve().parent) / "h4_open_sweep_state.json"
+
+
+def _load() -> dict:
+    try:
+        d = json.loads(_path().read_text())
+        return d if isinstance(d, dict) else {}
+    except (FileNotFoundError, ValueError, OSError):
+        return {}
+
+
+def _save(d: dict) -> None:
+    p = _path(); p.parent.mkdir(parents=True, exist_ok=True)
+    t = p.with_suffix(".tmp"); t.write_text(json.dumps(d, ensure_ascii=False, indent=1)); t.replace(p)
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256((text or "").encode()).hexdigest()[:20]
+
+
+# ───────────────────────────── живой скан ─────────────────────────────
+def process_market(market: dict, events=None, now: datetime | None = None, *, news_ok: bool = True) -> list[str]:
+    """New + still-undelivered cards. Delivery calls mark_delivered(text)."""
+    now = now or datetime.now(timezone.utc)
+    _PENDING_CARDS.clear()
+    state = _load()
+    sent = state.setdefault("sent", {}); pending = state.setdefault("pending", {})
+    ttl = timedelta(minutes=float(_c("H4OS_MAX_LATE_MINUTES", 20)))
+    msgs = []
+    for digest, item in list(pending.items()):
+        e = (item or {}).get("event") or {}
+        tc = _dt(e.get("trigger_close_utc"))
+        if not tc or now - tc > ttl or e.get("key") in sent:
+            pending.pop(digest, None)
+            if tc and e.get("key") not in sent:
+                log.warning("H4OS_EXPIRED_UNSENT key=%s", e.get("key"))
+            continue
+        text = format_message(e)
+        msgs.append(text)
+        by = market.get(e["symbol"]) or {}
+        _PENDING_CARDS[text] = (e, _final_m15(by))
+    pkeys = {(v or {}).get("event", {}).get("key") for v in pending.values()}
+    window = timedelta(minutes=int(_c("H4OS_WINDOW_MINUTES", 120))) + ttl
+    opens = session_opens_between(now - window, now)
+    for symbol in getattr(cfg, "H4OS_PAIRS", None) or cfg.PAIRS:
+        try:
+            by = market.get(symbol) or {}
+            m15 = _final_m15(by)
+            h1 = closed_candles(by.get("H1") or [], 60)
+            h4 = closed_candles(by.get("H4") or [], 240)
+            for t0 in opens:
+                key = f"{symbol}|{t0.isoformat()}"
+                if key in sent or key in pkeys:
+                    continue
+                e, reason = evaluate_window(symbol, m15, h1, h4, t0, events)
+                if e is None:
+                    continue
+                if reason != "ok":
+                    sent[key] = "skip:" + reason  # one decision per H4 candle
+                    if key not in _SKIP_LOGGED:
+                        _SKIP_LOGGED.add(key)
+                        log.info("H4OS_SKIP key=%s side=%s reason=%s risk_atr=%.2f h1=%s",
+                                 key, e["side"], ",".join(e["rejects"]), e["risk_atr"], e["h1_bias"])
+                    continue
+                tc = _dt(e["trigger_close_utc"])
+                if now - tc > ttl:
+                    sent[key] = "late"
+                    log.info("H4OS_LATE key=%s trigger_close=%s", key, e["trigger_close_utc"])
+                    continue
+                # Anti-late: price after the trigger already hit the stop or
+                # ran more than H4OS_MAX_RUN_R toward the target.
+                last = m15[-1] if m15 else None
+                if last is not None and _dt(last.dt) and _dt(last.dt) >= tc:
+                    w = 1 if e["side"] == "LONG" else -1
+                    after = [b for b in m15 if _dt(b.dt) >= tc]
+                    worst = min(b.low for b in after) if w > 0 else max(b.high for b in after)
+                    run = (last.close - e["entry"]) * w / e["risk"]
+                    if (worst - e["stop"]) * w <= 0 or run > float(_c("H4OS_MAX_RUN_R", 0.5)):
+                        sent[key] = "moved"
+                        log.info("H4OS_MOVED key=%s run_r=%.2f", key, run)
+                        continue
+                e["news_checked"] = bool(news_ok)
+                mode = str(_c("H4_OPEN_SWEEP_MODE", "send")).lower()
+                if mode != "send":
+                    sent[key] = "observe"
+                    log.info("H4OS_OBSERVE key=%s side=%s entry=%s stop=%s tp1=%s tp2=%s",
+                             key, e["side"], e["entry"], e["stop"], e["tp1"], e["tp2"])
+                    continue
+                text = format_message(e)
+                pending[_digest(text)] = {"event": e}
+                pkeys.add(key)
+                msgs.append(text)
+                _PENDING_CARDS[text] = (e, m15)
+                log.info("H4OS_SIGNAL key=%s side=%s entry=%s", key, e["side"], e["entry"])
+        except Exception:
+            log.exception("H4OS %s", symbol)
+    if len(sent) > 800:
+        state["sent"] = dict(list(sent.items())[-600:])
+    if len(_SKIP_LOGGED) > 3000:
+        _SKIP_LOGGED.clear()
+    _save(state)
+    return msgs
+
+
+def mark_delivered(text: str) -> bool:
+    state = _load()
+    item = (state.get("pending") or {}).pop(_digest(text), None)
+    if not item:
+        return False
+    e = item["event"]
+    state.setdefault("sent", {})[e["key"]] = "sent"
+    state.setdefault("active", {})[e["key"]] = {"event": e, "tp1": False, "notified": []}
+    _save(state)
+    _PENDING_CARDS.pop(text, None)
+    return True
+
+
+# ───────────────────────────── сопровождение ─────────────────────────────
+_RESULT_TEXT = {
+    "SL": "❌ Стоп",
+    "TP1": "✅ TP1 взят — половину закрыть, стоп в безубыток",
+    "TP1_BE": "➖ Остаток закрыт в безубыток (после TP1)",
+    "TP2": "🎯 TP2 взят",
+    "TIMEOUT": "⏱ Закрыто по времени",
+}
+
+
+def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]]:
+    """(id, text) messages for delivered trades: TP1 / SL / BE / TP2 / timeout."""
+    if not _c("H4OS_FOLLOWUPS", True):
+        return []
+    state = _load(); active = state.setdefault("active", {}); out = []
+    for key, item in list(active.items()):
+        e = item.get("event") or {}
+        by = market.get(e.get("symbol")) or {}
+        m15 = _final_m15(by)
+        if not m15:
+            continue
+        o = simulate(e, m15)
+        item["outcome"] = o
+        events = []
+        if o["tp1"]:
+            events.append("TP1")
+        if o["result"] in ("SL", "TP1_BE", "TP2", "TIMEOUT"):
+            events.append(o["result"])
+        for ev in events:
+            fid = f"{key}|{ev}"
+            if fid in item.get("notified", []):
+                continue
+            s = e["symbol"]
+            r = f" · итог {o['r']:+.2f}R" if ev != "TP1" and o.get("r") is not None else ""
+            out.append((fid, f"{HEADER} · {s} {'ЛОНГ' if e['side'] == 'LONG' else 'ШОРТ'}\n"
+                             f"{_RESULT_TEXT[ev]}{r}\nВход {fmt(s, e['entry'])} · свеча H4 {_local(e['t0'])}"))
+    _save(state)
+    return out
+
+
+def mark_followup_delivered(fid: str) -> None:
+    state = _load(); active = state.setdefault("active", {})
+    key, ev = fid.rsplit("|", 1)
+    item = active.get(key)
+    if not item:
+        return
+    item.setdefault("notified", []).append(fid)
+    if ev in ("SL", "TP1_BE", "TP2", "TIMEOUT"):
+        e = item["event"]
+        r = (item.get("outcome") or {}).get("r")
+        state.setdefault("results", []).append({"key": key, "symbol": e["symbol"], "side": e["side"],
+                                                "session": e["session"], "result": ev, "r": r,
+                                                "t0": e["t0"]})
+        active.pop(key, None)
+    state["results"] = state.get("results", [])[-300:]
+    _save(state)
+
+
+def stats_text() -> str:
+    state = _load()
+    res = state.get("results", [])
+    active = state.get("active", {})
+    lines = [f"{HEADER} · ЖУРНАЛ", f"Режим: {_c('H4_OPEN_SWEEP_MODE', 'send')} · открытых сделок: {len(active)}"]
+    if not res:
+        lines.append("Закрытых сделок пока нет.")
+    else:
+        counts: dict[str, int] = {}
+        for r in res:
+            counts[r["result"]] = counts.get(r["result"], 0) + 1
+        rs = [r["r"] for r in res if isinstance(r.get("r"), (int, float))]
+        total = f" · итого {sum(rs):+.1f}R" if rs else ""
+        lines.append(f"Закрыто: {len(res)}{total} · " + " · ".join(f"{k} {v}" for k, v in counts.items()))
+        for r in res[-10:]:
+            rr = f" {r['r']:+.2f}R" if isinstance(r.get("r"), (int, float)) else ""
+            lines.append(f"  {_local(r['t0'])} {r['symbol']} {r['side']} {r['session']}: {r['result']}{rr}")
+    skipped = [v for v in state.get("sent", {}).values() if str(v).startswith("skip:")]
+    if skipped:
+        by: dict[str, int] = {}
+        for v in skipped:
+            by[v[5:]] = by.get(v[5:], 0) + 1
+        lines.append("Сетапы, отсеянные фильтрами: " + ", ".join(f"{k} {v}" for k, v in by.items()))
+    return "\n".join(lines)

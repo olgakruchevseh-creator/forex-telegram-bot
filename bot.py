@@ -58,6 +58,7 @@ import consolidation_zone
 import amd_power_of_three
 import weekly_rhythm_context
 import crt_candle_range
+import h4_open_sweep
 import ohlc_movement
 import liquidity_sweep
 import poc_profile
@@ -2095,6 +2096,86 @@ async def _deliver_m15_entries(app: Application, chat_id: int, state: dict, text
     return sent
 
 
+async def cmd_h4sweep(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Stage92: /h4sweep — журнал модуля H4 Open Sweep."""
+    await update.message.reply_text(h4_open_sweep.stats_text()[:3900])
+
+
+def _h4sweep_backtest_run() -> tuple[str, bytes]:
+    """Read-only: fetch deep M15/H1/H4 once, run the live rules on history."""
+    api_key = env("TWELVE_DATA_API_KEY")
+    series: dict[str, dict[str, list[Candle]]] = {s: {} for s in cfg.PAIRS}
+    sizes = {"M15": ("15min", int(getattr(cfg, "H4OS_BACKTEST_M15_BARS", 5000))),
+             "H1": ("1h", 1500), "H4": ("4h", 400)}
+    for tf_key, (api, size) in sizes.items():
+        data = _request_series(",".join(cfg.PAIRS), {"key": tf_key, "api": api, "candles": size}, api_key)
+        for symbol, candles in _extract_pairs(data).items():
+            series[symbol][tf_key] = market_hours.drop_weekend_bars(candles, tf_key)
+        time.sleep(cfg.REQUEST_PAUSE_SEC)
+    rows = []
+    for symbol, by in series.items():
+        m15 = closed_candles(by.get("M15") or [], 15)
+        if len(m15) < 200:
+            continue
+        rows += h4_open_sweep.backtest(symbol, m15, closed_candles(by.get("H1") or [], 60),
+                                       closed_candles(by.get("H4") or [], 240))
+    return h4_open_sweep.backtest_report(rows), h4_open_sweep.backtest_csv(rows)
+
+
+async def cmd_h4sweep_backtest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Stage92: /h4sweep_backtest — бэктест H4 Open Sweep на ~50 днях M15."""
+    await update.message.reply_text("H4 Open Sweep: загружаю историю M15 и считаю, 1–2 минуты…")
+    try:
+        text, payload = await asyncio.to_thread(_h4sweep_backtest_run)
+    except Exception:
+        log.exception("H4OS_BACKTEST_FAILED")
+        await update.message.reply_text("Бэктест не получился — подробности в логах Railway (H4OS_BACKTEST_FAILED).")
+        return
+    await update.message.reply_text(text[:3900])
+    import io as _io
+    doc = _io.BytesIO(payload)
+    doc.name = "h4_open_sweep_backtest_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M") + ".csv"
+    await update.message.reply_document(document=doc, filename=doc.name, caption="Все сетапы с исходами")
+
+
+async def _deliver_h4_open_sweep(app: Application, chat_id: int, market: dict) -> int:
+    """Stage92: H4 Open Sweep is an M15-entry module with a 2-hour window.
+    The unified admission holds M15 cards until the next CLOSED H1 (up to
+    45 min) - that would deliver a stale entry. The module applies its own
+    H1 trend, news, stop-size and anti-late filters, so its cards go straight
+    out (like Stage45 M15 entries). Undelivered cards stay pending in the
+    module and are retried on the next scan until H4OS_MAX_LATE_MINUTES."""
+    try:
+        events = newsmod.load_events()
+        news_ok = newsmod.calendar_status() in ("live", "cache")
+    except Exception:
+        log.exception("H4OS_NEWS_UNAVAILABLE")
+        events, news_ok = [], False
+    sent = 0
+    for text in h4_open_sweep.process_market(market, events, news_ok=news_ok):
+        image = h4_open_sweep.image_for_alert(text)
+        display = localize_telegram(text)
+        try:
+            if image is not None:
+                await _photo_with_text(app, chat_id, image, display,
+                                       h4_open_sweep.HEADER + " · разбор ответом на это фото")
+            else:
+                await _send_parts(app, int(chat_id), display)
+        except Exception:
+            log.exception("H4OS_SEND_FAILED retry=next_scan")
+            break
+        h4_open_sweep.mark_delivered(text)
+        sent += 1
+    for fid, text in h4_open_sweep.followups(market):
+        try:
+            await _send_parts(app, int(chat_id), localize_telegram(text))
+        except Exception:
+            log.exception("H4OS_FOLLOWUP_SEND_FAILED retry=next_scan")
+            break
+        h4_open_sweep.mark_followup_delivered(fid)
+    return sent
+
+
 async def _deliver_observation_card(app: Application, chat_id: int, text: str, image=None) -> None:
     """Stage39: observation card as is — no «⚡ РЕШЕНИЕ» trade header."""
     display_text = localize_telegram(text)
@@ -3156,6 +3237,12 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             log.exception("PATTERN_M15_PROCESS_FAILED")
 
         memory_scan_stage8.mark("patterns")
+        if getattr(cfg, "H4_OPEN_SWEEP_ENABLED", True):
+            try:
+                await _deliver_h4_open_sweep(context.application, int(chat_id), market)
+            except Exception:
+                scan_stats.note_fail("h4_open_sweep"); log.exception("Ошибка модуля H4 Open Sweep")
+        memory_scan_stage8.mark("h4_open_sweep")
         # One admission route for ALL 26 detector sources, including mandatory
         # AMD / Levels / PDH and older retry cards. Unconfirmed M5/M15 cards
         # survive until the next CLOSED H1; stale cards never get a free retry.
@@ -4073,6 +4160,7 @@ def _trim_runtime_chart_caches(limit: int | None = None) -> int:
         (weekly_rhythm_context, "_PENDING_CARDS"),
         (levels, "_PENDING_CARDS"),
         (fib_smc, "_PENDING_CARDS"),
+        (h4_open_sweep, "_PENDING_CARDS"),
     )
     if patterns is not None:
         specs = specs + ((patterns, "_PENDING_CARDS"),)
@@ -4172,6 +4260,8 @@ def main() -> None:
     app.add_handler(CommandHandler("pdh_pdl_audit", _owner_handler(cmd_pdh_pdl_audit)))
     app.add_handler(CommandHandler("storage_growth", _owner_handler(cmd_storage_growth)))
     app.add_handler(CommandHandler("h1_backfill", _owner_handler(cmd_h1_backfill)))
+    app.add_handler(CommandHandler("h4sweep", _owner_handler(cmd_h4sweep)))
+    app.add_handler(CommandHandler("h4sweep_backtest", _owner_handler(cmd_h4sweep_backtest)))
     app.job_queue.run_repeating(scan_job, interval=cfg.SCAN_EVERY_MINUTES * 60, first=20)
     app.job_queue.run_repeating(briefing_job, interval=cfg.SCAN_EVERY_MINUTES * 60, first=45)
     log.info("Бот запущен.")
