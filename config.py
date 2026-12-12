@@ -2323,3 +2323,38 @@ H4OS_FOLLOWUPS = True                 # сообщения TP1 / стоп / бе
 H4OS_CHART_IMAGES = True
 H4OS_TEST_LABEL = True                # строка «Новый модуль — проверяем на демо»
 H4OS_BACKTEST_M15_BARS = 5000         # /h4sweep_backtest: ~50 дней истории M15
+
+# ── Stage93 · H4 OPEN DRIVE (h4_open_drive.py) ───────────────────────────────
+# Пара к Sweep. Рывок от линии открытия H4 (Лондон/НЙ) в первый час →
+# откат, который НЕ касается линии → закрытие M15 за прошлой свечой → вход.
+# Сессии, спред и окно новостей — общие с Sweep (H4OS_SESSIONS_UTC,
+# H4OS_SPREAD_PIPS, H4OS_NEWS_MINUTES).
+H4_OPEN_DRIVE_ENABLED = True          # False — модуль полностью выключен
+H4_OPEN_DRIVE_MODE = "send"           # "observe" — только строки H4OD_* в логе, без карточек
+H4OD_PAIRS = None                     # None = все PAIRS
+H4OD_WINDOW_MINUTES = 120             # вход — в первые 2 часа свечи H4
+H4OD_DRIVE_MINUTES = 60               # рывок — в первый час
+H4OD_MIN_DRIVE_ATR = 0.5              # рывок: закрытие M15 дальше линии на 0.5 × ATR(H1)
+H4OD_MAX_COUNTER_ATR = 0.10           # до рывка другая сторона не снята глубже 0.1 ATR (иначе это Sweep)
+H4OD_MIN_PULLBACK = 0.25              # откат минимум 25 % рывка
+H4OD_CANCEL_BUFFER_ATR = 0.0          # касание линии до входа = рывок ложный (❌)
+H4OD_MAX_GAP_ATR = 0.15
+H4OD_ATR_PERIOD = 14
+H4OD_STOP_BUFFER_ATR = 0.15           # запас за минимумом отката (плюс спред)
+H4OD_MAX_STOP_ATR = 1.0               # стоп шире 1 × ATR(H1) — вход пропускается
+H4OD_FIB_EXTENSION = 1.618            # TP2 от прошлой свечи H4
+H4OD_H1_FILTER = "strict"             # strict: ПОКУПКА только при H1 вверх · soft: не против · off
+H4OD_H4_NOT_AGAINST = True
+H4OD_WAIT_CARDS = True                # карточка «⏳ ЖДЁМ» с картинкой, когда рывок найден
+H4OD_MAX_LATE_MINUTES = 20            # карточка старше 20 мин после закрытия M15 не уходит
+H4OD_MAX_RUN_R = 0.5                  # цена уже ушла > 0.5R от входа — поздно
+H4OD_MAX_HOLD_HOURS = 24
+H4OD_FOLLOWUPS = True                 # TP1 / стоп / безубыток / TP2
+H4OD_CHART_IMAGES = True
+H4OD_TEST_LABEL = True                # строка «Новый модуль — проверяем на демо»
+# Sweep: карточка «⏳ ЖДЁМ РАЗВОРОТ» с картинкой, когда линия снята, а разворота ещё нет
+H4OS_WAIT_CARDS = True
+H4OS_WAIT_MIN_SWEEP_ATR = 0.25        # «ждём разворот» — только если линия снята глубже 0.25 ATR
+# Итог закрытой свечи H4 Лондона (13:00) и Нью-Йорка (17:00): одно сообщение по всем парам
+H4_OPEN_REPORT_ENABLED = True
+H4OPEN_REPORT_MAX_LATE_MINUTES = 60   # бот был недоступен дольше — итог за эту свечу не шлём

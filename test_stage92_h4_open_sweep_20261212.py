@@ -205,7 +205,7 @@ def _live(tmp_path, monkeypatch, now, *, win=LONG_WIN, after=None, mode="send"):
 def test_live_card_once_with_image(tmp_path, monkeypatch):
     now = T0 + timedelta(minutes=61)
     msgs, market = _live(tmp_path, monkeypatch, now)
-    assert len(msgs) == 1 and msgs[0].startswith(m.HEADER) and "ЛОНГ" in msgs[0]
+    assert len(msgs) == 1 and msgs[0].startswith(m.HEADER) and "ПОКУПКА" in msgs[0]
     assert "Вход: 1.10030" in msgs[0] and "TP1" in msgs[0] and "Стоп" in msgs[0]
     img = m.image_for_alert(msgs[0])
     assert img is not None and img.read(8) == b"\x89PNG\r\n\x1a\n"

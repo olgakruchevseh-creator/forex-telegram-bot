@@ -179,14 +179,8 @@ def find_trigger(window: list[Candle], line: float, sweep_need: float) -> dict |
     return None
 
 
-def evaluate_window(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle],
-                    t0: datetime, events=None, *, apply_filters: bool = True) -> tuple[dict | None, str]:
-    """Evaluate ONE session H4 candle. Returns (event, reason).
-
-    `event` is returned only with reason "ok". With apply_filters=False the
-    H1/H4/news/max-stop filters are reported in the event but do not reject
-    (used by the backtest to compare with/without filters).
-    """
+def _window_ctx(m15: list[Candle], h1: list[Candle], t0: datetime, *, min_bars: int = 2):
+    """(window, n_win, atr, line) for a session H4 candle, or (None, reason)."""
     if t0.hour not in _sessions():
         return None, "not_session_candle"
     window_min = int(_c("H4OS_WINDOW_MINUTES", 120))
@@ -201,7 +195,7 @@ def evaluate_window(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[C
         if _dt(b.dt) != t0 + timedelta(minutes=15 * a):
             return None, "m15_gap_in_window"
         window.append(b)
-    if len(window) < 2:
+    if len(window) < min_bars:
         return None, "window_not_started"
     h1_before = _h1_upto(h1, t0)
     if len(h1_before) < 20:
@@ -215,9 +209,72 @@ def evaluate_window(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[C
     prev = m15[i0 - 1]
     if _dt(prev.dt) != t0 - timedelta(minutes=15):
         return None, "no_bar_before_open"
-    gap = abs(line - prev.close)
-    if gap > float(_c("H4OS_MAX_GAP_ATR", 0.15)) * av:
+    if abs(line - prev.close) > float(_c("H4OS_MAX_GAP_ATR", 0.15)) * av:
         return None, "open_gap"
+    return (window, n_win, av, line), "ok"
+
+
+def sweep_watch(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle],
+                t0: datetime) -> dict | None:
+    """Stage93 «⏳ ЖДЁМ РАЗВОРОТ»: the line was swept, the reversal close is
+    still pending. First swept side wins (the same bar order find_trigger
+    uses). state: WAIT (window open, no trigger), DONE (a trigger exists -
+    evaluate_window owns it), EXPIRED (window closed without a reversal)."""
+    ctx, _ = _window_ctx(m15, h1, t0, min_bars=1)
+    if ctx is None:
+        return None
+    window, n_win, av, line = ctx
+    need = float(_c("H4OS_MIN_SWEEP_ATR", 0.10)) * av
+    for j, bar in enumerate(window):
+        side = "LONG" if bar.low < line - need else "SHORT" if bar.high > line + need else ""
+        if not side:
+            continue
+        w = 1 if side == "LONG" else -1
+        upto = window[:j + 1]
+        sweep_close = _dt(bar.dt) + timedelta(minutes=15)
+        trig = find_trigger(window, line, need)
+        state = "DONE" if trig else ("EXPIRED" if len(window) >= n_win else "WAIT")
+        h1_bias = _bias("H1", _h1_upto(h1, sweep_close))
+        h4_closed = [b for b in (h4 or []) if (d := _dt(b.dt)) and d + timedelta(hours=4) <= sweep_close]
+        h4_bias = _bias("H4", h4_closed)
+        # Deepest point so far on the swept side (the sweep can still deepen).
+        xi = min(range(len(window)), key=lambda i: window[i].low) if w > 0 else \
+            max(range(len(window)), key=lambda i: window[i].high)
+        ext = window[xi].low if w > 0 else window[xi].high
+        bar = window[xi]
+        rejects = []
+        mode = str(_c("H4OS_H1_FILTER", "strict")).lower()
+        if mode == "strict" and h1_bias != w:
+            rejects.append("h1_not_aligned")
+        elif mode == "soft" and h1_bias == -w:
+            rejects.append("h1_against")
+        if _c("H4OS_H4_NOT_AGAINST", True) and h4_bias == -w:
+            rejects.append("h4_against")
+        return {
+            "key": f"{symbol}|{t0.isoformat()}", "symbol": symbol, "side": side, "state": state,
+            "t0": t0.isoformat(), "session": _sessions()[t0.hour], "line": line, "atr_h1": av,
+            "sweep_dt": bar.dt, "sweep_close_utc": sweep_close.isoformat(), "sweep_price": ext,
+            "sweep_depth_atr": abs(ext - line) / av,
+            # the level a closed M15 must break (it can still move until the reversal)
+            "break_level": max(b.high for b in window) if w > 0 else min(b.low for b in window),
+            "window_end_utc": (t0 + timedelta(minutes=15 * n_win)).isoformat(),
+            "h1_bias": h1_bias, "h4_bias": h4_bias, "rejects": rejects,
+        }
+    return None
+
+
+def evaluate_window(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle],
+                    t0: datetime, events=None, *, apply_filters: bool = True) -> tuple[dict | None, str]:
+    """Evaluate ONE session H4 candle. Returns (event, reason).
+
+    `event` is returned only with reason "ok". With apply_filters=False the
+    H1/H4/news/max-stop filters are reported in the event but do not reject
+    (used by the backtest to compare with/without filters).
+    """
+    ctx, why = _window_ctx(m15, h1, t0)
+    if ctx is None:
+        return None, why
+    window, n_win, av, line = ctx
     trig = find_trigger(window, line, float(_c("H4OS_MIN_SWEEP_ATR", 0.10)) * av)
     if trig is None:
         return None, ("no_setup_window_closed" if len(window) >= n_win else "waiting")
@@ -418,7 +475,7 @@ def format_message(e: dict) -> str:
     pip = pip_size(s)
     t0_local = _dt(e["t0"]).astimezone(AMSTERDAM).strftime("%H:%M")
     lines = [
-        f"{HEADER} · {'ЛОНГ 🟢' if long_ else 'ШОРТ 🔴'}",
+        f"{HEADER} · {'ПОКУПКА 🟢' if long_ else 'ПРОДАЖА 🔴'}",
         f"💱 {s} · свеча H4 {t0_local} ({e['session']})",
         f"📏 Линия открытия H4: {fmt(s, e['line'])}",
         f"🧹 Снят {'минимум' if long_ else 'максимум'}: {fmt(s, e['sweep_price'])} "
@@ -537,7 +594,7 @@ def render_chart(e: dict, m15: list[Candle]) -> io.BytesIO:
     t0_local = t0.astimezone(AMSTERDAM).strftime("%d.%m %H:%M")
     d.text((L, 24), f"{s} · H4 OPEN SWEEP · M15", fill="#f1f5fb", font=f_big)
     d.text((L, 58), f"свеча H4 {t0_local} · {e['session']} · тренд H1 {_bias_word(e['h1_bias'])}", fill="#aeb7c6", font=f)
-    plaque = "ЛОНГ ↑" if long_ else "ШОРТ ↓"; pc = "#37d67a" if long_ else "#ff5c6c"
+    plaque = "ПОКУПКА ↑" if long_ else "ПРОДАЖА ↓"; pc = "#37d67a" if long_ else "#ff5c6c"
     tw = d.textlength(plaque, font=f_big)
     d.rounded_rectangle((W - 30 - tw - 24, 20, W - 30, 58), radius=9, fill="#161b27", outline=pc, width=3)
     d.text((W - 30 - tw - 12, 25), plaque, fill=pc, font=f_big)
@@ -549,11 +606,115 @@ def render_chart(e: dict, m15: list[Candle]) -> io.BytesIO:
     return out
 
 
+def format_wait(e: dict) -> str:
+    s = e["symbol"]; long_ = e["side"] == "LONG"
+    t0_local = _dt(e["t0"]).astimezone(AMSTERDAM).strftime("%H:%M")
+    end = _dt(e["window_end_utc"]).astimezone(AMSTERDAM).strftime("%H:%M")
+    lines = [
+        f"{HEADER} · ⏳ ЖДЁМ РАЗВОРОТ {'ВВЕРХ' if long_ else 'ВНИЗ'}",
+        f"💱 {s} · свеча H4 {t0_local} ({e['session']}) · линия {fmt(s, e['line'])}",
+        f"🧹 Снят {'минимум' if long_ else 'максимум'}: {fmt(s, e['sweep_price'])} "
+        f"({e['sweep_depth_atr']:.2f} ATR {'под' if long_ else 'над'} линией)",
+        f"Вход ({'покупка' if long_ else 'продажа'}) — если M15 закроется "
+        f"{'выше' if long_ else 'ниже'} {fmt(s, e['break_level'])} "
+        f"({'максимум' if long_ else 'минимум'} после открытия).",
+        f"⌛ Окно до {end}. Нет закрытия — разворота нет.",
+        f"Тренд H1: {_bias_word(e['h1_bias'])} · H4: {_bias_word(e['h4_bias'])}",
+    ]
+    if _c("H4OS_TEST_LABEL", True):
+        lines.append("🧪 Новый модуль — проверяем на демо · это ещё не вход")
+    return "\n".join(lines)
+
+
+def render_wait(e: dict, m15: list[Candle]) -> io.BytesIO:
+    """⏳ card picture: line, the sweep, the level to close beyond, time left."""
+    from PIL import Image, ImageDraw, ImageFont
+    s = e["symbol"]; long_ = e["side"] == "LONG"
+    t0 = _dt(e["t0"]); end = _dt(e["window_end_utc"])
+    bars = [b for b in m15 if (d := _dt(b.dt)) and t0 - timedelta(hours=3) <= d < end][-60:]
+    W, H = 1200, 760
+    im = Image.new("RGB", (W, H), "#10131d"); d = ImageDraw.Draw(im, "RGBA")
+    try:
+        path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        bold = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+        f_big = ImageFont.truetype(bold, 24); f = ImageFont.truetype(path, 17); f_s = ImageFont.truetype(path, 14)
+    except OSError:
+        f_big = f = f_s = ImageFont.load_default()
+    L, R, T, B = 70, 1010, 92, 660
+    extra = 0
+    if bars:
+        left = end - (_dt(bars[-1].dt) + timedelta(minutes=15))
+        extra = max(0, int(left.total_seconds() // 900)) + 1
+    vals = [v for c in bars for v in (c.low, c.high)] + [e["line"], e["break_level"], e["sweep_price"]]
+    lo, hi = min(vals), max(vals); pad = (hi - lo) * 0.08 or 1e-4; lo -= pad; hi += pad
+    n = max(1, len(bars) + extra); step = (R - L) / n
+    x = lambda i: L + step * (i + 0.5)
+    y = lambda p: B - (p - lo) / (hi - lo) * (B - T)
+    for k in range(6):
+        yy = T + k * (B - T) / 5
+        d.line((L, yy, R, yy), fill="#293143")
+        d.text((R + 8, yy - 8), fmt(s, hi - k * (hi - lo) / 5), fill="#9aa4b5", font=f_s)
+    i_open = next((i for i, b in enumerate(bars) if _dt(b.dt) == t0), 0)
+    i_sweep = next((i for i, b in enumerate(bars) if b.dt == e["sweep_dt"]), i_open)
+    x_open = x(i_open) - step / 2
+    n_win = int(_c("H4OS_WINDOW_MINUTES", 120)) // 15
+    xw = min(R, x_open + step * n_win)
+    d.rectangle((x_open, T, xw, B), fill="#ffffff0b")
+    d.text((x_open + 6, T + 4), "окно 2 ч", fill="#9aa4b5", font=f_s)
+    d.line((xw, T, xw, B), fill="#9aa4b588", width=1)
+    d.text((xw - d.textlength("конец окна", font=f_s) - 6, B - 22), "конец окна", fill="#9aa4b5", font=f_s)
+    yl = y(e["line"]); xx = x_open
+    while xx < R:
+        d.line((xx, yl, min(R, xx + 12), yl), fill="#f4dc4b", width=2); xx += 20
+    cw = max(3, step * 0.6)
+    for i, c in enumerate(bars):
+        col = "#37d67a" if c.close >= c.open else "#ff5c6c"
+        if i < i_open:
+            col += "77"
+        d.line((x(i), y(c.high), x(i), y(c.low)), fill=col, width=2)
+        a, b = y(c.open), y(c.close)
+        d.rectangle((x(i) - cw / 2, min(a, b), x(i) + cw / 2, max(a, b) + 1), fill=col)
+    # the level a closed M15 must break: solid up to now, dashed to the window end
+    yb = y(e["break_level"]); xn = x(len(bars) - 1) + step / 2
+    d.line((x_open, yb, xn, yb), fill="#7fb2ff", width=2)
+    xx = xn
+    while xx < xw:
+        d.line((xx, yb, min(xw, xx + 10), yb), fill="#7fb2ff", width=2); xx += 16
+    sx, sy = x(i_sweep), y(e["sweep_price"])
+    d.ellipse((sx - 9, sy - 9, sx + 9, sy + 9), outline="#ffffff", width=3)
+    st = f"снятие {fmt(s, e['sweep_price'])}"
+    d.text((sx - d.textlength(st, font=f_s) / 2, sy + (14 if long_ else -32)), st, fill="#ffffff", font=f_s)
+
+    def label(price: float, text: str, color: str):
+        yy = y(price); tw = d.textlength(text, font=f_s)
+        d.rounded_rectangle((R - tw - 16, yy - 11, R - 2, yy + 11), radius=5, fill="#161b27ee", outline=color, width=2)
+        d.text((R - tw - 9, yy - 8), text, fill=color, font=f_s)
+
+    label(e["break_level"], f"{'закрытие выше' if long_ else 'закрытие ниже'} {fmt(s, e['break_level'])}", "#7fb2ff")
+    d.text((L + 4, yl + 4 if long_ else yl - 22), f"открытие H4 {fmt(s, e['line'])}", fill="#f4dc4b", font=f_s)
+    t0_local = t0.astimezone(AMSTERDAM).strftime("%d.%m %H:%M")
+    d.text((L, 24), f"{s} · H4 OPEN SWEEP · M15", fill="#f1f5fb", font=f_big)
+    d.text((L, 58), f"свеча H4 {t0_local} · {e['session']} · тренд H1 {_bias_word(e['h1_bias'])}", fill="#aeb7c6", font=f)
+    plaque = "ЖДЁМ РАЗВОРОТ ↑" if long_ else "ЖДЁМ РАЗВОРОТ ↓"
+    tw = d.textlength(plaque, font=f_big)
+    d.rounded_rectangle((W - 30 - tw - 24, 20, W - 30, 58), radius=9, fill="#161b27", outline="#f4dc4b", width=3)
+    d.text((W - 30 - tw - 12, 25), plaque, fill="#f4dc4b", font=f_big)
+    d.text((L, 680), f"Линия снята на {e['sweep_depth_atr']:.2f} ATR · вход, если M15 закроется за синей линией до конца окна",
+           fill="#f1f5fb", font=f)
+    d.text((L, 712), "Жёлтый пунктир — открытие H4 · синяя — уровень разворота · белый круг — снятие · закрытые M15",
+           fill="#9aa4b5", font=f_s)
+    out = io.BytesIO(); out.name = f"h4os_{s.replace('/', '')}_{e['side']}_WAIT.png"
+    im.save(out, "PNG"); out.seek(0)
+    return out
+
+
 def image_for_alert(text: str) -> io.BytesIO | None:
     card = _PENDING_CARDS.get(text)
     if not card or not _c("H4OS_CHART_IMAGES", True):
         return None
     try:
+        if card[0].get("state") == "WAIT":
+            return render_wait(card[0], card[1])
         return render_chart(card[0], card[1])
     except Exception:
         log.exception("H4OS_CHART_FAILED")
@@ -594,17 +755,22 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
     msgs = []
     for digest, item in list(pending.items()):
         e = (item or {}).get("event") or {}
-        tc = _dt(e.get("trigger_close_utc"))
-        if not tc or now - tc > ttl or e.get("key") in sent:
+        kind = (item or {}).get("kind", "entry")
+        tc = _dt(e.get("trigger_close_utc") if kind == "entry" else e.get("sweep_close_utc"))
+        skey = e.get("key") if kind == "entry" else f"{e.get('key')}|wait"
+        if not tc or now - tc > ttl or skey in sent or (kind == "wait" and e.get("key") in sent):
             pending.pop(digest, None)
-            if tc and e.get("key") not in sent:
-                log.warning("H4OS_EXPIRED_UNSENT key=%s", e.get("key"))
+            if tc and skey not in sent:
+                log.warning("H4OS_EXPIRED_UNSENT key=%s", skey)
             continue
-        text = format_message(e)
+        text = format_message(e) if kind == "entry" else format_wait(e)
         msgs.append(text)
         by = market.get(e["symbol"]) or {}
         _PENDING_CARDS[text] = (e, _final_m15(by))
-    pkeys = {(v or {}).get("event", {}).get("key") for v in pending.values()}
+    pkeys = {(v or {}).get("event", {}).get("key") for v in pending.values()
+             if (v or {}).get("kind", "entry") == "entry"}
+    wkeys = {(v or {}).get("event", {}).get("key") for v in pending.values()
+             if (v or {}).get("kind") == "wait"}
     window = timedelta(minutes=int(_c("H4OS_WINDOW_MINUTES", 120))) + ttl
     opens = session_opens_between(now - window, now)
     for symbol in getattr(cfg, "H4OS_PAIRS", None) or cfg.PAIRS:
@@ -619,6 +785,38 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                     continue
                 e, reason = evaluate_window(symbol, m15, h1, h4, t0, events)
                 if e is None:
+                    # Stage93 «⏳ ЖДЁМ РАЗВОРОТ»: the line is swept, no reversal yet.
+                    wk = key + "|wait"
+                    if wk in sent or key in wkeys or not _c("H4OS_WAIT_CARDS", True):
+                        continue
+                    wt = sweep_watch(symbol, m15, h1, h4, t0)
+                    if not wt or wt["state"] != "WAIT":
+                        continue
+                    if wt["sweep_depth_atr"] < float(_c("H4OS_WAIT_MIN_SWEEP_ATR", 0.25)):
+                        continue        # not recorded: the sweep may still deepen
+                    # A move that H4 Open Drive counts as a drive is not a sweep.
+                    try:
+                        import h4_open_drive
+                        dv, _ = h4_open_drive.evaluate_drive(symbol, m15, h1, h4, t0, None, apply_filters=False)
+                    except Exception:
+                        dv = None
+                    if dv is not None and dv["side"] != wt["side"]:
+                        continue
+                    if wt["rejects"]:
+                        sent[wk] = "filtered"
+                        continue
+                    if now - _dt(wt["sweep_close_utc"]) > ttl:
+                        sent[wk] = "late"
+                        continue
+                    if str(_c("H4_OPEN_SWEEP_MODE", "send")).lower() != "send":
+                        sent[wk] = "observe"
+                        log.info("H4OS_WAIT key=%s side=%s", key, wt["side"])
+                        continue
+                    text = format_wait(wt)
+                    pending[_digest(text)] = {"event": wt, "kind": "wait"}
+                    wkeys.add(key); msgs.append(text)
+                    _PENDING_CARDS[text] = (wt, m15)
+                    log.info("H4OS_WAIT_CARD key=%s side=%s depth_atr=%.2f", key, wt["side"], wt["sweep_depth_atr"])
                     continue
                 if reason != "ok":
                     sent[key] = "skip:" + reason  # one decision per H4 candle
@@ -644,6 +842,17 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                         sent[key] = "moved"
                         log.info("H4OS_MOVED key=%s run_r=%.2f", key, run)
                         continue
+                # Stage93: never the opposite way while a delivered H4 Open
+                # Drive trade on this same H4 candle is still open.
+                try:
+                    import h4_open_drive
+                    d_side = h4_open_drive.active_side(symbol, t0.isoformat())
+                except Exception:
+                    d_side = ""
+                if d_side and d_side != e["side"]:
+                    sent[key] = "skip:drive_open_opposite"
+                    log.info("H4OS_SKIP key=%s side=%s reason=drive_open_opposite", key, e["side"])
+                    continue
                 e["news_checked"] = bool(news_ok)
                 mode = str(_c("H4_OPEN_SWEEP_MODE", "send")).lower()
                 if mode != "send":
@@ -651,8 +860,15 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                     log.info("H4OS_OBSERVE key=%s side=%s entry=%s stop=%s tp1=%s tp2=%s",
                              key, e["side"], e["entry"], e["stop"], e["tp1"], e["tp2"])
                     continue
+                # An undelivered ⏳ card is superseded by the entry itself.
+                for dg, item in list(pending.items()):
+                    if (item or {}).get("kind") == "wait" and item["event"].get("key") == key:
+                        pending.pop(dg, None)
+                        stale = format_wait(item["event"])
+                        if stale in msgs:
+                            msgs.remove(stale); _PENDING_CARDS.pop(stale, None)
                 text = format_message(e)
-                pending[_digest(text)] = {"event": e}
+                pending[_digest(text)] = {"event": e, "kind": "entry"}
                 pkeys.add(key)
                 msgs.append(text)
                 _PENDING_CARDS[text] = (e, m15)
@@ -673,7 +889,14 @@ def mark_delivered(text: str) -> bool:
     if not item:
         return False
     e = item["event"]
+    if item.get("kind") == "wait":
+        state.setdefault("sent", {})[e["key"] + "|wait"] = "sent"
+        state.setdefault("watch", {})[e["key"]] = {"event": e}
+        _save(state)
+        _PENDING_CARDS.pop(text, None)
+        return True
     state.setdefault("sent", {})[e["key"]] = "sent"
+    state.setdefault("watch", {}).pop(e["key"], None)
     state.setdefault("active", {})[e["key"]] = {"event": e, "tp1": False, "notified": []}
     _save(state)
     _PENDING_CARDS.pop(text, None)
@@ -692,9 +915,12 @@ _RESULT_TEXT = {
 
 def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]]:
     """(id, text) messages for delivered trades: TP1 / SL / BE / TP2 / timeout."""
-    if not _c("H4OS_FOLLOWUPS", True):
-        return []
+    now = now or datetime.now(timezone.utc)
     state = _load(); active = state.setdefault("active", {}); out = []
+    out += _watch_followups(state, market, now)
+    if not _c("H4OS_FOLLOWUPS", True):
+        _save(state)
+        return out
     for key, item in list(active.items()):
         e = item.get("event") or {}
         by = market.get(e.get("symbol")) or {}
@@ -714,15 +940,66 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
                 continue
             s = e["symbol"]
             r = f" · итог {o['r']:+.2f}R" if ev != "TP1" and o.get("r") is not None else ""
-            out.append((fid, f"{HEADER} · {s} {'ЛОНГ' if e['side'] == 'LONG' else 'ШОРТ'}\n"
+            out.append((fid, f"{HEADER} · {s} {'ПОКУПКА' if e['side'] == 'LONG' else 'ПРОДАЖА'}\n"
                              f"{_RESULT_TEXT[ev]}{r}\nВход {fmt(s, e['entry'])} · свеча H4 {_local(e['t0'])}"))
     _save(state)
+    return out
+
+
+def _watch_followups(state: dict, market: dict, now: datetime) -> list[tuple[str, str]]:
+    """Resolve delivered ⏳ cards: no reversal in the window, or the reversal
+    came but the entry was filtered / late. A delivered entry closes the
+    watch itself (mark_delivered)."""
+    out = []
+    watch = state.setdefault("watch", {})
+    sent = state.get("sent", {})
+    for key, item in list(watch.items()):
+        e = item.get("event") or {}
+        t0 = _dt(e.get("t0"))
+        if key in state.get("active", {}) or not t0:
+            watch.pop(key, None); continue
+        if any((v or {}).get("kind", "entry") == "entry" and (v or {}).get("event", {}).get("key") == key
+               for v in (state.get("pending") or {}).values()):
+            continue
+        by = market.get(e.get("symbol")) or {}
+        m15 = _final_m15(by)
+        h1 = closed_candles(by.get("H1") or [], 60)
+        h4 = closed_candles(by.get("H4") or [], 240)
+        ev, reason = evaluate_window(e["symbol"], m15, h1, h4, t0, None, apply_filters=False) if m15 else (None, "")
+        s = e["symbol"]; side = "ПОКУПКА" if e["side"] == "LONG" else "ПРОДАЖА"
+        if ev is not None:
+            dec = str(sent.get(key, ""))
+            if dec == "sent":
+                watch.pop(key, None); continue
+            if not dec:
+                continue
+            why = {"late": "разворот найден поздно", "moved": "цена ушла до отправки",
+                   "observe": "режим наблюдения"}.get(dec, "вход отсеян фильтрами")
+            if ev["side"] != e["side"]:
+                why = "разворот случился в обратную сторону — " + why
+            out.append((f"{key}|NOENTRY", f"{HEADER} · {s} · ⌛ БЕЗ ВХОДА ({side})\n"
+                                          f"Разворот был, но {why}."))
+        elif reason == "no_setup_window_closed":
+            out.append((f"{key}|NOREV", f"{HEADER} · {s} · ⌛ РАЗВОРОТА НЕ БЫЛО ({side})\n"
+                                        f"Окно 2 ч закрылось: после снятия {fmt(s, e['sweep_price'])} M15 не закрылась "
+                                        f"{'выше максимума' if e['side'] == 'LONG' else 'ниже минимума'} после открытия."))
+        elif now - t0 > timedelta(hours=8):
+            watch.pop(key, None)
     return out
 
 
 def mark_followup_delivered(fid: str) -> None:
     state = _load(); active = state.setdefault("active", {})
     key, ev = fid.rsplit("|", 1)
+    if ev in ("NOENTRY", "NOREV"):
+        item = state.setdefault("watch", {}).pop(key, None)
+        if item:
+            e = item["event"]
+            state.setdefault("waits", []).append({"key": key, "symbol": e["symbol"], "side": e["side"],
+                                                  "result": ev, "t0": e["t0"]})
+            state["waits"] = state["waits"][-300:]
+        _save(state)
+        return
     item = active.get(key)
     if not item:
         return
@@ -742,7 +1019,12 @@ def stats_text() -> str:
     state = _load()
     res = state.get("results", [])
     active = state.get("active", {})
-    lines = [f"{HEADER} · ЖУРНАЛ", f"Режим: {_c('H4_OPEN_SWEEP_MODE', 'send')} · открытых сделок: {len(active)}"]
+    lines = [f"{HEADER} · ЖУРНАЛ", f"Режим: {_c('H4_OPEN_SWEEP_MODE', 'send')} · ждём разворот: "
+             f"{len(state.get('watch', {}))} · открытых сделок: {len(active)}"]
+    waits = state.get("waits", [])
+    if waits:
+        nr = sum(1 for w in waits if w["result"] == "NOREV")
+        lines.append(f"«Ждём разворот» без входа: {len(waits)} (разворота не было {nr})")
     if not res:
         lines.append("Закрытых сделок пока нет.")
     else:

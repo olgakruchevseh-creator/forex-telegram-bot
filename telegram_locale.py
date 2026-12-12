@@ -97,7 +97,9 @@ _WORDS = {
 }
 
 # Stage31: устойчивые названия методов, которые нельзя переводить по словам.
-_PROTECTED = ("CANDLE RANGE THEORY", "INITIAL BALANCE")
+_PROTECTED = ("CANDLE RANGE THEORY", "INITIAL BALANCE",
+              # Stage93: module names, "SWEEP" alone is translated word-wise
+              "OPEN SWEEP", "OPEN DRIVE")
 
 # Названия узнаваемых концепций оставляем, но даём русский смысл.
 _NAMES = (

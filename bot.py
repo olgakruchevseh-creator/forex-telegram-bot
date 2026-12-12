@@ -59,6 +59,8 @@ import amd_power_of_three
 import weekly_rhythm_context
 import crt_candle_range
 import h4_open_sweep
+import h4_open_drive
+import h4_open_report
 import ohlc_movement
 import liquidity_sweep
 import poc_profile
@@ -2101,8 +2103,8 @@ async def cmd_h4sweep(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await update.message.reply_text(h4_open_sweep.stats_text()[:3900])
 
 
-def _h4sweep_backtest_run() -> tuple[str, bytes]:
-    """Read-only: fetch deep M15/H1/H4 once, run the live rules on history."""
+def _h4_backtest_series() -> dict[str, dict[str, list[Candle]]]:
+    """Read-only: deep M15/H1/H4 for all pairs (shared by Sweep and Drive)."""
     api_key = env("TWELVE_DATA_API_KEY")
     series: dict[str, dict[str, list[Candle]]] = {s: {} for s in cfg.PAIRS}
     sizes = {"M15": ("15min", int(getattr(cfg, "H4OS_BACKTEST_M15_BARS", 5000))),
@@ -2112,14 +2114,23 @@ def _h4sweep_backtest_run() -> tuple[str, bytes]:
         for symbol, candles in _extract_pairs(data).items():
             series[symbol][tf_key] = market_hours.drop_weekend_bars(candles, tf_key)
         time.sleep(cfg.REQUEST_PAUSE_SEC)
+    return series
+
+
+def _h4_backtest_rows(module) -> tuple[str, bytes]:
+    """Run one H4-open module (same code as live) over the deep history."""
     rows = []
-    for symbol, by in series.items():
+    for symbol, by in _h4_backtest_series().items():
         m15 = closed_candles(by.get("M15") or [], 15)
         if len(m15) < 200:
             continue
-        rows += h4_open_sweep.backtest(symbol, m15, closed_candles(by.get("H1") or [], 60),
-                                       closed_candles(by.get("H4") or [], 240))
-    return h4_open_sweep.backtest_report(rows), h4_open_sweep.backtest_csv(rows)
+        rows += module.backtest(symbol, m15, closed_candles(by.get("H1") or [], 60),
+                                closed_candles(by.get("H4") or [], 240))
+    return module.backtest_report(rows), module.backtest_csv(rows)
+
+
+def _h4sweep_backtest_run() -> tuple[str, bytes]:
+    return _h4_backtest_rows(h4_open_sweep)
 
 
 async def cmd_h4sweep_backtest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2173,6 +2184,63 @@ async def _deliver_h4_open_sweep(app: Application, chat_id: int, market: dict) -
             log.exception("H4OS_FOLLOWUP_SEND_FAILED retry=next_scan")
             break
         h4_open_sweep.mark_followup_delivered(fid)
+    return sent
+
+
+async def cmd_h4drive(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Stage93: /h4drive — журнал модуля H4 Open Drive."""
+    await update.message.reply_text(h4_open_drive.stats_text()[:3900])
+
+
+async def cmd_h4drive_backtest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Stage93: /h4drive_backtest — бэктест H4 Open Drive на ~50 днях M15."""
+    await update.message.reply_text("H4 Open Drive: загружаю историю M15 и считаю, 1–2 минуты…")
+    try:
+        text, payload = await asyncio.to_thread(_h4_backtest_rows, h4_open_drive)
+    except Exception:
+        log.exception("H4OD_BACKTEST_FAILED")
+        await update.message.reply_text("Бэктест не получился — подробности в логах Railway (H4OD_BACKTEST_FAILED).")
+        return
+    await update.message.reply_text(text[:3900])
+    import io as _io
+    doc = _io.BytesIO(payload)
+    doc.name = "h4_open_drive_backtest_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M") + ".csv"
+    await update.message.reply_document(document=doc, filename=doc.name, caption="Все рывки с исходами")
+
+
+async def _deliver_h4_open_drive(app: Application, chat_id: int, market: dict) -> int:
+    """Stage93: H4 Open Drive — the pair of H4 Open Sweep. Same delivery path:
+    own H1/H4/news/stop/anti-late filters, straight out like Stage45 M15
+    entries. ⏳ wait and 🟢/🔴 entry cards come with a chart; ❌/⌛ and trade
+    follow-ups are short texts. Undelivered cards are retried next scan."""
+    try:
+        events = newsmod.load_events()
+        news_ok = newsmod.calendar_status() in ("live", "cache")
+    except Exception:
+        log.exception("H4OD_NEWS_UNAVAILABLE")
+        events, news_ok = [], False
+    sent = 0
+    for text in h4_open_drive.process_market(market, events, news_ok=news_ok):
+        image = h4_open_drive.image_for_alert(text)
+        display = localize_telegram(text)
+        try:
+            if image is not None:
+                await _photo_with_text(app, chat_id, image, display,
+                                       h4_open_drive.HEADER + " · разбор ответом на это фото")
+            else:
+                await _send_parts(app, int(chat_id), display)
+        except Exception:
+            log.exception("H4OD_SEND_FAILED retry=next_scan")
+            break
+        h4_open_drive.mark_delivered(text)
+        sent += 1
+    for fid, text in h4_open_drive.followups(market):
+        try:
+            await _send_parts(app, int(chat_id), localize_telegram(text))
+        except Exception:
+            log.exception("H4OD_FOLLOWUP_SEND_FAILED retry=next_scan")
+            break
+        h4_open_drive.mark_followup_delivered(fid)
     return sent
 
 
@@ -3243,6 +3311,24 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             except Exception:
                 scan_stats.note_fail("h4_open_sweep"); log.exception("Ошибка модуля H4 Open Sweep")
         memory_scan_stage8.mark("h4_open_sweep")
+        # Stage93: Drive runs AFTER Sweep in the same scan, so a Drive entry
+        # opened now is visible to Sweep only from the next scan - Sweep and
+        # Drive cannot both fire on one H4 candle in the same direction by
+        # construction (Drive requires the opposite side NOT swept).
+        if getattr(cfg, "H4_OPEN_DRIVE_ENABLED", True):
+            try:
+                await _deliver_h4_open_drive(context.application, int(chat_id), market)
+            except Exception:
+                scan_stats.note_fail("h4_open_drive"); log.exception("Ошибка модуля H4 Open Drive")
+        memory_scan_stage8.mark("h4_open_drive")
+        # Stage93: one summary per CLOSED London / New York H4 candle.
+        if getattr(cfg, "H4_OPEN_REPORT_ENABLED", True):
+            try:
+                for t0_iso, report in h4_open_report.due_reports(market):
+                    await _send_parts(context.application, int(chat_id), localize_telegram(report))
+                    h4_open_report.mark_sent(t0_iso)
+            except Exception:
+                log.exception("H4OPEN_REPORT_SEND_FAILED retry=next_scan")
         # One admission route for ALL 26 detector sources, including mandatory
         # AMD / Levels / PDH and older retry cards. Unconfirmed M5/M15 cards
         # survive until the next CLOSED H1; stale cards never get a free retry.
@@ -4161,6 +4247,7 @@ def _trim_runtime_chart_caches(limit: int | None = None) -> int:
         (levels, "_PENDING_CARDS"),
         (fib_smc, "_PENDING_CARDS"),
         (h4_open_sweep, "_PENDING_CARDS"),
+        (h4_open_drive, "_PENDING_CARDS"),
     )
     if patterns is not None:
         specs = specs + ((patterns, "_PENDING_CARDS"),)
@@ -4262,6 +4349,8 @@ def main() -> None:
     app.add_handler(CommandHandler("h1_backfill", _owner_handler(cmd_h1_backfill)))
     app.add_handler(CommandHandler("h4sweep", _owner_handler(cmd_h4sweep)))
     app.add_handler(CommandHandler("h4sweep_backtest", _owner_handler(cmd_h4sweep_backtest)))
+    app.add_handler(CommandHandler("h4drive", _owner_handler(cmd_h4drive)))
+    app.add_handler(CommandHandler("h4drive_backtest", _owner_handler(cmd_h4drive_backtest)))
     app.job_queue.run_repeating(scan_job, interval=cfg.SCAN_EVERY_MINUTES * 60, first=20)
     app.job_queue.run_repeating(briefing_job, interval=cfg.SCAN_EVERY_MINUTES * 60, first=45)
     log.info("Бот запущен.")
