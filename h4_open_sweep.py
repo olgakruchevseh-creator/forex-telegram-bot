@@ -242,6 +242,17 @@ def sweep_watch(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candl
             max(range(len(window)), key=lambda i: window[i].high)
         ext = window[xi].low if w > 0 else window[xi].high
         bar = window[xi]
+        # Stage94: the ⏳ card exists only once the sweep is deep enough
+        # (H4OS_WAIT_MIN_SWEEP_ATR). Its freshness is counted from THAT M15,
+        # not from the first 0.1-ATR poke - otherwise a sweep that deepened
+        # slowly was always "late" and the card never went out.
+        deep = float(_c("H4OS_WAIT_MIN_SWEEP_ATR", 0.25)) * av
+        ri = next((i for i, b in enumerate(window)
+                   if (b.low <= line - deep if w > 0 else b.high >= line + deep)), None)
+        ready_close = (_dt(window[ri].dt) + timedelta(minutes=15)) if ri is not None else None
+        if ready_close is not None:
+            h1_bias = _bias("H1", _h1_upto(h1, ready_close))
+            h4_bias = _bias("H4", [b for b in (h4 or []) if (d := _dt(b.dt)) and d + timedelta(hours=4) <= ready_close])
         rejects = []
         mode = str(_c("H4OS_H1_FILTER", "strict")).lower()
         if mode == "strict" and h1_bias != w:
@@ -254,6 +265,7 @@ def sweep_watch(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candl
             "key": f"{symbol}|{t0.isoformat()}", "symbol": symbol, "side": side, "state": state,
             "t0": t0.isoformat(), "session": _sessions()[t0.hour], "line": line, "atr_h1": av,
             "sweep_dt": bar.dt, "sweep_close_utc": sweep_close.isoformat(), "sweep_price": ext,
+            "ready_close_utc": ready_close.isoformat() if ready_close else "",
             "sweep_depth_atr": abs(ext - line) / av,
             # the level a closed M15 must break (it can still move until the reversal)
             "break_level": max(b.high for b in window) if w > 0 else min(b.low for b in window),
@@ -489,7 +501,8 @@ def format_message(e: dict) -> str:
         f"🎯 TP2: {fmt(s, e['tp2'])} ({e['tp2_src']}) · 1:{e['rr_tp2']:.1f}",
         "",
         f"Тренд H1: {_bias_word(e['h1_bias'])} · H4: {_bias_word(e['h4_bias'])}",
-        "Новости ±30 мин: " + ("нет важных" if e.get("news_checked", True) else "календарь недоступен"),
+        f"Новости ±{int(_c('H4OS_NEWS_MINUTES', 30))} мин: "
+        + ("нет важных" if e.get("news_checked", True) else "календарь недоступен"),
     ]
     if _c("H4OS_TEST_LABEL", True):
         lines.append("🧪 Новый модуль — проверяем на демо")
@@ -756,7 +769,8 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
     for digest, item in list(pending.items()):
         e = (item or {}).get("event") or {}
         kind = (item or {}).get("kind", "entry")
-        tc = _dt(e.get("trigger_close_utc") if kind == "entry" else e.get("sweep_close_utc"))
+        tc = _dt(e.get("trigger_close_utc") if kind == "entry"
+                 else (e.get("card_anchor_utc") or e.get("sweep_close_utc")))
         skey = e.get("key") if kind == "entry" else f"{e.get('key')}|wait"
         if not tc or now - tc > ttl or skey in sent or (kind == "wait" and e.get("key") in sent):
             pending.pop(digest, None)
@@ -794,18 +808,24 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                         continue
                     if wt["sweep_depth_atr"] < float(_c("H4OS_WAIT_MIN_SWEEP_ATR", 0.25)):
                         continue        # not recorded: the sweep may still deepen
-                    # A move that H4 Open Drive counts as a drive is not a sweep.
+                    anchor = _dt(wt.get("ready_close_utc")) or _dt(wt["sweep_close_utc"])
+                    # A move that H4 Open Drive counts as a drive is not a sweep -
+                    # until that drive returns to the line (❌ «смотрим Sweep»):
+                    # from then on the card is fresh from the cancel moment.
                     try:
                         import h4_open_drive
                         dv, _ = h4_open_drive.evaluate_drive(symbol, m15, h1, h4, t0, None, apply_filters=False)
                     except Exception:
                         dv = None
                     if dv is not None and dv["side"] != wt["side"]:
-                        continue
+                        if dv["state"] != "CANCEL":
+                            continue
+                        anchor = max(anchor, _dt(dv["cancel_close_utc"]))
                     if wt["rejects"]:
                         sent[wk] = "filtered"
                         continue
-                    if now - _dt(wt["sweep_close_utc"]) > ttl:
+                    wt["card_anchor_utc"] = anchor.isoformat()
+                    if now - anchor > ttl:
                         sent[wk] = "late"
                         continue
                     if str(_c("H4_OPEN_SWEEP_MODE", "send")).lower() != "send":
@@ -875,6 +895,17 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                 log.info("H4OS_SIGNAL key=%s side=%s entry=%s", key, e["side"], e["entry"])
         except Exception:
             log.exception("H4OS %s", symbol)
+    # Stage94: a ⏳ card whose candle got decided in THIS scan (entry sent,
+    # ❌/⌛, filtered, late, moved, observe) must not go out with it.
+    for dg, item in list(pending.items()):
+        if (item or {}).get("kind") != "wait":
+            continue
+        key = (item.get("event") or {}).get("key")
+        if key in sent:
+            pending.pop(dg, None)
+            stale = format_wait(item["event"])
+            if stale in msgs:
+                msgs.remove(stale); _PENDING_CARDS.pop(stale, None)
     if len(sent) > 800:
         state["sent"] = dict(list(sent.items())[-600:])
     if len(_SKIP_LOGGED) > 3000:
@@ -901,6 +932,26 @@ def mark_delivered(text: str) -> bool:
     _save(state)
     _PENDING_CARDS.pop(text, None)
     return True
+
+
+def active_side(symbol: str, t0_iso: str) -> str:
+    """Stage94: side of a delivered, still-open Sweep trade on this H4 candle
+    ('' if none). Drive uses it, so the two modules never hold opposite
+    trades on one candle - the same guard Sweep already applies to Drive."""
+    item = (_load().get("active") or {}).get(f"{symbol}|{t0_iso}")
+    return ((item or {}).get("event") or {}).get("side", "")
+
+
+# Человеческие названия для журнала /h4sweep и /h4drive.
+REASON_RU = {"stop_too_wide": "стоп шире лимита", "h1_not_aligned": "H1 не по направлению",
+             "h1_against": "H1 против", "h4_against": "H4 против", "news": "новости",
+             "drive_open_opposite": "против открытой сделки Drive",
+             "sweep_open_opposite": "против открытой сделки Sweep"}
+RESULT_RU = {"SL": "стоп", "TP1_BE": "TP1 + безубыток", "TP2": "TP2", "TIMEOUT": "по времени"}
+
+
+def side_ru(side: str) -> str:
+    return "ПОКУПКА" if side == "LONG" else "ПРОДАЖА"
 
 
 # ───────────────────────────── сопровождение ─────────────────────────────
@@ -1033,14 +1084,15 @@ def stats_text() -> str:
             counts[r["result"]] = counts.get(r["result"], 0) + 1
         rs = [r["r"] for r in res if isinstance(r.get("r"), (int, float))]
         total = f" · итого {sum(rs):+.1f}R" if rs else ""
-        lines.append(f"Закрыто: {len(res)}{total} · " + " · ".join(f"{k} {v}" for k, v in counts.items()))
+        lines.append(f"Закрыто: {len(res)}{total} · " + " · ".join(f"{RESULT_RU.get(k, k)} {v}" for k, v in counts.items()))
         for r in res[-10:]:
             rr = f" {r['r']:+.2f}R" if isinstance(r.get("r"), (int, float)) else ""
-            lines.append(f"  {_local(r['t0'])} {r['symbol']} {r['side']} {r['session']}: {r['result']}{rr}")
+            lines.append(f"  {_local(r['t0'])} {r['symbol']} {side_ru(r['side'])} {r['session']}: "
+                         f"{RESULT_RU.get(r['result'], r['result'])}{rr}")
     skipped = [v for v in state.get("sent", {}).values() if str(v).startswith("skip:")]
     if skipped:
         by: dict[str, int] = {}
         for v in skipped:
             by[v[5:]] = by.get(v[5:], 0) + 1
-        lines.append("Сетапы, отсеянные фильтрами: " + ", ".join(f"{k} {v}" for k, v in by.items()))
+        lines.append("Сетапы, отсеянные фильтрами: " + ", ".join(f"{REASON_RU.get(k, k)} {v}" for k, v in by.items()))
     return "\n".join(lines)

@@ -42,9 +42,9 @@ from pathlib import Path
 
 import config as cfg
 from analysis import Candle, atr, closed_candles
-from h4_open_sweep import (AMSTERDAM, _bias, _bias_word, _dt, _final_m15, _h1_upto, _local,
-                           _news_hit, _prev_h4, _sessions, _summary, fmt, pip_size,
-                           session_opens_between, simulate, spread_price)
+from h4_open_sweep import (AMSTERDAM, REASON_RU, RESULT_RU, _bias, _bias_word, _dt, _final_m15,
+                           _h1_upto, _local, _news_hit, _prev_h4, _sessions, _summary, fmt,
+                           pip_size, session_opens_between, side_ru, simulate, spread_price)
 
 log = logging.getLogger("fxbot.h4_open_drive")
 HEADER = "🚀 H4 OPEN DRIVE"
@@ -359,7 +359,8 @@ def format_entry(e: dict) -> str:
         f"🎯 TP2: {fmt(s, e['tp2'])} ({e['tp2_src']}) · 1:{e['rr_tp2']:.1f}",
         "",
         _trend_line(e),
-        "Новости ±30 мин: " + ("нет важных" if e.get("news_checked", True) else "календарь недоступен"),
+        f"Новости ±{int(_c('H4OS_NEWS_MINUTES', 30))} мин: "
+        + ("нет важных" if e.get("news_checked", True) else "календарь недоступен"),
     ]
     if _c("H4OD_TEST_LABEL", True):
         lines.append("🧪 Новый модуль — проверяем на демо")
@@ -569,9 +570,13 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
         kind = (item or {}).get("kind", "entry")
         anchor = _dt(e.get("trigger_close_utc") if kind == "entry" else e.get("drive_close_utc"))
         skey = f"{e.get('key')}|{kind}"
-        if not anchor or now - anchor > ttl or skey in sent:
+        # Stage94: an undelivered ⏳ card is dropped once the candle is decided
+        # (❌ cancel / ⌛ expired / filtered): a retry must not announce a drive
+        # that is already dead.
+        decided = kind == "wait" and f"{e.get('key')}|entry" in sent
+        if not anchor or now - anchor > ttl or skey in sent or decided:
             pending.pop(digest, None)
-            if anchor and skey not in sent:
+            if anchor and skey not in sent and not decided:
                 log.warning("H4OD_EXPIRED_UNSENT key=%s", skey)
             continue
         text = format_entry(e) if kind == "entry" else format_wait(e)
@@ -580,6 +585,15 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
     pkeys = {f"{(v or {}).get('event', {}).get('key')}|{(v or {}).get('kind', 'entry')}" for v in pending.values()}
     window = timedelta(minutes=int(_c("H4OD_WINDOW_MINUTES", 120))) + ttl
     send_mode = str(_c("H4_OPEN_DRIVE_MODE", "send")).lower() == "send"
+
+    def drop_wait(key: str) -> None:
+        """Undelivered ⏳ card of a candle that is decided now (entry, ❌, ⌛, skip)."""
+        for dg, item in list(pending.items()):
+            if (item or {}).get("kind") == "wait" and item["event"].get("key") == key:
+                pending.pop(dg, None)
+                stale = format_wait(item["event"])
+                if stale in msgs:
+                    msgs.remove(stale); _PENDING_CARDS.pop(stale, None)
     for symbol in _c("H4OD_PAIRS", None) or cfg.PAIRS:
         try:
             by = market.get(symbol) or {}
@@ -596,12 +610,27 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                     continue
                 if reason != "ok":
                     sent[ekey] = "skip:" + reason
+                    drop_wait(key)
                     if key not in _SKIP_LOGGED:
                         _SKIP_LOGGED.add(key)
                         log.info("H4OD_SKIP key=%s side=%s state=%s reason=%s h1=%s",
                                  key, e["side"], e["state"], ",".join(e["rejects"]), e["h1_bias"])
                     continue
                 st = e["state"]
+                # Stage94: never the opposite way while a delivered H4 Open Sweep
+                # trade on this same H4 candle is still open (mirror of Sweep's
+                # drive_open_opposite guard).
+                if st in ("WAIT", "ENTRY"):
+                    try:
+                        import h4_open_sweep
+                        s_side = h4_open_sweep.active_side(symbol, t0.isoformat())
+                    except Exception:
+                        s_side = ""
+                    if s_side and s_side != e["side"]:
+                        sent[ekey] = "skip:sweep_open_opposite"
+                        drop_wait(key)
+                        log.info("H4OD_SKIP key=%s side=%s reason=sweep_open_opposite", key, e["side"])
+                        continue
                 # ⏳ wait card: only while the drive is fresh and still unresolved.
                 if st == "WAIT" and wkey not in sent and wkey not in pkeys:
                     if now - _dt(e["drive_close_utc"]) > ttl:
@@ -618,6 +647,7 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                     continue
                 if st in ("CANCEL", "EXPIRED"):
                     sent[ekey] = st.lower()
+                    drop_wait(key)
                     log.info("H4OD_%s key=%s side=%s", st, key, e["side"])
                     continue
                 if st != "ENTRY":
@@ -644,12 +674,7 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                              key, e["side"], e["entry"], e["stop"], e["tp1"], e["tp2"])
                     continue
                 # An undelivered wait card is superseded by the entry itself.
-                for dg, item in list(pending.items()):
-                    if (item or {}).get("kind") == "wait" and item["event"].get("key") == key:
-                        pending.pop(dg, None)
-                        stale = format_wait(item["event"])
-                        if stale in msgs:
-                            msgs.remove(stale); _PENDING_CARDS.pop(stale, None)
+                drop_wait(key)
                 text = format_entry(e)
                 pending[_digest(text)] = {"event": e, "kind": "entry"}
                 pkeys.add(ekey); msgs.append(text)
@@ -657,6 +682,17 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                 log.info("H4OD_SIGNAL key=%s side=%s entry=%s", key, e["side"], e["entry"])
         except Exception:
             log.exception("H4OD %s", symbol)
+    # Stage94: a ⏳ card whose candle got decided in THIS scan (entry sent,
+    # ❌/⌛, filtered, late, moved, observe) must not go out with it.
+    for dg, item in list(pending.items()):
+        if (item or {}).get("kind") != "wait":
+            continue
+        key = (item.get("event") or {}).get("key")
+        if f"{key}|entry" in sent:
+            pending.pop(dg, None)
+            stale = format_wait(item["event"])
+            if stale in msgs:
+                msgs.remove(stale); _PENDING_CARDS.pop(stale, None)
     if len(sent) > 1200:
         state["sent"] = dict(list(sent.items())[-900:])
     if len(_SKIP_LOGGED) > 3000:
@@ -724,9 +760,10 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
             # The entry itself was filtered or late: close the wait honestly.
             ek = (state.get("sent") or {}).get(f"{key}|entry", "")
             if ek and ek != "sent":
-                why = {"late": "сигнал продолжения найден поздно", "moved": "цена ушла до отправки"}.get(
+                why = {"late": "сигнал продолжения найден поздно", "moved": "цена ушла до отправки",
+                       "skip:sweep_open_opposite": "открыта обратная сделка H4 Open Sweep"}.get(
                     ek, "вход отсеян фильтрами")
-                out.append((f"{key}|NOENTRY", f"{HEADER} · {e['symbol']} · ⌛ БЕЗ ВХОДА\n"
+                out.append((f"{key}|NOENTRY", f"{HEADER} · {e['symbol']} · ⌛ БЕЗ ВХОДА ({side_ru(e['side'])})\n"
                                               f"Линия {fmt(e['symbol'], e['line'])} удержана, но {why}."))
     if _c("H4OD_FOLLOWUPS", True):
         hold = float(_c("H4OD_MAX_HOLD_HOURS", 24))
@@ -800,14 +837,15 @@ def stats_text() -> str:
             counts[r["result"]] = counts.get(r["result"], 0) + 1
         rs = [r["r"] for r in res if isinstance(r.get("r"), (int, float))]
         total = f" · итого {sum(rs):+.1f}R" if rs else ""
-        lines.append(f"Закрыто: {len(res)}{total} · " + " · ".join(f"{k} {v}" for k, v in counts.items()))
+        lines.append(f"Закрыто: {len(res)}{total} · " + " · ".join(f"{RESULT_RU.get(k, k)} {v}" for k, v in counts.items()))
         for r in res[-10:]:
             rr = f" {r['r']:+.2f}R" if isinstance(r.get("r"), (int, float)) else ""
-            lines.append(f"  {_local(r['t0'])} {r['symbol']} {r['side']} {r['session']}: {r['result']}{rr}")
+            lines.append(f"  {_local(r['t0'])} {r['symbol']} {side_ru(r['side'])} {r['session']}: "
+                         f"{RESULT_RU.get(r['result'], r['result'])}{rr}")
     skipped = [v for v in state.get("sent", {}).values() if str(v).startswith("skip:")]
     if skipped:
         by: dict[str, int] = {}
         for v in skipped:
             by[v[5:]] = by.get(v[5:], 0) + 1
-        lines.append("Отсеяно фильтрами: " + ", ".join(f"{k} {v}" for k, v in by.items()))
+        lines.append("Отсеяно фильтрами: " + ", ".join(f"{REASON_RU.get(k, k)} {v}" for k, v in by.items()))
     return "\n".join(lines)

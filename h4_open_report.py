@@ -26,7 +26,8 @@ HEADER = "📋 H4 ОТКРЫТИЕ · ИТОГ СВЕЧИ"
 _SKIP = {"h1_not_aligned": "H1 не по направлению", "h1_against": "H1 против", "h4_against": "H4 против",
          "stop_too_wide": "стоп шире 1 ATR", "news": "новости", "late": "найден поздно",
          "moved": "цена ушла до отправки", "observe": "режим наблюдения",
-         "drive_open_opposite": "против открытой сделки Drive"}
+         "drive_open_opposite": "против открытой сделки Drive",
+         "sweep_open_opposite": "против открытой сделки Sweep"}
 _RES = {"SL": "стоп ❌", "TP2": "TP2 🎯", "TP1_BE": "TP1 ✅, остаток в безубыток", "TIMEOUT": "закрыто по времени"}
 
 
@@ -66,9 +67,12 @@ def _sweep_line(symbol, m15, h1, h4, t0, st) -> str:
                 f"{fmt(s, e['sweep_price'])} → разворот, {what} {fmt(s, e['entry'])}" + (f" · {tail}" if tail else ""))
     w = sweep.sweep_watch(symbol, m15, h1, h4, t0)
     dv, _ = drive.evaluate_drive(symbol, m15, h1, h4, t0, None, apply_filters=False)
-    if dv is not None and w is not None and dv["side"] != w["side"]:
-        w = None      # the "swept" side is the drive itself
-    if w is not None and w["sweep_depth_atr"] >= float(_c("H4OS_WAIT_MIN_SWEEP_ATR", 0.25)):
+    if dv is not None and w is not None and dv["side"] != w["side"] and dv["state"] != "CANCEL":
+        w = None      # the "swept" side is the drive itself (same rule as the live ⏳ card)
+    # DONE = a reversal close exists but the entry could not be built (no
+    # previous H4 / bad risk): "разворота не было" would be false there.
+    if w is not None and w["state"] != "DONE" and \
+            w["sweep_depth_atr"] >= float(_c("H4OS_WAIT_MIN_SWEEP_ATR", 0.25)):
         return (f"Open Sweep {_arrow(w['side'])}: снят {'минимум' if w['side'] == 'LONG' else 'максимум'} "
                 f"{fmt(symbol, w['sweep_price'])}, разворота не было")
     return ""
