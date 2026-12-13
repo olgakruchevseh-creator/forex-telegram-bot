@@ -2319,6 +2319,7 @@ H4OS_NEWS_MINUTES = 30                # HIGH-новость по валюте п
 H4OS_MAX_LATE_MINUTES = 20            # карточка старше 20 мин после закрытия M15 не уходит
 H4OS_MAX_RUN_R = 0.5                  # цена уже ушла > 0.5R от входа — поздно
 H4OS_MAX_HOLD_HOURS = 24              # сопровождение и бэктест: закрытие по времени
+H4OS_CLOSE_BEFORE_WEEKEND = True      # Stage95: сделка не переносится через выходные — закрытие по последней M15 пятницы (оба модуля)
 H4OS_FOLLOWUPS = True                 # сообщения TP1 / стоп / безубыток / TP2
 H4OS_CHART_IMAGES = True
 H4OS_TEST_LABEL = True                # строка «Новый модуль — проверяем на демо»

@@ -43,7 +43,7 @@ from pathlib import Path
 import config as cfg
 from analysis import Candle, atr, closed_candles
 from h4_open_sweep import (AMSTERDAM, REASON_RU, RESULT_RU, _bias, _bias_word, _dt, _final_m15,
-                           _h1_upto, _local, _news_hit, _prev_h4, _sessions, _summary, fmt,
+                           WEEKEND_NOTE, _h1_upto, _local, _news_hit, _prev_h4, _sessions, _summary, fmt,
                            pip_size, session_opens_between, side_ru, simulate, spread_price)
 
 log = logging.getLogger("fxbot.h4_open_drive")
@@ -549,6 +549,38 @@ def _digest(text: str) -> str:
     return hashlib.sha256((text or "").encode()).hexdigest()[:20]
 
 
+def spoke(symbol: str, t0_iso: str) -> bool:
+    """Stage95: Drive delivered (or is about to deliver) a ⏳ / entry card on
+    this H4 candle."""
+    key = f"{symbol}|{t0_iso}"
+    st = _load()
+    sent = st.get("sent") or {}
+    if sent.get(key + "|wait") == "sent" or sent.get(key + "|entry") == "sent":
+        return True
+    return any(((v or {}).get("event") or {}).get("key") == key for v in (st.get("pending") or {}).values())
+
+
+def claims_move(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle],
+                t0: datetime, sweep_side: str) -> tuple[bool, dict | None]:
+    """Stage95: does Drive own the move that Sweep sees as a swept line?
+
+    (claims, drive_info). Drive owns it only while the drive is alive (not
+    ❌ CANCEL) AND Drive speaks about it: a card was sent / is pending, or its
+    filters pass (it will send one in this scan - Drive runs after Sweep).
+    A drive that Drive itself filtered out (H1/H4 against it) is NOT owned:
+    a counter-trend push from the line is exactly the Sweep setup, and the
+    user saw no Drive card that a Sweep card could contradict.
+    Drive switched off → never owns anything."""
+    if not _c("H4_OPEN_DRIVE_ENABLED", True):
+        return False, None
+    dv, reason = evaluate_drive(symbol, m15, h1, h4, t0, None, apply_filters=True)
+    if dv is None or dv["side"] == sweep_side:
+        return False, dv
+    if dv["state"] == "CANCEL":
+        return False, dv
+    return (reason == "ok" or spoke(symbol, t0.isoformat())), dv
+
+
 def active_side(symbol: str, t0_iso: str) -> str:
     """Side of a delivered, still-open Drive trade on this H4 candle ('' if none).
     Used by Sweep so it never fires the opposite way while Drive is open."""
@@ -765,6 +797,8 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
                     ek, "вход отсеян фильтрами")
                 out.append((f"{key}|NOENTRY", f"{HEADER} · {e['symbol']} · ⌛ БЕЗ ВХОДА ({side_ru(e['side'])})\n"
                                               f"Линия {fmt(e['symbol'], e['line'])} удержана, но {why}."))
+            elif not ek and now - t0 > timedelta(hours=8):
+                watch.pop(key, None)   # Stage95: never decided live - don't hang in /h4drive
     if _c("H4OD_FOLLOWUPS", True):
         hold = float(_c("H4OD_MAX_HOLD_HOURS", 24))
         for key, item in list(state.setdefault("active", {}).items()):
@@ -781,6 +815,7 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
                     continue
                 s = e["symbol"]
                 r = f" · итог {o['r']:+.2f}R" if ev != "TP1" and o.get("r") is not None else ""
+                r = (WEEKEND_NOTE if ev == "TIMEOUT" and o.get("weekend") else "") + r
                 out.append((fid, f"{HEADER} · {s} {'ПОКУПКА' if e['side'] == 'LONG' else 'ПРОДАЖА'}\n"
                                  f"{_RESULT_TEXT[ev]}{r}\nВход {fmt(s, e['entry'])} · свеча H4 {_local(e['t0'])}"))
     _save(state)

@@ -40,6 +40,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import config as cfg
+import market_hours
 from analysis import Candle, analyze_tf, atr, closed_candles, split_pair
 
 log = logging.getLogger("fxbot.h4_open_sweep")
@@ -168,12 +169,15 @@ def find_trigger(window: list[Candle], line: float, sweep_need: float) -> dict |
         lo = min(b.low for b in prior)
         hi = max(b.high for b in prior)
         bar = window[k]
+        # Stage95: the swept point is the deepest one, the trigger bar
+        # included (an outside reversal bar can pierce deeper than the
+        # sweep before it) - the same point the stop is placed behind.
         if lo < line - sweep_need and bar.close > hi:
-            j = min(range(k), key=lambda i: prior[i].low)
+            j = k if bar.low < lo else min(range(k), key=lambda i: prior[i].low)
             return {"side": "LONG", "k": k, "sweep_i": j, "break_level": hi,
                     "extreme": min(lo, bar.low)}
         if hi > line + sweep_need and bar.close < lo:
-            j = max(range(k), key=lambda i: prior[i].high)
+            j = k if bar.high > hi else max(range(k), key=lambda i: prior[i].high)
             return {"side": "SHORT", "k": k, "sweep_i": j, "break_level": lo,
                     "extreme": max(hi, bar.high)}
     return None
@@ -367,14 +371,33 @@ def simulate(e: dict, after: list[Candle], max_hold_h: float | None = None) -> d
     hold = timedelta(hours=float(max_hold_h if max_hold_h is not None else _c("H4OS_MAX_HOLD_HOURS", 24)))
     start = _dt(e["trigger_close_utc"])
     tp1_done = False
+    # Stage95: no trade is carried through the weekend. Friday 22:00 UTC
+    # (market_hours.closure_start) - the trade is closed at the close of the
+    # last M15 before it, not at Sunday's gapped open.
+    weekend = _c("H4OS_CLOSE_BEFORE_WEEKEND", True)
+    wk_close = market_hours.closure_start(start)
+    if wk_close <= start:
+        wk_close += timedelta(days=7)
+    prev = None
+
+    def _timeout(px: float, dt, why_weekend: bool) -> dict:
+        r_now = (px - entry) * side / risk
+        r = 0.5 * tp1_r + 0.5 * max(0.0, r_now) if tp1_done else r_now
+        out = {"result": "TIMEOUT", "r": round(r, 3), "closed_dt": dt, "tp1": tp1_done}
+        if why_weekend:
+            out["weekend"] = True
+        return out
+
     for b in after:
         d = _dt(b.dt)
         if not d or d < start:
             continue
+        if weekend and d >= wk_close:
+            # Friday's last bars are missing in the data: close at the last one we have.
+            return _timeout(prev.close if prev is not None else entry, prev.dt if prev is not None else b.dt, True)
         if d + timedelta(minutes=15) - start > hold:
-            r_now = (b.open - entry) * side / risk
-            r = 0.5 * tp1_r + 0.5 * max(0.0, r_now) if tp1_done else r_now
-            return {"result": "TIMEOUT", "r": round(r, 3), "closed_dt": b.dt, "tp1": tp1_done}
+            return _timeout(b.open, b.dt, False)
+        prev = b
         hit_stop = (b.low <= stop) if side > 0 else (b.high >= stop)
         if not tp1_done:
             if hit_stop:
@@ -384,11 +407,15 @@ def simulate(e: dict, after: list[Candle], max_hold_h: float | None = None) -> d
                 stop = entry  # breakeven for the second half
                 if (b.high >= e["tp2"]) if side > 0 else (b.low <= e["tp2"]):
                     return {"result": "TP2", "r": round(0.5 * tp1_r + 0.5 * tp2_r, 3), "closed_dt": b.dt, "tp1": True}
+            if weekend and d + timedelta(minutes=15) >= wk_close:
+                return _timeout(b.close, b.dt, True)
             continue
         if (b.low <= stop) if side > 0 else (b.high >= stop):
             return {"result": "TP1_BE", "r": round(0.5 * tp1_r, 3), "closed_dt": b.dt, "tp1": True}
         if (b.high >= e["tp2"]) if side > 0 else (b.low <= e["tp2"]):
             return {"result": "TP2", "r": round(0.5 * tp1_r + 0.5 * tp2_r, 3), "closed_dt": b.dt, "tp1": True}
+        if weekend and d + timedelta(minutes=15) >= wk_close:
+            return _timeout(b.close, b.dt, True)
     return {"result": "OPEN", "r": None, "closed_dt": "", "tp1": tp1_done}
 
 
@@ -582,7 +609,12 @@ def render_chart(e: dict, m15: list[Candle]) -> io.BytesIO:
     d.line((sx, ay, sx, sy + (12 if long_ else -12)), fill="#ffffff", width=3)
     d.polygon([(sx - 7, sy + (16 if long_ else -16)), (sx + 7, sy + (16 if long_ else -16)), (sx, sy + (10 if long_ else -10))], fill="#ffffff")
     st = f"снятие {fmt(s, e['sweep_price'])}"
-    d.text((sx - d.textlength(st, font=f_s) / 2, ay + (4 if long_ else -22)), st, fill="#ffffff", font=f_s)
+    if i_sweep == i_trig:
+        # Stage95: sweep on the entry bar - the label goes left of the marker,
+        # clear of the stop / entry labels on the right edge.
+        d.text((sx - d.textlength(st, font=f_s) - 16, sy - 8), st, fill="#ffffff", font=f_s)
+    else:
+        d.text((sx - d.textlength(st, font=f_s) / 2, ay + (4 if long_ else -22)), st, fill="#ffffff", font=f_s)
     # entry marker
     ey = y(e["entry"])
     d.ellipse((xe - 8, ey - 8, xe + 8, ey + 8), fill="#42e889" if long_ else "#ff6575", outline="#ffffff", width=2)
@@ -812,14 +844,17 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                     # A move that H4 Open Drive counts as a drive is not a sweep -
                     # until that drive returns to the line (❌ «смотрим Sweep»):
                     # from then on the card is fresh from the cancel moment.
+                    # Stage95: only a drive Drive actually speaks about blocks
+                    # the card; a drive Drive filtered out (H1 against it) is
+                    # the classic counter-trend sweep and gets its ⏳ card.
                     try:
                         import h4_open_drive
-                        dv, _ = h4_open_drive.evaluate_drive(symbol, m15, h1, h4, t0, None, apply_filters=False)
+                        owned, dv = h4_open_drive.claims_move(symbol, m15, h1, h4, t0, wt["side"])
                     except Exception:
-                        dv = None
-                    if dv is not None and dv["side"] != wt["side"]:
-                        if dv["state"] != "CANCEL":
-                            continue
+                        owned, dv = False, None
+                    if owned:
+                        continue
+                    if dv is not None and dv["side"] != wt["side"] and dv["state"] == "CANCEL":
                         anchor = max(anchor, _dt(dv["cancel_close_utc"]))
                     if wt["rejects"]:
                         sent[wk] = "filtered"
@@ -962,6 +997,7 @@ _RESULT_TEXT = {
     "TP2": "🎯 TP2 взят",
     "TIMEOUT": "⏱ Закрыто по времени",
 }
+WEEKEND_NOTE = " (пятница, перед выходными)"
 
 
 def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]]:
@@ -991,6 +1027,7 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
                 continue
             s = e["symbol"]
             r = f" · итог {o['r']:+.2f}R" if ev != "TP1" and o.get("r") is not None else ""
+            r = (WEEKEND_NOTE if ev == "TIMEOUT" and o.get("weekend") else "") + r
             out.append((fid, f"{HEADER} · {s} {'ПОКУПКА' if e['side'] == 'LONG' else 'ПРОДАЖА'}\n"
                              f"{_RESULT_TEXT[ev]}{r}\nВход {fmt(s, e['entry'])} · свеча H4 {_local(e['t0'])}"))
     _save(state)
@@ -1023,6 +1060,11 @@ def _watch_followups(state: dict, market: dict, now: datetime) -> list[tuple[str
             if dec == "sent":
                 watch.pop(key, None); continue
             if not dec:
+                # Stage95: the live scan never decided this candle (bot down /
+                # data late past the scan range) - don't keep it in /h4sweep
+                # «ждём разворот» forever.
+                if now - t0 > timedelta(hours=8):
+                    watch.pop(key, None)
                 continue
             why = {"late": "разворот найден поздно", "moved": "цена ушла до отправки",
                    "observe": "режим наблюдения"}.get(dec, "вход отсеян фильтрами")

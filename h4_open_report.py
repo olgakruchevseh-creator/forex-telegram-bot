@@ -66,9 +66,8 @@ def _sweep_line(symbol, m15, h1, h4, t0, st) -> str:
         return (f"Open Sweep {_arrow(e['side'])}: снят {'минимум' if e['side'] == 'LONG' else 'максимум'} "
                 f"{fmt(s, e['sweep_price'])} → разворот, {what} {fmt(s, e['entry'])}" + (f" · {tail}" if tail else ""))
     w = sweep.sweep_watch(symbol, m15, h1, h4, t0)
-    dv, _ = drive.evaluate_drive(symbol, m15, h1, h4, t0, None, apply_filters=False)
-    if dv is not None and w is not None and dv["side"] != w["side"] and dv["state"] != "CANCEL":
-        w = None      # the "swept" side is the drive itself (same rule as the live ⏳ card)
+    if w is not None and drive.claims_move(symbol, m15, h1, h4, t0, w["side"])[0]:
+        w = None      # the "swept" side is Drive's own drive (same rule as the live ⏳ card)
     # DONE = a reversal close exists but the entry could not be built (no
     # previous H4 / bad risk): "разворота не было" would be false there.
     if w is not None and w["state"] != "DONE" and \
@@ -115,7 +114,12 @@ def build_report(market: dict, t0: datetime) -> str:
                 quiet.append(f"{symbol} — нет данных")
             continue
         _, _, av, line = ctx
-        close = candle[-1].close if candle else line
+        # Stage95: the candle must be complete for THIS pair too - the report
+        # is released when one pair is final, another may still lag a bar.
+        if not candle or _dt(candle[-1].dt) < end - timedelta(minutes=15):
+            quiet.append(f"{symbol} — свеча H4 в данных ещё не полная")
+            continue
+        close = candle[-1].close
         move = (close - line) / av
         arrow = "↑" if move > 0.05 else "↓" if move < -0.05 else "→"
         head = f"{symbol} · линия {fmt(symbol, line)} · закрытие {move:+.1f} ATR {arrow}"
@@ -124,14 +128,18 @@ def build_report(market: dict, t0: datetime) -> str:
         if not parts:
             quiet.append(head + " · сетапов нет")
             continue
-        n_entries += sum(1 for x in parts if "→" in x)
+        # Stage95: count only entries that really went out as cards (a filtered
+        # setup also prints "→", but no one was told to enter).
+        key = f"{symbol}|{t0.isoformat()}"
+        n_entries += int((sweep_st.get("sent") or {}).get(key) == "sent")
+        n_entries += int((drive_st.get("sent") or {}).get(key + "|entry") == "sent")
         n_false += sum(1 for x in parts if "ложный" in x)
         lines.append(head)
         lines += ["   " + x for x in parts]
     if quiet:
         lines += quiet
     lines.append("")
-    lines.append(f"Итого: сетапов со входом {n_entries} · ложных рывков {n_false}. "
+    lines.append(f"Итого: входов отправлено {n_entries} · ложных рывков {n_false}. "
                  "Закрытие = где свеча H4 закрылась от линии открытия.")
     return "\n".join(lines)
 

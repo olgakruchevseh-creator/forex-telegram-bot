@@ -93,10 +93,15 @@ def test_sweep_wait_allowed_after_drive_cancel(tmp_path, monkeypatch):
     assert dv["side"] == "SHORT" and dv["state"] == "CANCEL"
     msgs = _run(sweep.process_market, {"EUR/USD": {"M15": m15, "H1": h1, "H4": h4}}, [], T0 + timedelta(minutes=46))
     assert len(msgs) == 1 and "ЖДЁМ РАЗВОРОТ ВВЕРХ" in msgs[0]
-    # during the drive itself (before the cancel) - still nothing
+    # Stage95: during a drive that Drive itself speaks about (H1 down = its
+    # filters pass) - nothing from Sweep. H4OS_H1_FILTER off, so only the
+    # Drive ownership can block the card here.
     _env(tmp_path / "b", monkeypatch)
+    monkeypatch.setattr(cfg, "H4OS_H1_FILTER", "off")
+    monkeypatch.setattr(cfg, "H4OS_H4_NOT_AGAINST", False)
     m15, h1, h4 = _market(win[:2])
-    assert _run(sweep.process_market, {"EUR/USD": {"M15": m15, "H1": h1, "H4": h4}}, [], T0 + timedelta(minutes=31)) == []
+    assert _run(sweep.process_market, {"EUR/USD": {"M15": m15, "H1": h1, "H4": h4}}, [],
+                T0 + timedelta(minutes=31), bias=-1) == []
 
 
 def test_report_no_false_no_reversal_when_trigger_exists():
