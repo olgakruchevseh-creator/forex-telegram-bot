@@ -59,6 +59,7 @@ import amd_power_of_three
 import weekly_rhythm_context
 import crt_candle_range
 import h4_open_sweep
+import rejection_block_d1
 import h4_open_drive
 import h4_open_report
 import ohlc_movement
@@ -2187,6 +2188,56 @@ async def _deliver_h4_open_sweep(app: Application, chat_id: int, market: dict) -
     return sent
 
 
+async def _deliver_rejection_block(app: Application, chat_id: int, market: dict) -> int:
+    """Дневной блок отказа: карточки с картинками (план / цена в блоке / вход)
+    уходят сразу, как у H4 Open Sweep; неотправленные повторяются на следующем скане.
+    Модуль только предупреждает и не входит в семьи KILLER."""
+    try:
+        events = newsmod.load_events()
+    except Exception:
+        log.exception("RB_NEWS_UNAVAILABLE")
+        events = []
+    sent = 0
+    for text in rejection_block_d1.process_market(market, events):
+        image = rejection_block_d1.image_for_alert(text)
+        display = localize_telegram(text)
+        try:
+            if image is not None:
+                await _photo_with_text(app, chat_id, image, display,
+                                       rejection_block_d1.HEADER + " · разбор ответом на это фото")
+            else:
+                await _send_parts(app, int(chat_id), display)
+        except Exception:
+            log.exception("RB_SEND_FAILED retry=next_scan")
+            break
+        rejection_block_d1.mark_delivered(text)
+        sent += 1
+    for fid, text in rejection_block_d1.followups(market):
+        try:
+            await _send_parts(app, int(chat_id), localize_telegram(text))
+        except Exception:
+            log.exception("RB_FOLLOWUP_SEND_FAILED retry=next_scan")
+            break
+        rejection_block_d1.mark_followup_delivered(fid)
+    return sent
+
+
+async def cmd_rb(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/rb — дневные блоки отказа на сегодня по всем парам (из кэша, без запросов)."""
+    try:
+        events = newsmod.load_events()
+    except Exception:
+        events = []
+    text = await asyncio.to_thread(rejection_block_d1.status_text, _cached_market_snapshot(), events)
+    await update.message.reply_text(text[:3900])
+
+
+async def cmd_rb_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/rb_stats — статистика блока отказа по уже загруженным D1 + живой журнал."""
+    text = await asyncio.to_thread(rejection_block_d1.history_stats, _cached_market_snapshot())
+    await update.message.reply_text(text[:3900])
+
+
 async def cmd_h4drive(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Stage93: /h4drive — журнал модуля H4 Open Drive."""
     await update.message.reply_text(h4_open_drive.stats_text()[:3900])
@@ -3321,6 +3372,13 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             except Exception:
                 scan_stats.note_fail("h4_open_drive"); log.exception("Ошибка модуля H4 Open Drive")
         memory_scan_stage8.mark("h4_open_drive")
+        # Дневной блок отказа: план на день + Лондон + подтверждение M30.
+        if getattr(cfg, "RB_ENABLED", True):
+            try:
+                await _deliver_rejection_block(context.application, int(chat_id), market)
+            except Exception:
+                scan_stats.note_fail("rejection_block_d1"); log.exception("Ошибка модуля Дневной блок отказа")
+        memory_scan_stage8.mark("rejection_block_d1")
         # Stage93: one summary per CLOSED London / New York H4 candle.
         if getattr(cfg, "H4_OPEN_REPORT_ENABLED", True):
             try:
@@ -4248,6 +4306,7 @@ def _trim_runtime_chart_caches(limit: int | None = None) -> int:
         (fib_smc, "_PENDING_CARDS"),
         (h4_open_sweep, "_PENDING_CARDS"),
         (h4_open_drive, "_PENDING_CARDS"),
+        (rejection_block_d1, "_PENDING_CARDS"),
     )
     if patterns is not None:
         specs = specs + ((patterns, "_PENDING_CARDS"),)
@@ -4351,6 +4410,8 @@ def main() -> None:
     app.add_handler(CommandHandler("h4sweep_backtest", _owner_handler(cmd_h4sweep_backtest)))
     app.add_handler(CommandHandler("h4drive", _owner_handler(cmd_h4drive)))
     app.add_handler(CommandHandler("h4drive_backtest", _owner_handler(cmd_h4drive_backtest)))
+    app.add_handler(CommandHandler("rb", _owner_handler(cmd_rb)))
+    app.add_handler(CommandHandler("rb_stats", _owner_handler(cmd_rb_stats)))
     app.job_queue.run_repeating(scan_job, interval=cfg.SCAN_EVERY_MINUTES * 60, first=20)
     app.job_queue.run_repeating(briefing_job, interval=cfg.SCAN_EVERY_MINUTES * 60, first=45)
     log.info("Бот запущен.")

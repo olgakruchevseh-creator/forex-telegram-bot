@@ -91,6 +91,8 @@ def _relevant_lines(pair_text: str) -> list[str]:
         lambda x: x.startswith("Отмена (H1):"),  # Stage32 B2
         lambda x: x.startswith("W1 "),
         lambda x: x.startswith("⚠️ РАСХОЖДЕНИЕ МЕТОДОВ:"),
+        lambda x: x.startswith("🧱 Блок отказа D1:"),
+        lambda x: x.startswith("⚠️ Блок отказа против направления"),
         lambda x: x.startswith("Текущая зона:"),
         lambda x: x.startswith("Поддержка:"),
         lambda x: x.startswith("Сопротивление:"),
@@ -174,6 +176,12 @@ def compact_pair_caption(pair_text: str, visual: str = "", *, limit: int = CAPTI
             for line in head:
                 if line not in pieces and _telegram_len('\n'.join(pieces + [line])) <= limit - 52:
                     pieces.append(line)
+    # Дневной блок отказа: план дня и предупреждение о противоречии не теряются
+    # из-за длинных строк паттернов (как и расхождение методов).
+    for line in selected[1:]:
+        if line.startswith(("🧱 Блок отказа D1:", "⚠️ Блок отказа против направления")):
+            if line not in pieces and _telegram_len('\n'.join(pieces + [line])) <= limit - 52:
+                pieces.append(line)
     stage30 = _stage30_caption_enabled()
     if stage30:
         # Stage30A-fix A1: session leader / context / verdict rows are part of

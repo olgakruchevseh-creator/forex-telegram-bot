@@ -1491,6 +1491,19 @@ def format_next_session_bias(briefs: list[PairBrief], market: dict) -> list[str]
         lines.append("Балл прогноза сессии 0–100 — отдельная эвристическая шкала, НЕ статистическая вероятность и НЕ сигнал.")
     return lines
 
+def _rejection_block_lines(market: dict, b: "PairBrief", events=None) -> list[str]:
+    """Дневной блок отказа: 1–2 строки по паре (только предупреждение, не голос в направлении)."""
+    if not getattr(cfg, "RB_BRIEFING_LINES", True):
+        return []
+    try:
+        import rejection_block_d1
+        return rejection_block_d1.briefing_lines(b.symbol, (market or {}).get(b.symbol) or {},
+                                                 session_pair_side(b), events=events)
+    except Exception:
+        log.exception("RB_BRIEFING_LINE_FAILED pair=%s", b.symbol)
+        return []
+
+
 def build_briefing_text(
     market: dict,
     strength: dict[str, float],
@@ -1547,6 +1560,9 @@ def build_briefing_text(
         lines.extend(format_board(briefs))
     except Exception:
         log.exception("доска пар")
+    rb_rows = [row for b in briefs for row in _rejection_block_lines(market, b, events)]
+    if rb_rows:
+        lines.extend(["", "🧱 ДНЕВНЫЕ БЛОКИ ОТКАЗА"] + [f"{r}" for r in rb_rows])
     # Full text command keeps every distinct confirmed pattern name per TF;
     # compact session photo captions show two per TF due to Telegram's 1024 limit.
     # Strictly read-only: no new signals, no queue/sent mutations.
@@ -1627,6 +1643,7 @@ def build_briefing_sections(
         block = format_board([b])
         if block[:2] == ["📊 ДОСКА ПРИОРИТЕТОВ", ""]:
             block = block[2:]
+        block = block + _rejection_block_lines(market, b, events)
         pair_sections.append((b.symbol, "\n".join(block).strip()))
 
     tail = []
