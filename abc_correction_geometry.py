@@ -17,6 +17,14 @@ def _positive(value):
     return number if math.isfinite(number) and number > 0 else None
 
 
+def _zigzag_c_rule() -> bool:
+    try:
+        import config as cfg
+        return bool(getattr(cfg, "STAGE102_ABC_ZIGZAG_C_BEYOND_A", True))
+    except Exception:
+        return True
+
+
 def classify(start: float, a: float, b: float | None = None,
              c: float | None = None, *, impulse_side: int,
              indexes: tuple[int, ...] | None = None) -> dict | None:
@@ -82,6 +90,12 @@ def classify(start: float, a: float, b: float | None = None,
             kind, label = 'RUNNING_FLAT_LIKE', 'ПОХОЖА НА БЕГУЩИЙ ФЛЭТ'
         elif c_ratio < 0.618 and kind not in ('NONSTANDARD',):
             kind, label = 'WEAK_C', 'СЛАБАЯ C · ТИП НЕ ПОДТВЕРЖДЁН'
+        elif (kind == 'ZIGZAG_LIKE' and impulse_side * (clean[3] - clean[1]) >= 0
+              and _zigzag_c_rule()):
+            # Stage102 (Frost & Prechter): in a zigzag wave C moves beyond
+            # the end of wave A.  C that stops short of A is a truncated /
+            # unfinished C or another corrective form, not a zigzag.
+            kind, label = 'C_SHORT_OF_A', 'C НЕ ВЫШЛА ЗА КОНЕЦ A · ЗИГЗАГ НЕ ПОДТВЕРЖДЁН'
     lengths = None
     time_balance = None
     if indexes is not None:

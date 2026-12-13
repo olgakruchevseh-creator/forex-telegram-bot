@@ -64,6 +64,14 @@ def _swings(confirmed: Sequence) -> list[dict]:
     return result
 
 
+def _w5_cap_on() -> bool:
+    try:
+        import config as cfg
+        return bool(getattr(cfg, "STAGE102_ELLIOTT_W5_CAP", True))
+    except Exception:
+        return True
+
+
 def _oriented(a: dict, b: dict, side: int) -> float:
     return side * (b["price"] - a["price"])
 
@@ -101,6 +109,11 @@ def _prefix(pts: list[dict]) -> dict | None:
         "wave3_to_1": (w3 / w1 if w3 is not None else None),
         "wave4_retrace": (abs(legs[3]) / w3 if len(pts) >= 5 else None),
         "wave5_to_1": (w5 / w1 if w5 is not None else None),
+        # Stage102 (Frost & Prechter, rule 2): wave 3 is never the shortest.
+        # If wave 3 is already shorter than wave 1, wave 5 must stay shorter
+        # than wave 3 — the ceiling of wave 5 measured from the end of wave 4.
+        "wave5_cap": (prices[4] + side * w3
+                      if len(pts) == 5 and w3 is not None and w3 < w1 and _w5_cap_on() else None),
         # A truncated 5th can occur. It is not itself a hard-rule violation.
         "wave5_truncated": bool(w5 is not None and side * (prices[5] - prices[3]) <= 0),
     }
@@ -272,6 +285,14 @@ def analyze(confirmed_swings: Sequence, closed_bars: Sequence | None = None, *, 
             invalidation = impulse[1]["price"]  # wave-1 overlap level
         else:
             invalidation = impulse[-1]["price"]  # wave-5 beginning
+        cap = info.get("wave5_cap")
+        if cap is not None and closed_bars:
+            # A closed bar beyond the cap makes wave 3 the shortest: count broken.
+            for bar in closed_bars[impulse[-1]["index"] + 1:]:
+                extreme = _number(getattr(bar, "high" if info["side"] > 0 else "low", None))
+                if extreme is not None and (extreme - cap) * info["side"] > 0:
+                    return {**base, "status": "НАРУШЕНА ГРАНИЦА ВОЛНОВОЙ ГИПОТЕЗЫ",
+                            "alternative": "ВОЛНА 3 СТАЛА БЫ САМОЙ КОРОТКОЙ · ТРЕБУЕТСЯ НОВЫЙ СЧЁТ"}
         if _tail_violates(impulse, closed_bars, info["side"], stage):
             # If the latest proposed wave count is already invalidated, do not
             # misrepresent it as active and do not silently widen the limit.
@@ -328,6 +349,11 @@ def compact_lines(waves: dict | None, *, tf: str = "H1") -> list[str]:
         if abc.get("time_asymmetry"):
             lines.append("A–B–C: выраженная асимметрия длительности A и C")
         lines.append("A–B–C: экстремумы подтверждены ZigZag; внутренняя волновая форма не доказана")
+    cap = (s.get("ratios") or {}).get("wave5_cap")
+    if cap is not None:
+        digits = 3 if abs(float(cap)) >= 20 else 5
+        lines.append(f"Волна 3 короче волны 1: волна 5 не может уйти дальше {cap:.{digits}f} "
+                     "(иначе 3 станет самой короткой)")
     if (s.get("ratios") or {}).get("wave5_truncated"):
         lines.append("Волна 5: возможное укорочение, требуется альтернативный счёт")
     senior = []

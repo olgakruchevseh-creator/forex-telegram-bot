@@ -725,27 +725,62 @@ def _line(points: list[tuple[int, float]], at: int) -> tuple[float, float] | Non
     return (fit[0], fit[1]) if fit else None
 
 
+def _flag_lengths() -> list[int]:
+    """Stage103 (Bulkowski): a flag is a short pause of variable length.
+    The classic 9-bar window is tried first (old behaviour), then 5..12."""
+    if not getattr(cfg, "STAGE103_FLAG_VARIABLE_LENGTH", True):
+        return [9]
+    lo = max(4, int(getattr(cfg, "STAGE103_FLAG_MIN_BARS", 5)))
+    hi = max(lo, int(getattr(cfg, "STAGE103_FLAG_MAX_BARS", 12)))
+    return [9] + [k for k in range(lo, hi + 1) if k != 9]
+
+
 def _flag_pennant_patterns(tf: str, bars: list[Candle], av: float) -> list[Pattern]:
     """Independent short-consolidation geometry; no triangle/wedge pivots required.
 
     Flag = small sideways/countertrend channel following a pole.
     Pennant = two genuinely converging boundaries following a pole.
     A single narrow candle is insufficient evidence of a pennant.
+    The pole is 7 bars; the consolidation length comes from _flag_lengths().
     """
+    for length in _flag_lengths():
+        found = _flag_pennant_at(tf, bars, av, length)
+        if found:
+            if length != 9 and _flag_seen_recently(tf, bars, av, found[0].side, length):
+                return []  # same pause already broke out: no second card
+            return found
+    return []
+
+
+def _flag_seen_recently(tf: str, bars: list[Candle], av: float, side: str, length: int) -> bool:
+    """A variable-length window must not re-announce a flag that already
+    broke out on one of the previous `length` bars."""
+    for j in range(1, length + 1):
+        prefix = bars[:-j]
+        if len(prefix) < 19:
+            break
+        for k in _flag_lengths():
+            if any(p.side == side for p in _flag_pennant_at(tf, prefix, av, k)):
+                return True
+    return False
+
+
+def _flag_pennant_at(tf: str, bars: list[Candle], av: float, length: int) -> list[Pattern]:
     out: list[Pattern] = []
-    if len(bars) < 19 or not av or av <= 0:
+    if len(bars) < length + 10 or not av or av <= 0:
         return out
     last = bars[-1]
-    pole_start, pole_end = bars[-18], bars[-11]
+    pole_start, pole_end = bars[-(length + 9)], bars[-(length + 2)]
     pole = pole_end.close - pole_start.close
     impulse = pole / av
-    consolidation = bars[-10:-1]
+    consolidation = bars[-(length + 1):-1]
     cons_high = max(x.high for x in consolidation)
     cons_low = min(x.low for x in consolidation)
     width = cons_high - cons_low
     if width <= 0 or width > abs(pole) * .75:
         return out
-    early, late = consolidation[:4], consolidation[-4:]
+    k = max(2, min(4, length // 2))
+    early, late = consolidation[:k], consolidation[-k:]
     pennant = (max(x.high for x in late) < max(x.high for x in early) - av * .03
                and min(x.low for x in late) > min(x.low for x in early) + av * .03)
     drift = consolidation[-1].close - consolidation[0].close
@@ -768,7 +803,7 @@ def _flag_pennant_patterns(tf: str, bars: list[Candle], av: float) -> list[Patte
         name = "Бычий вымпел" if pennant else "Бычий флаг"
         _add(out, name, "LONG", tf, 80 + grade, 76 + grade,
              "После направленного импульса короткая консолидация завершилась первым закрытым пробоем вверх.",
-             cons_high, last)
+             cons_high, last, f"FLAG:{length}:{pole_start.dt}" if length != 9 else "")
     if (impulse <= -1.8 and drift >= -av * .15
             and cons_high <= pole_end.close + abs(pole) * max_retrace
             and last.close < cons_low - tolerance
@@ -776,7 +811,7 @@ def _flag_pennant_patterns(tf: str, bars: list[Candle], av: float) -> list[Patte
         name = "Медвежий вымпел" if pennant else "Медвежий флаг"
         _add(out, name, "SHORT", tf, 80 + grade, 76 + grade,
              "После направленного импульса короткая консолидация завершилась первым закрытым пробоем вниз.",
-             cons_low, last)
+             cons_low, last, f"FLAG:{length}:{pole_start.dt}" if length != 9 else "")
     return out
 
 
@@ -907,8 +942,26 @@ def _chart_figure(tf: str, bars: list[Candle]) -> dict | None:
                   "Обе границы росли и сходились; закрытая свеча пробила нижнюю границу клина.", bottom)
     if not choice:
         return None
+    if converging and choice[0] in _TRIANGLE_NAMES and getattr(cfg, "STAGE103_TRIANGLE_APEX_CHECK", True):
+        # Stage103 — Edwards & Magee / Bulkowski: a triangle breakout should
+        # come between 1/2 and 3/4 of the way from the base to the apex; near
+        # the apex the figure has lost its force (drift, false breaks).
+        closing = bottom_slope - top_slope  # > 0 for converging lines
+        if closing > 0:
+            apex_x = len(history) + (top - bottom) / closing
+            span = apex_x - start_x
+            position = (len(history) - start_x) / span if span > 0 else 1.0
+            if position > float(getattr(cfg, "STAGE103_TRIANGLE_MAX_APEX_POS", 0.90)):
+                return None
+            name, side, q, conf, fact, level = choice
+            choice = (name, side, q, conf, fact + f" Пробой на {position * 100:.0f}% пути к вершине.", level)
     return {"choice": choice, "fit_bonus": fit_bonus, "start": offset + start_x,
             "geometry_id": f"CHART:{history[start_x].dt}"}
+
+
+_TRIANGLE_NAMES = {"Восходящий треугольник — пробой вверх", "Восходящий треугольник — пробой вниз",
+                   "Нисходящий треугольник — пробой вниз", "Нисходящий треугольник — пробой вверх",
+                   "Симметричный треугольник"}
 
 
 def _chart_redraw_of_earlier_break(tf: str, bars: list[Candle], figure: dict) -> bool:
@@ -1001,6 +1054,56 @@ def pattern_123_lifecycle(tf: str, bars: list[Candle]) -> dict:
     return best or newest
 
 
+def _pattern_123_prior_trend(bars: list[Candle], p1, direction: int, av: float, n: int = 2) -> dict | None:
+    """Stage102 — Sperandeo / Ross: a 1-2-3 is a CHANGE of an existing trend.
+
+    * P1 must be the extreme of the move into it (Ross: point 1 is the end of
+      the prior move) and that move must be at least STAGE102_123_PRIOR_MOVE_ATR.
+    * Sperandeo rule 1 (trendline): the downtrend line runs from the highest
+      high of the look-back to the highest lower high before P1 without
+      crossing prices — the upper hull from that high.  Returned as
+      (index, price, slope) so the caller can require a close beyond it.
+    Returns {} when the checks are disabled, None when the trend is missing.
+    """
+    out: dict = {}
+    look = max(3, int(getattr(cfg, "STAGE102_123_PRIOR_LOOKBACK", 20)))
+    start = max(0, int(p1[0]) - look)
+    before = bars[start:int(p1[0])]
+    if getattr(cfg, "STAGE102_123_PRIOR_TREND", True):
+        if len(before) < 3:
+            return None
+        if direction > 0:
+            if any(float(b.low) < float(p1[1]) for b in before):
+                return None
+            move = max(float(b.high) for b in before) - float(p1[1])
+        else:
+            if any(float(b.high) > float(p1[1]) for b in before):
+                return None
+            move = float(p1[1]) - min(float(b.low) for b in before)
+        if move < av * float(getattr(cfg, "STAGE102_123_PRIOR_MOVE_ATR", 1.0)):
+            return None
+    if getattr(cfg, "STAGE102_123_TRENDLINE_BREAK", True) and len(before) >= 2:
+        if direction > 0:
+            vals = [float(b.high) for b in before]
+            k0 = max(range(len(vals)), key=lambda k: (vals[k], k))
+        else:
+            vals = [float(b.low) for b in before]
+            k0 = min(range(len(vals)), key=lambda k: (vals[k], -k))
+        h0_i, h0 = start + k0, vals[k0]
+        slopes = []
+        # The first n bars after the extreme belong to the same top/bottom
+        # (pivot strength); a line to them is flat and never breaks.  The
+        # line goes to the next swing, as Sperandeo draws it.
+        for j in range(h0_i + 1 + max(1, int(n)), int(p1[0]) + 1):
+            price = float(bars[j].high if direction > 0 else bars[j].low)
+            slopes.append((price - h0) / (j - h0_i))
+        if slopes:
+            # Line above every high (below every low) between the extreme and P1.
+            slope = max(slopes) if direction > 0 else min(slopes)
+            out["line"] = (h0_i, h0, slope)
+    return out
+
+
 def _pattern_123_triple(tf: str, bars: list[Candle], n: int, p1, p2, p3,
                         window_anchor: int | None = None) -> dict:
     """Lifecycle of one explicit P1-P2-P3 triple (see pattern_123_lifecycle)."""
@@ -1031,6 +1134,9 @@ def _pattern_123_triple(tf: str, bars: list[Candle], n: int, p1, p2, p3,
         return {"state": "NONE"}
     if not p3_valid:
         return {"state": "INVALIDATED", "reason": "p3_failed_hold", "side": side}
+    prior = _pattern_123_prior_trend(bars, p1, direction, av, n)
+    if prior is None:
+        return {"state": "REJECTED", "reason": "no_prior_trend", "side": side}
 
     trigger = float(p2[1])
     break_buffer = av * float(getattr(cfg, "PATTERN_123_BREAK_BUFFER_ATR", .05))
@@ -1064,6 +1170,14 @@ def _pattern_123_triple(tf: str, bars: list[Candle], n: int, p1, p2, p3,
         # A P2 break that came after the allowed window is not a 1-2-3 signal.
         return {"state": "EXPIRED", "reason": "break_after_setup_window",
                 "p3_age_bars": first_break_i - anchor_i, **base}
+    line = prior.get("line") if prior else None
+    if line is not None:
+        # Sperandeo rule 1: the prior trendline must be broken by a close
+        # between P1 and the P2 break (the P2 break itself counts).
+        h0_i, h0, slope = line
+        if not any((float(bars[k].close) - (h0 + slope * (k - h0_i))) * direction > 0
+                   for k in range(p1[0] + 1, first_break_i + 1)):
+            return {"state": "REJECTED", "reason": "no_trendline_break", **base}
     # After the breakout, a close beyond the protective P1 still cancels it.
     for c in bars[first_break_i + 1:]:
         if (side == "LONG" and c.close < p1[1] - invalid_buffer) or \
@@ -1175,6 +1289,110 @@ def harmonic_d_window(tf: str, bars: list[Candle], geometry_id: str, count: int)
     return piv[-count:] if len(piv) >= count else None
 
 
+# Stage102 (Carney, Harmonic Trading vol. 1-2): the B point and the XA / XC
+# ratio at D DEFINE the pattern (Gartley B 0.618, Bat B < 0.618, Butterfly
+# B 0.786, Deep Crab B 0.886; D 0.786 / 0.886 / 1.27 / 1.618 XA).  The common
+# additive FIB_TOL 0.06 widened Gartley B to 0.50-0.72 and D to 0.66-0.91,
+# so one D could pass as Gartley AND Bat, Butterfly AND Deep Crab.  The
+# secondary ratios (C retracement, BC projection) keep FIB_TOL.
+_HARMONIC_DEFINING = {"xb", "xd", "xc", "dxc"}
+# Carney: the PRZ is a CLUSTER of ratios; for these families an AB=CD
+# variation (AB=CD, 1.27AB=CD, 1.618AB=CD) is one of them.  Shark, Cypher and
+# 5-0 have their own legs and are exempt.  Stage102 shows it on the card and
+# rewards it (+2), it is NOT a hard gate: the books give it as a confluence,
+# and ideal Crab / Alt Bat ratios rarely land on a classic AB=CD.
+_HARMONIC_ABCD_FAMILIES = {"gartley", "bat", "alt_bat", "butterfly", "crab", "deep_crab"}
+_HARMONIC_ABCD_VARIANTS = (1.0, 1.272, 1.618)
+
+
+def _harmonic_tol(key: str, name: str, tol: float) -> float:
+    tight = getattr(cfg, "STAGE102_HARMONIC_DEFINING_TOL", None)
+    if tight is None:
+        return tol
+    if name in _HARMONIC_DEFINING or (key == "five_o" and name == "cd"):
+        return min(tol, max(0.0, float(tight)))
+    return tol
+
+
+def _harmonic_abcd_in_prz(key: str, ab: float, cd: float):
+    """None = not applicable; "" = no AB=CD variation; else "1.0"/"1.27"/"1.618"."""
+    if key not in _HARMONIC_ABCD_FAMILIES or not getattr(cfg, "STAGE102_HARMONIC_ABCD_IN_PRZ", True):
+        return None
+    if ab <= 0:
+        return ""
+    ratio = cd / ab
+    tol = max(0.0, float(getattr(cfg, "STAGE102_HARMONIC_ABCD_TOL", 0.12)))
+    for v in _HARMONIC_ABCD_VARIANTS:
+        if abs(ratio / v - 1.0) <= tol + _RATIO_EPS:
+            return {1.0: "1.0", 1.272: "1.27", 1.618: "1.618"}[v]
+    return ""
+
+
+def harmonic_targets(pattern: "Pattern", bars: list[Candle]) -> dict | None:
+    """Stage102 — Carney trade management: TR1 = 0.382·AD, TR2 = 0.618·AD from D.
+
+    A and D are the detector's own pivots (geometry_id), never re-fitted.
+    """
+    if not getattr(cfg, "STAGE102_HARMONIC_TARGETS", True) or not pattern.name.startswith("Гармонический"):
+        return None
+    count = 4 if pattern.name == "Гармонический AB=CD" else 5
+    window = harmonic_d_window(pattern.tf, bars, pattern.geometry_id, count) if pattern.geometry_id else None
+    if not window:
+        return None
+    a, d = window[0] if count == 4 else window[1], window[-1]
+    direction = 1 if pattern.side == "LONG" else -1
+    ad = (float(a[1]) - float(d[1])) * direction
+    if not (math.isfinite(ad) and ad > 0):
+        return None
+    return {"a": float(a[1]), "d": float(d[1]), "d_i": int(d[0]), "ad": ad,
+            "tr1": float(d[1]) + direction * 0.382 * ad,
+            "tr2": float(d[1]) + direction * 0.618 * ad}
+
+
+# Stage103 — Carney: the stop sits beyond the PRZ, at the NEXT ratio the
+# pattern may not violate (Gartley: X; Bat: 1.13 XA; Alt Bat: 1.27; Butterfly:
+# 1.414; Crab / Deep Crab: 2.0; Shark: 1.27 of 0X; Cypher: X; 5-0: 0.618 BC;
+# AB=CD: 1.27 extension of CD).  Before: D − 0.1 ATR for every family.
+_HARMONIC_LABEL_KEY = {
+    "Гартли": "gartley", "Летучая мышь": "bat", "Альтернативная летучая мышь": "alt_bat",
+    "Бабочка": "butterfly", "Краб": "crab", "Глубокий краб": "deep_crab",
+    "Акула": "shark", "Сайфер": "cypher", "5-0": "five_o",
+}
+_HARMONIC_XA_LIMIT = {"gartley": 1.0, "bat": 1.13, "alt_bat": 1.272, "butterfly": 1.414,
+                      "crab": 2.0, "deep_crab": 2.0, "shark": 1.272}
+
+
+def harmonic_prz_limit(pattern: "Pattern", bars: list[Candle]) -> dict | None:
+    """Price beyond which the harmonic is broken (Carney), or None."""
+    if not getattr(cfg, "STAGE103_HARMONIC_PRZ_STOP", True) or not pattern.name.startswith("Гармонический"):
+        return None
+    direction = 1 if pattern.side == "LONG" else -1
+    if pattern.name == "Гармонический AB=CD":
+        w = harmonic_d_window(pattern.tf, bars, pattern.geometry_id, 4) if pattern.geometry_id else None
+        if not w:
+            return None
+        a, b, c, d = (float(x[1]) for x in w)
+        ab = abs(b - a)
+        limit, label = c - direction * 1.272 * ab, "1.27 AB=CD"
+    else:
+        key = _HARMONIC_LABEL_KEY.get(pattern.name.replace("Гармонический паттерн ", "").strip())
+        w = harmonic_d_window(pattern.tf, bars, pattern.geometry_id, 5) if (key and pattern.geometry_id) else None
+        if not w:
+            return None
+        x, a, b, c, d = (float(q[1]) for q in w)
+        if key == "cypher":
+            limit, label = x, "X"
+        elif key == "five_o":
+            limit, label = c - direction * 0.618 * abs(c - b), "0.618 BC"
+        else:
+            r = _HARMONIC_XA_LIMIT[key]
+            limit = a - direction * r * abs(a - x)
+            label = "X" if r == 1.0 else f"{r:g} XA"
+    if not math.isfinite(limit) or (float(pattern.level) - limit) * direction <= 0:
+        return None  # D already beyond its own limit (tolerance edge): no honest stop
+    return {"limit": float(limit), "label": label}
+
+
 def harmonic_xabcd(tf: str, bars: list[Candle]) -> list[Pattern]:
     """Геометрия XABCD для заявленных в настройках гармонических фигур."""
     n = cfg.PATTERN_PIVOT.get(tf, 3)
@@ -1223,11 +1441,15 @@ def _harmonic_xabcd_at(tf: str, bars: list[Candle], n: int, window: list) -> lis
     for key, label in labels.items():
         rules = getattr(cfg, "HARMONIC_RATIOS", {'gartley': {'xb': (0.56, 0.66), 'ac': (0.382, 0.886), 'bd': (1.13, 1.618), 'xd': (0.72, 0.85)}, 'bat': {'xb': (0.382, 0.5), 'ac': (0.382, 0.886), 'bd': (1.618, 2.618), 'xd': (0.82, 0.95)}, 'alt_bat': {'xb': (0.30, 0.382), 'ac': (0.382, 0.886), 'bd': (2.0, 3.618), 'xd': (1.08, 1.18)}, 'butterfly': {'xb': (0.76, 0.81), 'ac': (0.382, 0.886), 'bd': (1.618, 2.24), 'xd': (1.2, 1.5)}, 'crab': {'xb': (0.382, 0.618), 'ac': (0.382, 0.886), 'bd': (2.24, 3.618), 'xd': (1.55, 1.68)}, 'deep_crab': {'xb': (0.84, 0.924), 'ac': (0.382, 0.886), 'bd': (2.0, 3.618), 'xd': (1.55, 1.68)}, 'shark': {'ac': (1.13, 1.618), 'bd': (1.618, 2.24), 'xd': (0.886, 1.13)}, 'cypher': {'xb': (0.382, 0.618), 'xc': (1.272, 1.414), 'dxc': (0.75, 0.82)}, 'five_o': {'xb': (1.13, 1.618), 'ac': (1.618, 2.24), 'cd': (0.48, 0.62)}, 'abcd': {'bc': (0.382, 0.886), 'cd_ab': (0.88, 1.12)}}).get(key) or {}
         local_ratios = ratios
-        if rules and all(name in local_ratios and _inside(local_ratios[name], limits, tol)
+        if rules and all(name in local_ratios and _inside(local_ratios[name], limits, _harmonic_tol(key, name, tol))
                          for name, limits in rules.items()):
             details = ", ".join(f"{name.upper()}={local_ratios[name]:.2f}" for name in rules)
-            ratio_q = sum(_ratio_quality(local_ratios[name], limits, tol) for name, limits in rules.items()) / len(rules)
-            geometry_bonus = int(round(ratio_q * 5))
+            prz_abcd = _harmonic_abcd_in_prz(key, ab, cd)
+            if prz_abcd is not None:
+                details += f", CD/AB={cd/ab:.2f}" + (f" ≈ {prz_abcd}AB=CD в PRZ" if prz_abcd else " · AB=CD в PRZ нет")
+            ratio_q = sum(_ratio_quality(local_ratios[name], limits, _harmonic_tol(key, name, tol))
+                          for name, limits in rules.items()) / len(rules)
+            geometry_bonus = int(round(ratio_q * 5)) + (2 if prz_abcd else 0)
             old_count = len(out)
             # Observable post-D age and excursion, not a new trading gate.
             d_age = len(bars) - 1 - d[0]
@@ -1852,6 +2074,22 @@ def _fmt(symbol: str, p: Pattern, context_side: str = "", news_note: str = "", b
     close_time = close_dt.astimezone(ams).strftime("%d.%m.%Y · %H:%M") if close_dt else ""
     close_price = (f"{close_value:.3f}" if "JPY" in symbol else f"{close_value:.5f}") if close_value else ""
     geometry_line = _measured_figure_card_line(symbol, p, by_tf)
+    harmonic_lines: list[str] = []
+    if p.name.startswith("Гармонический") and by_tf:
+        hbars = closed_candles(by_tf.get(p.tf) or [], TF_MINUTES[p.tf])
+        t = harmonic_targets(p, hbars) if hbars else None
+        if t:
+            fmt = ".3f" if "JPY" in symbol else ".5f"
+            after = hbars[t["d_i"] + 1:]
+            touched = any((float(b.high) >= t["tr1"]) if p.side == "LONG" else (float(b.low) <= t["tr1"])
+                          for b in after)
+            lim = harmonic_prz_limit(p, hbars)
+            if lim:
+                harmonic_lines.append(f"Отмена: закрытие H1 {'ниже' if p.side == 'LONG' else 'выше'} "
+                                      f"{format(lim['limit'], fmt)} (за PRZ по Карни: {lim['label']})")
+            harmonic_lines += [f"TR1: {format(t['tr1'], fmt)} (Карни: 0.382 AD"
+                              + (" · уже касалась — вход поздний по Карни)" if touched else ")"),
+                              f"TR2: {format(t['tr2'], fmt)} (Карни: 0.618 AD)"]
     return "\n".join([
         # The header is a routing marker for bot.py / signal_contract.py:
         # keep it identical for every pattern kind.
@@ -1868,6 +2106,7 @@ def _fmt(symbol: str, p: Pattern, context_side: str = "", news_note: str = "", b
         *([f"Отмена: закрытие {p.tf} {'ниже' if p.side == 'LONG' else 'выше'} {price} (экстремум свечной фигуры)"]
           if p.name in CANDLE_PATTERN_NAMES else []),
         *([geometry_line] if geometry_line else []),
+        *harmonic_lines,
         *( [f"Новости: {news_note}"] if news_note else [] ),
         "", f"Факт: {p.fact}", f"Что означает: {meaning}.",
         *(extra_lines or []),
@@ -2019,8 +2258,14 @@ def _chart_measured_height(pattern: Pattern, bars: list[Candle]) -> float | None
             height = abs(float(bounds[0][1]) - float(bounds[1][1]))
             return height if math.isfinite(height) and height > 0 else None
         return None
-    if pattern.name in _FLAG_NAMES and len(bars) >= 19:
-        pole = abs(float(bars[-11].close) - float(bars[-18].close))
+    length = 9
+    if pattern.name in _FLAG_NAMES and (pattern.geometry_id or "").startswith("FLAG:"):
+        try:
+            length = int(pattern.geometry_id.split(":")[1])
+        except (IndexError, ValueError):
+            length = 9
+    if pattern.name in _FLAG_NAMES and len(bars) >= length + 10:
+        pole = abs(float(bars[-(length + 2)].close) - float(bars[-(length + 9)].close))
         return pole if math.isfinite(pole) and pole > 0 else None
     return None
 
@@ -2594,7 +2839,19 @@ def _harmonic_still_early(p: Pattern, by_tf: dict) -> bool:
     av = atr(bars, 14) or _range(bars[-1])
     age = len(bars) - 1 - d_i
     reaction = abs(float(bars[-1].close) - float(p.level)) / max(av, 1e-12)
-    return age <= max_age and reaction <= max_atr
+    if age > max_age or reaction > max_atr:
+        return False
+    if getattr(cfg, "STAGE102_HARMONIC_T1_LATE", False):
+        # Carney: TR1 (0.382·AD) already touched after D = the reaction the
+        # pattern promised is half-done; entering now is chasing.
+        t = harmonic_targets(p, bars)
+        if t and t["d_i"] == d_i:
+            after = bars[d_i + 1:]
+            if p.side == "LONG" and any(float(b.high) >= t["tr1"] for b in after):
+                return False
+            if p.side == "SHORT" and any(float(b.low) <= t["tr1"] for b in after):
+                return False
+    return True
 
 
 def _h1_confirmation_close(by_tf: dict) -> datetime | None:

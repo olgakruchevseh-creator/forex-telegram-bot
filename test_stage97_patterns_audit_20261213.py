@@ -101,8 +101,10 @@ def test_chart_figure_rejects_lines_from_disjoint_time_spans(monkeypatch):
 def test_harmonic_survives_reaction_pivots_after_d(monkeypatch):
     monkeypatch.setattr(cfg, "PATTERN_MIN_QUALITY", 1)
     monkeypatch.setattr(cfg, "PATTERN_MIN_CONFIDENCE", 1)
-    # X -2, A 10, B 3.82, C 7.64, D 2.14 (Gartley) → reaction 4 → pullback 3.2 → up
-    bars = _zig([-2, 10, 3.82, 7.64, 2.14, (4, 3), (3.2, 3), (5.0, 3)])
+    # Stage102: a Carney Gartley (B 0.618 XA, C 0.618 AB, D 0.786 XA).  The old
+    # numbers (B 0.515, D 0.655) were a Gartley only through FIB_TOL 0.06.
+    # X -2, A 10, B 2.58, C 7.17, D 0.57 → reaction 2.6 → pullback 1.9 → up
+    bars = _zig([-2, 10, 2.58, 7.17, 0.57, (2.6, 3), (1.9, 3), (3.4, 3)])
     found = P.harmonic_xabcd("H1", bars[:67])
     assert "Гармонический паттерн Гартли" in _names(found)
     gartley = next(p for p in found if p.name == "Гармонический паттерн Гартли")

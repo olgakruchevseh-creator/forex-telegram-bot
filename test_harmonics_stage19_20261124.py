@@ -34,6 +34,14 @@ def _harmonics(tf, bars):
     return patterns.harmonic_xabcd(tf, bars) + patterns.harmonic_abcd(tf, bars)
 
 
+@pytest.fixture(autouse=True)
+def _stage19_ratio_contract(monkeypatch):
+    # Stage102 tightened the defining B/D tolerance (Carney).  These seeded
+    # markets were picked under the old common FIB_TOL; they test the
+    # confirmation / late-entry gates, not the ratio table.
+    monkeypatch.setattr(cfg, "STAGE102_HARMONIC_DEFINING_TOL", None)
+
+
 @pytest.fixture
 def strength_ok(monkeypatch):
     monkeypatch.setattr(patterns, "_strength_confirms", lambda *_: True)

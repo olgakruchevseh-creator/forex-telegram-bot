@@ -97,6 +97,16 @@ def _pips(symbol: str, distance: float) -> float:
     return abs(distance) / (0.01 if "JPY" in symbol else 0.0001)
 
 
+def _spread_price(symbol: str) -> float:
+    """Stage103: forex stop sits beyond the extreme by buffer + SPREAD (a SHORT
+    stop is hit at the ask).  Same table as the H4 Open / Rejection Block modules."""
+    if not getattr(cfg, "STAGE103_M15_STOP_SPREAD", True) or not symbol:
+        return 0.0
+    pips = float(dict(getattr(cfg, "H4OS_SPREAD_PIPS", None) or {}).get(
+        symbol, getattr(cfg, "H4OS_DEFAULT_SPREAD_PIPS", 1.2)))
+    return max(0.0, pips) * (0.01 if "JPY" in symbol else 0.0001)
+
+
 def _local(dt: datetime) -> str:
     from zoneinfo import ZoneInfo
     return dt.astimezone(ZoneInfo(_AMS)).strftime("%d.%m %H:%M")
@@ -144,6 +154,10 @@ def register(symbol: str, pattern, by_tf: dict) -> dict | None:
             return None
         anchor = (float(h1[-1].open) + float(h1[-1].close)) / 2.0
         invalidation = float(pattern.level) - direction * av * 0.10
+        lim = P.harmonic_prz_limit(pattern, bars)
+        if lim:
+            # Stage103 — Carney: scenario breaks beyond the PRZ limit, not 0.1 ATR past D.
+            invalidation = lim["limit"]
         confirmed_at = max(confirmed_at, _close_of(h1[-1], "H1"))
     else:
         anchor = float(pattern.level)
@@ -383,6 +397,7 @@ def evaluate(watch: dict, by_tf: dict, now_utc: datetime) -> dict:
                         "price": float(bar.close)}
             swing = m15[touch_i:i + 1]
             buffer = av15 * _f("PATTERN_M15_STOP_BUFFER_ATR", 0.10)
+            buffer += _spread_price(watch.get("pair", ""))
             stop = (min(float(x.low) for x in swing) - buffer) if side == "LONG" \
                 else (max(float(x.high) for x in swing) + buffer)
             ref_level = max(float(x.high) for x in ref) if side == "LONG" else min(float(x.low) for x in ref)
