@@ -247,11 +247,18 @@ def detect(symbol: str, h1: list[Candle], now: datetime) -> dict | None:
     g.update({
         "key": f"{symbol}|{b.date}|{g['side']}", "symbol": symbol,
         "a": a.as_dict(), "b": b.as_dict(), "datr": datr,
-        "h1_atr": atr(h1[-60:], 14) if len(h1) >= 16 else datr / 5,
+        "h1_atr": _h1_atr_before(h1, b.end, datr),
         "c_date": c_date.isoformat(), "c_start": b.end.isoformat(), "c_end": c_end.isoformat(),
         "window_start": w0.isoformat(), "window_end": w1.isoformat(),
     })
     return g
+
+
+def _h1_atr_before(h1: list[Candle], end: datetime, datr: float) -> float:
+    """ATR(H1) только по барам до закрытия свечи отказа — стоп не плавает в течение дня (STAGE100)."""
+    if _c("STAGE100_RB_FROZEN_ATR", True):
+        h1 = [c for c in h1 if (_dt(c.dt) or end) < end]
+    return atr(h1[-60:], 14) if len(h1) >= 16 else datr / 5
 
 
 # ───────────────────────────── M30 из M15 ─────────────────────────────
@@ -319,7 +326,8 @@ def evaluate(s: dict, m15: list[Candle], now: datetime, events=None) -> dict:
     grace = timedelta(minutes=float(_c("RB_CONFIRM_GRACE_MIN", 30)))
     all_m30 = m30_from_m15(m15)
     m30 = [b for b in all_m30 if _dt(b.dt) >= c_start]
-    atr30 = atr(all_m30[-40:], 14) if len(all_m30) >= 16 else s["h1_atr"] * 0.7
+    base30 = ([b for b in all_m30 if _dt(b.dt) < w0] if _c("STAGE100_RB_FROZEN_ATR", True) else all_m30)
+    atr30 = atr(base30[-40:], 14) if len(base30) >= 16 else s["h1_atr"] * 0.7
     edge, stop_level, t2 = entry_edge(s), s["stop_level"], s["target2"]
 
     def beyond_stop(b):  # закрытие за тенью
@@ -388,7 +396,16 @@ def evaluate(s: dict, m15: list[Candle], now: datetime, events=None) -> dict:
         if hit_target(b):
             res.update(status="CANCELLED", reason="MOVED_WITHOUT_ENTRY", at=b.dt, touch=touch)
             return res
-    if now >= w1 + grace or (touch is None and now >= w1):
+    covered = (_dt(all_m30[-1].dt) + timedelta(minutes=30)) if all_m30 else None
+    stale = timedelta(minutes=float(_c("STAGE100_RB_STALE_DATA_MINUTES", 90)))
+
+    def passed(deadline: datetime) -> bool:
+        # Решение «по времени» — только когда свечи до дедлайна уже пришли (или данных нет слишком долго).
+        if not _c("STAGE100_RB_DATA_COVERAGE", True):
+            return now >= deadline
+        return now >= deadline and ((covered is not None and covered >= deadline) or now >= deadline + stale)
+
+    if passed(w1 + grace) or (touch is None and passed(w1)):
         res.update(status="CANCELLED", reason="NO_REACTION" if touch else "NO_RETEST", touch=touch)
         return res
     if now < w0:
@@ -496,7 +513,8 @@ def briefing_lines(symbol: str, by_tf: dict, brief_side: str | None = None,
     s = detect(symbol, h1, now)
     if not s:
         return []
-    st = evaluate(s, closed_candles((by_tf or {}).get("M15") or [], 15), now, events)
+    st = evaluate(s, _m15(by_tf), now, events)
+    st = _sticky(s["key"], st)
     lines = [f"🧱 Блок отказа D1: {side_ru(s['side'])} · зона {fmt(symbol, s['zone_bottom'])}–{fmt(symbol, s['zone_top'])}"
              f" · цель {fmt(symbol, s['target2'])} · {_status_short(s, st)}"]
     if st["status"] in ("PLAN", "WAIT", "AT_BLOCK", "ENTRY"):
@@ -967,6 +985,14 @@ def process_market(market: dict, events=None, now: datetime | None = None) -> li
             row = setups.setdefault(s["key"], {"setup": s, "sent": {}, "created": now.isoformat()})
             row["setup"] = s
             st = evaluate(s, _m15(by), now, events)
+            if _c("STAGE100_RB_STICKY", True):
+                fu = set(row.get("fu_sent") or [])
+                if f"{s['key']}|CANCEL" in fu:
+                    continue  # отмена уже отправлена — по этому дню больше ничего не шлём
+                if row.get("sent", {}).get("ENTRY") == "sent" and row.get("entry"):
+                    # Вход уже отправлен — он не пересчитывается задним числом (стоп, цели, статус).
+                    st = {**st, "status": "ENTRY", "entry": row["entry"],
+                          "touch": row.get("touch") or st.get("touch"), "reason": ""}
             st["_events"] = events
             row["status"] = st["status"]
             if st["status"] == "CANCELLED":
@@ -1025,6 +1051,18 @@ def _prune(state: dict, now: datetime) -> None:
     j = state.get("journal") or []
     if len(j) > 400:
         state["journal"] = j[-300:]
+
+
+def _sticky(key: str, st: dict) -> dict:
+    """Брифинг и /rb показывают то же, что уже ушло карточкой (вход не «исчезает» задним числом)."""
+    if not _c("STAGE100_RB_STICKY", True):
+        return st
+    row = (_load().get("setups") or {}).get(key) or {}
+    if (row.get("sent") or {}).get("ENTRY") == "sent" and row.get("entry"):
+        return {**st, "status": "ENTRY", "entry": row["entry"], "reason": ""}
+    if f"{key}|CANCEL" in set(row.get("fu_sent") or []) and row.get("status") == "CANCELLED":
+        return {**st, "status": "CANCELLED", "reason": row.get("reason", st.get("reason", ""))}
+    return st
 
 
 def mark_delivered(text: str) -> bool:
