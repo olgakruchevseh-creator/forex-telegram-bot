@@ -97,7 +97,8 @@ def _formation_start_index(tf: str, bars: list[Candle], p: patterns.Pattern) -> 
     """
     name = p.name
     if name in patterns.CANDLE_PATTERN_NAMES:
-        if name in {"Утренняя звезда", "Вечерняя звезда", "Три белых солдата", "Три чёрные вороны"}:
+        if name in {"Утренняя звезда", "Вечерняя звезда", "Три белых солдата", "Три чёрные вороны",
+                    "Три внутри вверх", "Три внутри вниз"}:
             return max(0, len(bars) - 3)
         if any(x in name for x in ("поглощение", "харами", "Пинцет", "облаках", "Завеса")):
             return max(0, len(bars) - 2)

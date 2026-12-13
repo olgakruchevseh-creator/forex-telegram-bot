@@ -2374,3 +2374,12 @@ STAGE97_CHART_REQUIRE_INTERLEAVE = True   # Касания верхней и н�
 STAGE97_HARMONIC_TRAILING_PIVOTS = 2      # Гармоники: малые пивоты реакции после D не теряют фигуру (0 = как раньше)
 STAGE97_MEASURED_MOVE_CHARTS = True       # Поздний вход/цель: высота треугольника у его начала, флаг — длина флагштока
 STAGE97_FLAG_MAX_RETRACE = 0.50           # Флаг: откат не глубже 50% флагштока (было 0.65)
+# Stage98 — аудит свечных фигур по скриншотам + доработка Stage97 (13.12.2026)
+STAGE98_CANDLE_HARAMI_CROSS = True        # Харами-крест: доджи внутри крупного тела (раньше доджи не ловился вовсе)
+STAGE98_DOJI_MAX_BODY_RANGE = 0.10        # Доджи: тело не больше 10% диапазона свечи
+STAGE98_CANDLE_THREE_INSIDE = True        # Три внутри вверх/вниз: 3-я свеча закрылась за открытием 1-й
+STAGE98_THREE_LINE_STRICT = True          # Солдаты/вороны: тело >= PATTERN_CANDLE_MIN_BODY_ATR, закрытие у экстремума
+STAGE98_THREE_LINE_CLOSE_SHADOW_MAX = 0.25  # Тень со стороны закрытия не больше 25% диапазона
+STAGE98_TWEEZER_TOL_ATR = 0.10            # Пинцет: допуск экстремумов только в ATR (0 = как раньше)
+STAGE98_BOS_FINAL_SWING = True            # BOS: уровень только из подтверждённых свингов ZigZag
+STAGE98_THREE_LINE_EXTREME_WITH_PRIOR = True  # Солдаты/вороны: экстремум ищется вместе со свечой перед фигурой (вершина — тень последней бычьей)

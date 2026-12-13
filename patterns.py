@@ -32,6 +32,8 @@ CANDLE_PATTERN_NAMES = {
     "Просвет в облаках", "Завеса из тёмных облаков",
     "Бычий харами", "Медвежий харами",
     "Пинцет снизу", "Пинцет сверху",
+    "Бычий харами-крест", "Медвежий харами-крест",
+    "Три внутри вверх", "Три внутри вниз",
 }
 
 # Карточки рендерятся из замороженных свечей. Для PENDING-событий кэш
@@ -274,13 +276,25 @@ def candlestick_patterns(tf: str, bars: list[Candle]) -> list[Pattern]:
     def _opens_within_previous_body(x: Candle, y: Candle) -> bool:
         return min(x.open, x.close) <= y.open <= max(x.open, x.close)
 
-    body_sequence_ok = (_opens_within_previous_body(a, b)
-                        and _opens_within_previous_body(b, c))
+    # Stage98 (Nison, Bulkowski): each soldier/crow closes AT or NEAR its
+    # extreme and is a real-bodied candle.  body/range >= .55 alone let a crow
+    # close with a 45% lower shadow (buyers already defending), and three
+    # 0.1-ATR bodies at night counted as «three strong candles».
+    three_strict = bool(getattr(cfg, "STAGE98_THREE_LINE_STRICT", True))
+    close_shadow_max = float(getattr(cfg, "STAGE98_THREE_LINE_CLOSE_SHADOW_MAX", .25))
+
+    def _strong_line_candle(q: Candle, bull: bool) -> bool:
+        if not three_strict:
+            return True
+        shadow = (q.high - q.close) if bull else (q.close - q.low)
+        return _body(q) >= min_body and shadow <= _range(q) * close_shadow_max
 
     def _three_line(x: Candle, y: Candle, z: Candle, bull: bool) -> bool:
         if not (_opens_within_previous_body(x, y) and _opens_within_previous_body(y, z)):
             return False
         if not all((_bull(q) if bull else _bear(q)) for q in (x, y, z)):
+            return False
+        if not all(_strong_line_candle(q, bull) for q in (x, y, z)):
             return False
         ordered = (x.close < y.close < z.close) if bull else (x.close > y.close > z.close)
         return ordered and min(_body(q) / max(_range(q), 1e-12) for q in (x, y, z)) >= .55
@@ -291,16 +305,21 @@ def candlestick_patterns(tf: str, bars: list[Candle]) -> list[Pattern]:
     first_only = bool(getattr(cfg, "STAGE60_PATTERN_SOLDIERS_FIRST_ONLY", True)) and len(bars) >= 9
     soldiers_prev = first_only and _three_line(bars[-4], a, b, True) and _prior(4)[1]
     crows_prev = first_only and _three_line(bars[-4], a, b, False) and _prior(4)[2]
+    # Stage98: the first crow normally opens at the last white candle's close,
+    # and THAT white candle's upper wick is the top of the rally.  Requiring
+    # the three crows themselves to out-high the 5 prior bars (Stage97) threw
+    # away the textbook case.  The extreme is checked on [bar before] + figure.
+    if getattr(cfg, "STAGE98_THREE_LINE_EXTREME_WITH_PRIOR", True) and len(bars) >= 4 + extreme_n:
+        fell_line = _prior(3)[1] and low_at_extreme(4)
+        rose_line = _prior(3)[2] and high_at_extreme(4)
+    else:
+        fell_line, rose_line = fell_before, rose_before
     # Classical reversals (Nison): soldiers after a decline, crows after a rally.
-    if (fell_before and not soldiers_prev and body_sequence_ok and all(_bull(x) for x in (a, b, c))
-            and a.close < b.close < c.close
-            and min(_body(x) / _range(x) for x in (a, b, c)) >= .55):
+    if (fell_line and not soldiers_prev and _three_line(a, b, c, True)):
         add("Три белых солдата", "LONG", 86, 82,
             "Три сильные бычьи свечи: открытия внутри предыдущих тел, закрытия последовательно выше.",
             min(a.low, b.low, c.low), .8)
-    if (rose_before and not crows_prev and body_sequence_ok and all(_bear(x) for x in (a, b, c))
-            and a.close > b.close > c.close
-            and min(_body(x) / _range(x) for x in (a, b, c)) >= .55):
+    if (rose_line and not crows_prev and _three_line(a, b, c, False)):
         add("Три чёрные вороны", "SHORT", 86, 82,
             "Три сильные медвежьи свечи: открытия внутри предыдущих тел, закрытия последовательно ниже.",
             max(a.high, b.high, c.high), .8)
@@ -314,14 +333,44 @@ def candlestick_patterns(tf: str, bars: list[Candle]) -> list[Pattern]:
 
     # Harami: слабее поглощения, поэтому требует выраженного предыдущего тела.
     inside_body = min(c.open, c.close) >= min(b.open, b.close) and max(c.open, c.close) <= max(b.open, b.close)
-    if inside_body and _body(b) >= av * .55 and _body(c) <= _body(b) * .55:
+    # Stage98 (Nison): a doji inside the prior body is a HARAMI CROSS — a
+    # stronger, separate signal.  Before, a doji (close == open) was neither
+    # _bull nor _bear, so the harami branch skipped it and the cross was
+    # never detected at all.  A doji is judged by its own range, not by
+    # «small vs. the first body» (that is an ordinary harami).
+    cross_on = bool(getattr(cfg, "STAGE98_CANDLE_HARAMI_CROSS", True))
+    doji_max = float(getattr(cfg, "STAGE98_DOJI_MAX_BODY_RANGE", .10))
+    c_is_doji = (cross_on and _body(c) <= _range(c) * doji_max
+                 and _range(c) >= av * .15)  # a flat 1-pip bar is not a doji
+    if inside_body and _body(b) >= av * .55 and c_is_doji:
+        if fell2 and _bear(b):
+            add("Бычий харами-крест", "LONG", 77, 74, "Доджи сформировался внутри крупного предыдущего медвежьего тела: продавцы остановлены; требуется внешнее подтверждение.", min(b.low, c.low), -prior2)
+        elif rose2 and _bull(b):
+            add("Медвежий харами-крест", "SHORT", 77, 74, "Доджи сформировался внутри крупного предыдущего бычьего тела: покупатели остановлены; требуется внешнее подтверждение.", max(b.high, c.high), prior2)
+    elif inside_body and _body(b) >= av * .55 and _body(c) <= _body(b) * .55:
         if fell2 and _bear(b) and _bull(c):
             add("Бычий харами", "LONG", 75, 72, "Малое бычье тело сформировалось внутри крупного предыдущего медвежьего тела; требуется внешнее подтверждение.", min(b.low, c.low), -prior2)
         elif rose2 and _bull(b) and _bear(c):
             add("Медвежий харами", "SHORT", 75, 72, "Малое медвежье тело сформировалось внутри крупного предыдущего бычьего тела; требуется внешнее подтверждение.", max(b.high, c.high), prior2)
 
+    # Stage98: Three Inside Up / Down — the harami (a, b) CONFIRMED by the
+    # third candle closing beyond the FIRST candle's open (top/bottom of its
+    # body; Nison, Bulkowski).  «Above the high of the 2nd candle» is a much
+    # weaker condition and is not used.
+    if getattr(cfg, "STAGE98_CANDLE_THREE_INSIDE", True):
+        ab_inside = (min(b.open, b.close) >= min(a.open, a.close)
+                     and max(b.open, b.close) <= max(a.open, a.close))
+        if ab_inside and _body(a) >= av * .55 and _body(b) <= _body(a) * .55:
+            if fell_before and _bear(a) and not _bear(b) and _bull(c) and c.close > a.open:
+                add("Три внутри вверх", "LONG", 82, 78, "Бычий харами подтверждён: третья свеча закрылась выше открытия первой медвежьей свечи.", min(a.low, b.low, c.low), -prior_move)
+            if rose_before and _bull(a) and not _bull(b) and _bear(c) and c.close < a.open:
+                add("Три внутри вниз", "SHORT", 82, 78, "Медвежий харами подтверждён: третья свеча закрылась ниже открытия первой бычьей свечи.", max(a.high, b.high, c.high), prior_move)
+
     # Tweezer reversal: близкие экстремумы + противоположное закрытие.
-    tol = max(av * .10, _range(c) * .08)
+    # Stage98: tolerance in ATR only.  max(0.10 ATR, 8% of the 2nd candle's
+    # range) let a large candle widen it to ~0.16 ATR — «близкие» no longer.
+    tw_atr = float(getattr(cfg, "STAGE98_TWEEZER_TOL_ATR", .10))
+    tol = av * tw_atr if tw_atr > 0 else max(av * .10, _range(c) * .08)
     if fell2 and _bear(b) and _bull(c) and abs(c.low - b.low) <= tol and _body(c) >= av * .25:
         add("Пинцет снизу", "LONG", 76, 73, "Два близких минимума и бычье закрытие показывают повторное отвержение нижней цены.", min(b.low, c.low), -prior2)
     if rose2 and _bull(b) and _bear(c) and abs(c.high - b.high) <= tol and _body(c) >= av * .25:
@@ -509,8 +558,35 @@ def structural_patterns(tf: str, bars: list[Candle]) -> list[Pattern]:
         from analysis import zigzag
         swings = zigzag(bars[:-1], float((cfg.ZIGZAG_PCT or {}).get(tf, 0.18)),
                         int(getattr(cfg, "ZIGZAG_MIN_BARS", 3)))
-        bos_highs = [(s.index, float(s.price)) for s in swings if s.kind == "high"]
-        bos_lows = [(s.index, float(s.price)) for s in swings if s.kind == "low"]
+        # Stage98: only FINAL swings.  The newest ZigZag swing is still
+        # extendable (analysis.Swing.final=False): a close above a still-
+        # growing high is the same leg extending, not a break of structure,
+        # and fired a «BOS» after every small pause in one impulse.  Same
+        # rule as the protected swing (Stage51).
+        # The newest swing still counts when price has ALREADY pulled back from
+        # it by a full ZigZag leg (the opposite pivot just lacks the bars to be
+        # confirmed — a fast V-shaped BOS must not be lost).
+        final_only = bool(getattr(cfg, "STAGE98_BOS_FINAL_SWING", True))
+        pre = bars[:-1]
+        leg_need = max(
+            float(pre[-1].close) * max(float((cfg.ZIGZAG_PCT or {}).get(tf, 0.18)), 0.01) / 100.0
+            * float(getattr(cfg, "ZIGZAG_ADAPTIVE_PCT_FACTOR", 0.55)),
+            av * float(getattr(cfg, "ZIGZAG_MIN_MOVE_ATR", 0.55)))
+
+        def _usable(s) -> bool:
+            if s.final or not final_only:
+                return True
+            after = pre[s.index + 1:]
+            if not after:
+                return False
+            pulled = (s.price - min(x.low for x in after) if s.kind == "high"
+                      else max(x.high for x in after) - s.price)
+            return pulled >= leg_need
+
+        bos_highs = [(s.index, float(s.price)) for s in swings
+                     if s.kind == "high" and _usable(s)]
+        bos_lows = [(s.index, float(s.price)) for s in swings
+                    if s.kind == "low" and _usable(s)]
     inside_buf = av * .05 if getattr(cfg, "STAGE97_BOS_BUFFER_INSIDE", True) else 0.0
     # "Впервые" means: no close beyond this level since the pivot was formed.
     if allow_bull_bos and bos_highs:
