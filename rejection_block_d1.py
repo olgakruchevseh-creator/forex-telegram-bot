@@ -153,12 +153,24 @@ def ny_days(h1: list[Candle], now: datetime) -> list[Day]:
             continue
         groups.setdefault(session_date(t), []).append(c)
     need = int(_c("RB_MIN_DAY_H1_BARS", 18))
+    complete = _c("STAGE101_RB_DAY_COMPLETE", True)
+    settle = timedelta(minutes=float(_c("STAGE101_RB_DAY_SETTLE_MINUTES", 5)))
+    stale = timedelta(minutes=float(_c("STAGE100_RB_STALE_DATA_MINUTES", 90)))
     out = []
     for d in sorted(groups):
         bars = groups[d]
         start, end = day_bounds(d)
         if end > now or len(bars) < need:
             continue
+        if complete:
+            # Stage101: день закрыт, только когда пришёл его ПОСЛЕДНИЙ час (16:00 NY) и прошло
+            # несколько минут после 17:00 NY. Иначе в 22:01 UTC при лаге Twelve Data день из
+            # 23 часов считался готовым — карточка плана уходила по неполной свече отказа.
+            last = _dt(bars[-1].dt)
+            if now < end + settle:
+                continue
+            if (last is None or last < end - timedelta(hours=1)) and now < end + stale:
+                continue
         # Первый бар должен начинать день (иначе это обрезанное начало истории).
         first = _dt(bars[0].dt)
         if first is None or first > start + timedelta(hours=3):
@@ -234,7 +246,9 @@ def detect(symbol: str, h1: list[Candle], now: datetime) -> dict | None:
     a, b = days[-2], days[-1]
     if next_trading_date(date.fromisoformat(a.date)) != date.fromisoformat(b.date):
         return None  # между свечами пропущен день — пара несравнима
-    recent = days[-10:]
+    # Stage101: средний дневной диапазон — по дням ДО свечи отказа (как в /rb_stats):
+    # порог не должен зависеть от самой проверяемой свечи.
+    recent = days[:-1][-10:] if _c("STAGE101_RB_DATR_BEFORE_B", True) else days[-10:]
     datr = sum(d.high - d.low for d in recent) / len(recent)
     g = geometry(a, b, datr)
     if not g:
@@ -457,6 +471,13 @@ def track(s: dict, entry: dict, m15: list[Candle], now: datetime) -> list[dict]:
             events.append({"kind": "TP2", "dt": c.dt, "price": tp2, "r": round(r, 2), "final": True})
             return events
     if now >= hold_end and last is not None:
+        if _c("STAGE101_RB_TIME_COVERAGE", True):
+            # Stage101: «закрытие по времени» — по свече у конца удержания, а не по
+            # последней пришедшей (при лаге Twelve Data цена была бы на часы старше).
+            last_close = _dt(last.dt) + timedelta(minutes=15)
+            stale = timedelta(minutes=float(_c("STAGE100_RB_STALE_DATA_MINUTES", 90)))
+            if last_close < hold_end - timedelta(minutes=15) and now < hold_end + stale:
+                return events
         part = 0.5 if half else 1.0
         r = realized + part * (last.close - entry["entry"]) * sign / risk
         events.append({"kind": "TIME", "dt": last.dt, "price": last.close, "r": round(r, 2), "final": True})
@@ -496,6 +517,8 @@ def _status_short(s: dict, st: dict) -> str:
         return "цена в блоке — ждём реакцию M30"
     if status == "ENTRY":
         e = st["entry"]
+        if st.get("late"):
+            return f"подтверждение было в {_ams(e['close_utc'])}, карточка опоздала — вход не догоняем"
         tag = "вход дан" if e["ok"] else "подтверждение без входа"
         return f"{tag} в {_ams(e['close_utc'])} по {fmt(sym, e['entry'])} · стоп {fmt(sym, e['stop'])}"
     if status == "CANCELLED":
@@ -509,7 +532,7 @@ def briefing_lines(symbol: str, by_tf: dict, brief_side: str | None = None,
     if not (_c("RB_ENABLED", True) and _c("RB_BRIEFING_LINES", True)) or symbol not in _pairs():
         return []
     now = now or datetime.now(timezone.utc)
-    h1 = closed_candles((by_tf or {}).get("H1") or [], 60)
+    h1 = _h1(by_tf)
     s = detect(symbol, h1, now)
     if not s:
         return []
@@ -517,7 +540,7 @@ def briefing_lines(symbol: str, by_tf: dict, brief_side: str | None = None,
     st = _sticky(s["key"], st)
     lines = [f"🧱 Блок отказа D1: {side_ru(s['side'])} · зона {fmt(symbol, s['zone_bottom'])}–{fmt(symbol, s['zone_top'])}"
              f" · цель {fmt(symbol, s['target2'])} · {_status_short(s, st)}"]
-    if st["status"] in ("PLAN", "WAIT", "AT_BLOCK", "ENTRY"):
+    if st["status"] in ("PLAN", "WAIT", "AT_BLOCK", "ENTRY") and not st.get("late"):
         note = conflict_note(s, brief_side, d1_bias(by_tf))
         if note:
             lines.append(note)
@@ -741,10 +764,10 @@ def render_plan(s: dict, by_tf: dict, events=None) -> io.BytesIO:
     # панель графика
     px0, py0, px1, py1 = 40, y0, W - 40, y0 + 580
     d.rounded_rectangle((px0, py0, px1, py1), radius=18, fill="#ffffff", outline=LGREY, width=2)
-    h1 = closed_candles((by_tf or {}).get("H1") or [], 60)
-    days = ny_days(h1, _dt(s["c_start"]) + timedelta(minutes=1))
-    days = days[-6:]
+    h1 = _h1(by_tf)
     a_date, b_date = s["a"]["date"], s["b"]["date"]
+    days = [dd for dd in ny_days(h1, _dt(s["c_end"]) + timedelta(days=1)) if dd.date <= b_date]
+    days = days[-6:]
     vals = [v for dd in days for v in (dd.high, dd.low)] + [s["target2"], s["stop_level"]]
     lo, hi = min(vals), max(vals)
     pad = (hi - lo) * 0.10 or 1e-6
@@ -955,6 +978,23 @@ def _frozen(by_tf: dict) -> dict:
     return {k: list(v) for k, v in (by_tf or {}).items() if k in ("D1", "H1", "M15")}
 
 
+def _h1(by_tf: dict) -> list[Candle]:
+    """Закрытые H1 без бара, закрывшегося ПОСЛЕ начала его загрузки (Stage101, правило A8).
+
+    Скан идёт каждую минуту: H1, скачанный в 21:59 UTC, в 22:00 выглядит «закрытым»,
+    хотя его high/low/close — промежуточные. Для свечи отказа это последний час дня."""
+    bars = closed_candles((by_tf or {}).get("H1") or [], 60)
+    if not _c("STAGE101_RB_FINAL_H1", True):
+        return bars
+    started = getattr(by_tf, "request_started_by_tf", {}).get("H1") if by_tf is not None else None
+    while bars and started:
+        last = _dt(bars[-1].dt)
+        if last is None or (last + timedelta(hours=1)).timestamp() <= float(started):
+            break
+        bars = bars[:-1]
+    return bars
+
+
 def _m15(by_tf: dict) -> list[Candle]:
     try:
         import h4_open_sweep
@@ -978,7 +1018,7 @@ def process_market(market: dict, events=None, now: datetime | None = None) -> li
     for symbol in _pairs():
         try:
             by = (market or {}).get(symbol) or {}
-            h1 = closed_candles(by.get("H1") or [], 60)
+            h1 = _h1(by)
             s = detect(symbol, h1, now)
             if not s:
                 continue
@@ -1060,6 +1100,9 @@ def _sticky(key: str, st: dict) -> dict:
     row = (_load().get("setups") or {}).get(key) or {}
     if (row.get("sent") or {}).get("ENTRY") == "sent" and row.get("entry"):
         return {**st, "status": "ENTRY", "entry": row["entry"], "reason": ""}
+    if (_c("STAGE101_RB_LATE_NOTICE", True) and st.get("status") == "ENTRY"
+            and (row.get("sent") or {}).get("ENTRY") == "late"):
+        return {**st, "late": True}  # карточка входа не ушла — брифинг не пишет «вход дан»
     if f"{key}|CANCEL" in set(row.get("fu_sent") or []) and row.get("status") == "CANCELLED":
         return {**st, "status": "CANCELLED", "reason": row.get("reason", st.get("reason", ""))}
     return st
@@ -1091,7 +1134,20 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
         sym = s.get("symbol", "")
         done = set(row.get("fu_sent") or [])
         sent = row.get("sent") or {}
-        if row.get("status") == "CANCELLED" and sent.get("PLAN") == "sent" and _c("RB_CANCEL_MESSAGES", True):
+        # Stage101: отмену получает и тот, кому ушла только карточка «⏳ цена в блоке»
+        # (план пропущен — бот увидел сетап уже в Лондоне). Раньше после неё была тишина.
+        told = sent.get("PLAN") == "sent" or (_c("STAGE101_RB_CANCEL_AFTER_WAIT", True)
+                                               and sent.get("AT_BLOCK") == "sent")
+        if (row.get("status") == "ENTRY" and sent.get("ENTRY") == "late" and told
+                and _c("STAGE101_RB_LATE_NOTICE", True) and _c("RB_CANCEL_MESSAGES", True)):
+            fid = f"{key}|LATE"
+            le = row.get("entry") or {}
+            if fid not in done:
+                tail = ("карточка опоздала — вход не догоняем" if le.get("ok")
+                        else "условия входа не выполнены (" + str(le.get("why_not") or "—") + ") — сделки нет")
+                out.append((fid, f"🧱 Блок отказа · {sym} · {side_ru(s.get('side', ''))}: подтверждение M30 было в "
+                                  f"{_ams(le.get('close_utc'))} по {fmt(sym, le.get('entry'))}, {tail}"))
+        if row.get("status") == "CANCELLED" and told and _c("RB_CANCEL_MESSAGES", True):
             fid = f"{key}|CANCEL"
             if fid not in done:
                 out.append((fid, f"🧱 Блок отказа · {sym} · {side_ru(s.get('side', ''))}: "
