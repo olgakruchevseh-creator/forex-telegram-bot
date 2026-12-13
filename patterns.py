@@ -210,6 +210,31 @@ def candlestick_patterns(tf: str, bars: list[Candle]) -> list[Pattern]:
     prior1, fell1, rose1 = _prior(1)
     prior2, fell2, rose2 = _prior(2)
     prior_move, fell_before, rose_before = _prior(3)
+
+    # Stage97 (Nison, ch. 4-6): a reversal candle must form AT the extreme of
+    # the move it reverses.  Before, a hammer/engulfing/tweezer whose low sat
+    # above the lows of the decline counted as «a bottom» (on a random walk
+    # bullish+bearish Belt Hold alone fired on ~8% of H1 bars).
+    at_extreme_on = bool(getattr(cfg, "STAGE97_CANDLE_AT_EXTREME", True))
+    extreme_n = max(2, int(getattr(cfg, "STAGE97_CANDLE_EXTREME_LOOKBACK", 5)))
+
+    def low_at_extreme(length: int) -> bool:
+        if not at_extreme_on:
+            return True
+        window = bars[-(length + extreme_n):-length]
+        figure = bars[-length:]
+        return bool(window) and min(x.low for x in figure) <= min(x.low for x in window)
+
+    def high_at_extreme(length: int) -> bool:
+        if not at_extreme_on:
+            return True
+        window = bars[-(length + extreme_n):-length]
+        figure = bars[-length:]
+        return bool(window) and max(x.high for x in figure) >= max(x.high for x in window)
+
+    fell1, rose1 = fell1 and low_at_extreme(1), rose1 and high_at_extreme(1)
+    fell2, rose2 = fell2 and low_at_extreme(2), rose2 and high_at_extreme(2)
+    fell_before, rose_before = fell_before and low_at_extreme(3), rose_before and high_at_extreme(3)
     min_range = av * float(getattr(cfg, "PATTERN_CANDLE_MIN_RANGE_ATR", .50))
     min_body = av * float(getattr(cfg, "PATTERN_CANDLE_MIN_BODY_ATR", .30))
 
@@ -416,13 +441,35 @@ def structural_patterns(tf: str, bars: list[Candle]) -> list[Pattern]:
     # Double top/bottom: two comparable extrema separated in time, a real
     # trough/peak between them, and the FIRST close beyond the neckline since
     # that trough (not merely relative to the previous candle).
+    # Stage97: DT/DB were the only breakout figures confirmed by ANY close
+    # beyond the neck (0.1 pip, opposite candle colour).  Now the same rule
+    # as H&S / triangles / 1-2-3: ATR buffer + body in the break direction,
+    # and «first» is measured with that same buffer.
+    strict = bool(getattr(cfg, "STAGE97_DOUBLE_STRICT_BREAK", True))
+    brk = av * float(getattr(cfg, "PATTERN_CHART_BREAK_BUFFER_ATR", .05)) if strict else 0.0
+    prior_trend = bool(getattr(cfg, "STAGE97_DOUBLE_REQUIRE_PRIOR_TREND", True))
+
+    def _entered_from(first_i: int, second_i: int, beyond) -> bool:
+        """Bulkowski: price rises INTO a double top from below the neckline."""
+        if not prior_trend:
+            return True
+        span = max(min_sep, second_i - first_i)
+        before = bars[max(0, first_i - span):first_i]
+        return bool(before) and any(beyond(x) for x in before)
+
     def _top_ok(first, second, neck_i, neck) -> bool:
+        if strict and (any(x.high > second[1] for x in bars[second[0] + 1:]) or not _bear(c)):
+            return False  # an unconfirmed higher high after top 2, or a bullish close
         return (min(first[1], second[1]) - neck >= min_depth
-                and all(x.close >= neck for x in bars[neck_i + 1:-1]) and c.close < neck)
+                and all(x.close >= neck - brk for x in bars[neck_i + 1:-1]) and c.close < neck - brk
+                and _entered_from(first[0], second[0], lambda x: x.low < neck))
 
     def _bottom_ok(first, second, neck_i, neck) -> bool:
+        if strict and (any(x.low < second[1] for x in bars[second[0] + 1:]) or not _bull(c)):
+            return False
         return (neck - max(first[1], second[1]) >= min_depth
-                and all(x.close <= neck for x in bars[neck_i + 1:-1]) and c.close > neck)
+                and all(x.close <= neck + brk for x in bars[neck_i + 1:-1]) and c.close > neck + brk
+                and _entered_from(first[0], second[0], lambda x: x.high > neck))
 
     top = _double_extreme(highs, lows, +1, tol, min_sep, max_after, last_i, _top_ok)
     if top:
@@ -452,19 +499,32 @@ def structural_patterns(tf: str, bars: list[Candle]) -> list[Pattern]:
                       else bool(prior_structure.get("prior_bullish")))
     allow_bear_bos = (unknown_ok if prior_structure is None
                       else bool(prior_structure.get("prior_bearish")))
+    # Stage97: the HH/HL verdict comes from the ZigZag swings, but the broken
+    # level came from a 2-bar fractal (H1) — usually a minor high INSIDE the
+    # pullback, below the real structural high.  The card then said «выше
+    # структурного максимума» while price was still under it.  The level is
+    # now the last swing of the SAME ZigZag that decided the structure.
+    bos_highs, bos_lows = highs, lows
+    if getattr(cfg, "STAGE97_BOS_ZIGZAG_LEVEL", True) and prior_structure is not None:
+        from analysis import zigzag
+        swings = zigzag(bars[:-1], float((cfg.ZIGZAG_PCT or {}).get(tf, 0.18)),
+                        int(getattr(cfg, "ZIGZAG_MIN_BARS", 3)))
+        bos_highs = [(s.index, float(s.price)) for s in swings if s.kind == "high"]
+        bos_lows = [(s.index, float(s.price)) for s in swings if s.kind == "low"]
+    inside_buf = av * .05 if getattr(cfg, "STAGE97_BOS_BUFFER_INSIDE", True) else 0.0
     # "Впервые" means: no close beyond this level since the pivot was formed.
-    if allow_bull_bos and highs:
-        level_i, level = highs[-1]
-        first_break = all(x.close <= level for x in bars[level_i + 1:-1])
+    if allow_bull_bos and bos_highs:
+        level_i, level = bos_highs[-1]
+        first_break = all(x.close <= level + inside_buf for x in bars[level_i + 1:-1])
         if first_break and c.close > level + av * .05 and _bull(c):
             impulse = min(10, int(_body(c) / max(av, 1e-12) * 8))
             clearance = min(6, int((c.close-level) / max(av, 1e-12) * 12))
             _add(out, "BOS вверх", "LONG", tf, 76 + impulse + clearance, 73 + impulse + clearance,
                  "Продолжение подтверждённой HH/HL-структуры: закрытая свеча впервые закрепилась выше структурного максимума.",
                  level, c, f"BOS:{bars[level_i].dt}:{level:.8f}")
-    if allow_bear_bos and lows:
-        level_i, level = lows[-1]
-        first_break = all(x.close >= level for x in bars[level_i + 1:-1])
+    if allow_bear_bos and bos_lows:
+        level_i, level = bos_lows[-1]
+        first_break = all(x.close >= level - inside_buf for x in bars[level_i + 1:-1])
         if first_break and c.close < level - av * .05 and _bear(c):
             impulse = min(10, int(_body(c) / max(av, 1e-12) * 8))
             clearance = min(6, int((level-c.close) / max(av, 1e-12) * 12))
@@ -499,13 +559,33 @@ def structural_patterns(tf: str, bars: list[Candle]) -> list[Pattern]:
         max_after_shoulder = int(getattr(cfg, "PATTERN_HS_MAX_BARS_AFTER_SHOULDER", 20))
         recent = (len(bars) - 1 - shoulder[0]) <= max_after_shoulder
 
+        hs_strict = bool(getattr(cfg, "STAGE97_HS_STRICT_BREAK", True))
+        hs_brk = av * float(getattr(cfg, "PATTERN_CHART_BREAK_BUFFER_ATR", .05)) if hs_strict else 0.0
+        if hs_strict and shoulder[2] == "H" and any(x.high > shoulder[1] for x in bars[shoulder[0] + 1:]):
+            continue  # an unconfirmed higher bar after the right shoulder: not its shoulder yet
+        if hs_strict and shoulder[2] == "L" and any(x.low < shoulder[1] for x in bars[shoulder[0] + 1:]):
+            continue
+
         def neckline_first_break(sign: int) -> bool:
-            """No close beyond the sloping neckline since the right shoulder."""
+            """No close beyond the sloping neckline (± break buffer) since the right shoulder."""
             for j in range(shoulder[0] + 1, len(bars) - 1):
                 at = _line([(b[0], b[1]), (d[0], d[1])], j)
-                if at and (bars[j].close - at[0]) * sign > 0:
+                if at and (bars[j].close - at[0]) * sign > hs_brk:
                     return False
             return True
+
+        def entered_from_beyond_neck(sign: int) -> bool:
+            """Bulkowski: an H&S top needs a rise INTO the left shoulder from
+            below the neckline (mirror for the inverse); otherwise there is
+            no trend to reverse."""
+            if not getattr(cfg, "STAGE97_HS_REQUIRE_PRIOR_TREND", True):
+                return True
+            # Measured against the neckline's own extreme trough/peak, not
+            # the sloped line extrapolated backwards (which can run far away).
+            span = max(2, head[0] - a[0])
+            neck_edge = min(b[1], d[1]) if sign < 0 else max(b[1], d[1])
+            return any(((bars[j].low if sign < 0 else bars[j].high) - neck_edge) * sign > 0
+                       for j in range(max(0, a[0] - span), a[0]))
         left_span = max(1, head[0] - a[0])
         right_span = max(1, shoulder[0] - head[0])
         time_ratio = max(left_span, right_span) / min(left_span, right_span)
@@ -516,7 +596,8 @@ def structural_patterns(tf: str, bars: list[Candle]) -> list[Pattern]:
             neck_prev = _line([(b[0], b[1]), (d[0], d[1])], len(bars)-2)
             neck_now = _line([(b[0], b[1]), (d[0], d[1])], len(bars)-1)
             if shoulders_ok and head_ok and recent and time_ratio <= max_time_ratio and neck_prev and neck_now:
-                first_break = neckline_first_break(-1) and c.close < neck_now[0] and _bear(c)
+                first_break = (neckline_first_break(-1) and c.close < neck_now[0] - hs_brk and _bear(c)
+                               and entered_from_beyond_neck(-1))
                 if first_break:
                     symmetry = max(0, 5-int(abs(a[1]-shoulder[1]) / max(shoulder_tol, 1e-12)*5))
                     _add(out, "Голова и плечи", "SHORT", tf, 88+symmetry, 83+symmetry,
@@ -529,7 +610,8 @@ def structural_patterns(tf: str, bars: list[Candle]) -> list[Pattern]:
             neck_prev = _line([(b[0], b[1]), (d[0], d[1])], len(bars)-2)
             neck_now = _line([(b[0], b[1]), (d[0], d[1])], len(bars)-1)
             if shoulders_ok and head_ok and recent and time_ratio <= max_time_ratio and neck_prev and neck_now:
-                first_break = neckline_first_break(1) and c.close > neck_now[0] and _bull(c)
+                first_break = (neckline_first_break(1) and c.close > neck_now[0] + hs_brk and _bull(c)
+                               and entered_from_beyond_neck(1))
                 if first_break:
                     symmetry = max(0, 5-int(abs(a[1]-shoulder[1]) / max(shoulder_tol, 1e-12)*5))
                     _add(out, "Перевёрнутая голова и плечи", "LONG", tf, 88+symmetry, 83+symmetry,
@@ -600,8 +682,11 @@ def _flag_pennant_patterns(tf: str, bars: list[Candle], av: float) -> list[Patte
                       + tightness * 3
                       + min(1.0, _body(last) / max(av, 1e-12)) * 2))
     # Price must remain near the end of the pole; don't call a deep reversal a flag.
+    # Stage97: Bulkowski — a flag retraces well under half of its pole; a
+    # 65% pullback is a reversal attempt, not a pause.
+    max_retrace = float(getattr(cfg, "STAGE97_FLAG_MAX_RETRACE", .50))
     if (impulse >= 1.8 and drift <= av * .15
-            and cons_low >= pole_end.close - abs(pole) * .65
+            and cons_low >= pole_end.close - abs(pole) * max_retrace
             and last.close > cons_high + tolerance
             and _bull(last) and _body(last) >= min_body):
         name = "Бычий вымпел" if pennant else "Бычий флаг"
@@ -609,7 +694,7 @@ def _flag_pennant_patterns(tf: str, bars: list[Candle], av: float) -> list[Patte
              "После направленного импульса короткая консолидация завершилась первым закрытым пробоем вверх.",
              cons_high, last)
     if (impulse <= -1.8 and drift >= -av * .15
-            and cons_high <= pole_end.close + abs(pole) * .65
+            and cons_high <= pole_end.close + abs(pole) * max_retrace
             and last.close < cons_low - tolerance
             and _bear(last) and _body(last) >= min_body):
         name = "Медвежий вымпел" if pennant else "Медвежий флаг"
@@ -684,7 +769,18 @@ def _chart_figure(tf: str, bars: list[Candle]) -> dict | None:
                    and _bear(last) and body >= min_break_body)
     if not (breaks_up or breaks_down):
         return None
-    old_x = max(0, len(history)-18)
+    # Stage97: touches of the two boundaries must overlap in time; 2 highs
+    # from the start and 2 lows from the end are two unrelated lines, not
+    # one triangle (Bulkowski: touches alternate between the trendlines).
+    if getattr(cfg, "STAGE97_CHART_REQUIRE_INTERLEAVE", True):
+        hx, lx = [i for i, _ in highs[-5:]], [i for i, _ in lows[-5:]]
+        if max(min(hx), min(lx)) >= min(max(hx), max(lx)):
+            return None
+    # Stage97: convergence over the figure's OWN span.  A fixed «18 bars
+    # ago» measured width outside a short figure (extrapolated lines) or
+    # only the last third of a long one.
+    old_x = (start_x if getattr(cfg, "STAGE97_CHART_CONVERGENCE_OWN_SPAN", True)
+             else max(0, len(history)-18))
     old_top = top-top_slope*(len(history)-old_x)
     old_bottom = bottom-bottom_slope*(len(history)-old_x)
     old_width = old_top-old_bottom
@@ -972,14 +1068,51 @@ def _no_violation_after(bars: list[Candle], d: tuple[int, float, str]) -> bool:
     return all(x.high <= d[1] for x in later)
 
 
-def harmonic_xabcd(tf: str, bars: list[Candle]) -> list[Pattern]:
-    """Геометрия XABCD для заявленных в настройках гармонических фигур."""
-    out: list[Pattern] = []
+def _harmonic_windows(piv: list, count: int):
+    """Stage97: D may be followed by up to N small REACTION pivots.
+
+    Only the last `count` pivots were examined, so the first minor high after
+    a bullish D (reaction, then a 2-bar pullback) shifted the window and the
+    harmonic vanished exactly when the classic H1 confirmation could come —
+    the same defect already fixed for H&S (trailing pivots) and 1-2-3 (inner
+    pivots).  Newest window first; D must still be unbroken
+    (_no_violation_after) and young (age gate), so nothing old is revived.
+    """
+    extra = max(0, int(getattr(cfg, "STAGE97_HARMONIC_TRAILING_PIVOTS", 2)))
+    for t in range(0, extra + 1):
+        if len(piv) < count + t:
+            break
+        yield piv[len(piv) - count - t:len(piv) - t]
+
+
+def harmonic_d_window(tf: str, bars: list[Candle], geometry_id: str, count: int) -> list | None:
+    """The exact pivot window ending at the detector's D (from geometry_id)."""
     n = cfg.PATTERN_PIVOT.get(tf, 3)
     piv = _alternating_pivots(_pivots(bars, n))
-    if len(piv) < 5:
-        return out
-    x, a, b, c, d = piv[-5:]
+    anchor = geometry_id.partition(":")[2] if geometry_id else ""
+    if anchor:
+        for k in range(len(piv) - 1, count - 2, -1):
+            i, price, _kind = piv[k]
+            if 0 <= i < len(bars) and f"{bars[i].dt}:{price:.8f}" == anchor:
+                return piv[k - count + 1:k + 1]
+        return None
+    return piv[-count:] if len(piv) >= count else None
+
+
+def harmonic_xabcd(tf: str, bars: list[Candle]) -> list[Pattern]:
+    """Геометрия XABCD для заявленных в настройках гармонических фигур."""
+    n = cfg.PATTERN_PIVOT.get(tf, 3)
+    piv = _alternating_pivots(_pivots(bars, n))
+    for window in _harmonic_windows(piv, 5):
+        found = _harmonic_xabcd_at(tf, bars, n, window)
+        if found:
+            return found
+    return []
+
+
+def _harmonic_xabcd_at(tf: str, bars: list[Candle], n: int, window: list) -> list[Pattern]:
+    out: list[Pattern] = []
+    x, a, b, c, d = window
     if d[0] < len(bars) - (n + 6):
         return out
     xa, ab, bc, cd = (abs(a[1]-x[1]), abs(b[1]-a[1]),
@@ -1034,12 +1167,18 @@ def harmonic_xabcd(tf: str, bars: list[Candle]) -> list[Pattern]:
 
 
 def harmonic_abcd(tf: str, bars: list[Candle]) -> list[Pattern]:
-    out = []
     n = cfg.PATTERN_PIVOT.get(tf, 3)
     piv = _alternating_pivots(_pivots(bars, n))
-    if len(piv) < 4:
-        return out
-    a, b, c, d = piv[-4:]
+    for window in _harmonic_windows(piv, 4):
+        found = _harmonic_abcd_at(tf, bars, n, window)
+        if found:
+            return found
+    return []
+
+
+def _harmonic_abcd_at(tf: str, bars: list[Candle], n: int, window: list) -> list[Pattern]:
+    out = []
+    a, b, c, d = window
     if d[0] < len(bars) - (n + 6):
         return out
     ab, bc, cd = abs(b[1]-a[1]), abs(c[1]-b[1]), abs(d[1]-c[1])
@@ -1685,9 +1824,10 @@ def _chart_geometry_anchors(pattern: Pattern, bars: list[Candle]) -> list[tuple[
                 zip(("P1", "P2", "P3"), piv[-3:])]
     if pattern.name.startswith("Гармонический"):
         count = 4 if pattern.name == "Гармонический AB=CD" else 5
-        if len(piv) < count:
+        # Stage97: D is not necessarily the last pivot (reaction pivots).
+        chosen = harmonic_d_window(pattern.tf, bars, pattern.geometry_id, count)
+        if not chosen:
             return []
-        chosen = piv[-count:]
         di, dp, _ = chosen[-1]
         if not (0 <= di < len(bars)):
             return []
@@ -1778,7 +1918,35 @@ def _measured_height(pattern: Pattern, bars: list[Candle]) -> float | None:
     if not getattr(cfg, "STAGE60_PATTERN_MEASURED_HEIGHT_FROM_CARD", True):
         return None
     geo = _figure_measurement(pattern, bars)
-    return float(geo["height"]) if geo else None
+    if geo:
+        return float(geo["height"])
+    return _chart_measured_height(pattern, bars)
+
+
+_FLAG_NAMES = {"Бычий флаг", "Медвежий флаг", "Бычий вымпел", "Медвежий вымпел"}
+
+
+def _chart_measured_height(pattern: Pattern, bars: list[Candle]) -> float | None:
+    """Stage97 — classic measured move (Edwards & Magee, Bulkowski).
+
+    Triangle / wedge / rectangle: height of the figure at its START (widest
+    part), not the distance to the last minor pivot near the apex.  Flag /
+    pennant: length of the pole.  Before, both used the nearest opposite
+    pivot, so the late-entry guard and the senior target saw a move several
+    times smaller than the figure really projects.
+    """
+    if not getattr(cfg, "STAGE97_MEASURED_MOVE_CHARTS", True) or not bars:
+        return None
+    if pattern.name in CHART_FIGURE_NAMES:
+        bounds = _chart_boundaries(pattern, bars)
+        if len(bounds) == 2:
+            height = abs(float(bounds[0][1]) - float(bounds[1][1]))
+            return height if math.isfinite(height) and height > 0 else None
+        return None
+    if pattern.name in _FLAG_NAMES and len(bars) >= 19:
+        pole = abs(float(bars[-11].close) - float(bars[-18].close))
+        return pole if math.isfinite(pole) and pole > 0 else None
+    return None
 
 
 def _measured_figure_card_line(symbol: str, pattern: Pattern, by_tf: dict | None) -> str:

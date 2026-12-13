@@ -123,6 +123,11 @@ def _formation_start_index(tf: str, bars: list[Candle], p: patterns.Pattern) -> 
             p1 = int(life["p1_i"])
             if 0 <= p1 < len(bars):
                 return p1
+    if name == "Гармонический AB=CD" or name.startswith("Гармонический паттерн"):
+        # Stage97: the window that ends at the detector's own D.
+        window = patterns.harmonic_d_window(tf, bars, gid, 4 if name == "Гармонический AB=CD" else 5)
+        if window:
+            return window[0][0]
     if name in {"Паттерн 1-2-3", "Гармонический AB=CD"} or name.startswith("Гармонический паттерн"):
         n = cfg.PATTERN_PIVOT.get(tf, 3)
         piv = patterns._alternating_pivots(patterns._pivots(bars, n))

@@ -169,7 +169,9 @@ def _flat_then(closes, tail):
     return bars
 
 
-def test_bullish_belt_hold_after_rally_is_not_a_reversal():
+def test_bullish_belt_hold_after_rally_is_not_a_reversal(monkeypatch):
+    # Prior-trend rule in isolation; Stage97 location rule is tested separately.
+    monkeypatch.setattr(patterns.cfg, "STAGE97_CANDLE_AT_EXTREME", False)
     tail = [(1.10, 1.11, 1.09, 1.10), (1.10, 1.11, 1.09, 1.10), (1.10, 1.20, 1.10, 1.19)]
     rally = _flat_then((1.00, 1.025, 1.05, 1.075, 1.10), tail)
     # A one-candle figure measures the 5 bars right before it (stage 13), so

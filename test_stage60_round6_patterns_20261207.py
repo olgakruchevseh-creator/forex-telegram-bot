@@ -103,6 +103,8 @@ def test_three_soldiers_first_unit_only(monkeypatch):
     assert "Три белых солдата" in third
     assert "Три белых солдата" not in fourth
     monkeypatch.setattr(cfg, "STAGE60_PATTERN_SOLDIERS_FIRST_ONLY", False)
+    # Stage97 location rule also rejects the 4th-bar repeat (it is not at the low).
+    monkeypatch.setattr(cfg, "STAGE97_CANDLE_AT_EXTREME", False)
     assert "Три белых солдата" in [p.name for p in P.candlestick_patterns("H1", bars)]
 
 
