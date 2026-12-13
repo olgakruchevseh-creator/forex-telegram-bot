@@ -273,7 +273,7 @@ def test_wait_then_entry_filtered_tells_no_entry(tmp_path, monkeypatch):
     msgs, market = _live(tmp_path, monkeypatch, T0 + timedelta(minutes=76), LONG_WIN)
     assert msgs == []
     f = _followups(market)
-    assert len(f) == 1 and "БЕЗ ВХОДА" in f[0][1] and "фильтр" in f[0][1]
+    assert len(f) == 1 and "БЕЗ ВХОДА" in f[0][1] and "отсеян: стоп шире лимита" in f[0][1]
     m.mark_followup_delivered(f[0][0])
     assert m._load()["watch"] == {}
 

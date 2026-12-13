@@ -23,11 +23,10 @@ from h4_open_sweep import AMSTERDAM, _dt, _final_m15, _window_ctx, fmt, session_
 
 log = logging.getLogger("fxbot.h4_open_report")
 HEADER = "📋 H4 ОТКРЫТИЕ · ИТОГ СВЕЧИ"
-_SKIP = {"h1_not_aligned": "H1 не по направлению", "h1_against": "H1 против", "h4_against": "H4 против",
-         "stop_too_wide": "стоп шире 1 ATR", "news": "новости", "late": "найден поздно",
-         "moved": "цена ушла до отправки", "observe": "режим наблюдения",
-         "drive_open_opposite": "против открытой сделки Drive",
-         "sweep_open_opposite": "против открытой сделки Sweep"}
+# Stage96: one dictionary with the modules (REASON_RU) - «стоп шире 1 ATR»
+# was hard-coded although the limit is a setting.
+_SKIP = dict(sweep.REASON_RU, late="найден поздно", moved="цена ушла до отправки",
+             observe="режим наблюдения")
 _RES = {"SL": "стоп ❌", "TP2": "TP2 🎯", "TP1_BE": "TP1 ✅, остаток в безубыток", "TIMEOUT": "закрыто по времени"}
 
 
@@ -53,7 +52,11 @@ def _trade(module_state: dict, key: str, decision: str) -> str:
         return "вход отсеян: " + _SKIP.get(decision[5:], decision[5:])
     if decision in _SKIP:
         return "без карточки: " + _SKIP[decision]
-    return "карточка отправлена" if decision == "sent" else ""
+    if decision == "sent":
+        return "карточка отправлена"
+    # Stage96: the live scan never decided this setup (bot down / data late):
+    # without a tail the line read like a delivered signal.
+    return "карточки не было"
 
 
 def _sweep_line(symbol, m15, h1, h4, t0, st) -> str:
@@ -82,21 +85,35 @@ def _drive_line(symbol, m15, h1, h4, t0, st) -> str:
     e, _ = drive.evaluate_drive(symbol, m15, h1, h4, t0, None, apply_filters=False)
     if e is None:
         return ""
-    head = f"Open Drive {_arrow(e['side'])}: рывок {e['drive_atr']:.1f} ATR"
+    head = f"Open Drive {_arrow(e['side'])}: рывок {e['drive_atr']:.2f} ATR"
+    decision = str((st.get("sent") or {}).get(key + "|entry", ""))
+    # Stage96: a drive Drive filtered out (H1/H4 against it) says so - it
+    # was never a Drive signal, and Sweep may have traded it the other way.
+    note = (" · без карточки: " + _SKIP.get(decision[5:], decision[5:])) if decision.startswith("skip:") else ""
     if e["state"] == "CANCEL":
-        return head + ", вернулся к линии — ложный"
+        return head + ", вернулся к линии — ложный" + note
     if e["state"] in ("EXPIRED", "WAIT"):
-        return head + ", линия удержана, входа не было"
-    tail = _trade(st, key, str((st.get("sent") or {}).get(key + "|entry", "")))
+        return head + ", линия удержана, входа не было" + note
+    tail = _trade(st, key, decision)
     what = "покупка" if e["side"] == "LONG" else "продажа"
     return head + f" удержан → {what} {fmt(symbol, e['entry'])}" + (f" · {tail}" if tail else "")
+
+
+def _module_pairs() -> tuple[list[str], list[str]]:
+    """(Sweep pairs, Drive pairs) of the ENABLED modules only (Stage96: a
+    switched-off module used to show «→ разворот, покупка …» lines that no
+    one was ever sent)."""
+    sw = list(_c("H4OS_PAIRS", None) or cfg.PAIRS) if _c("H4_OPEN_SWEEP_ENABLED", True) else []
+    dr = list(_c("H4OD_PAIRS", None) or cfg.PAIRS) if _c("H4_OPEN_DRIVE_ENABLED", True) else []
+    return sw, dr
 
 
 def build_report(market: dict, t0: datetime) -> str:
     """Text for the session H4 candle that opened at t0 (must be closed)."""
     end = t0 + timedelta(hours=4)
     sweep_st, drive_st = sweep._load(), drive._load()
-    pairs = list(dict.fromkeys(list(_c("H4OS_PAIRS", None) or cfg.PAIRS) + list(_c("H4OD_PAIRS", None) or cfg.PAIRS)))
+    sw_pairs, dr_pairs = _module_pairs()
+    pairs = list(dict.fromkeys(sw_pairs + dr_pairs))
     local = lambda d: d.astimezone(AMSTERDAM).strftime("%H:%M")
     lines = [f"{HEADER} {local(t0)}–{local(end)} ({sweep._sessions().get(t0.hour, '')})"]
     quiet, n_entries, n_false = [], 0, 0
@@ -123,8 +140,8 @@ def build_report(market: dict, t0: datetime) -> str:
         move = (close - line) / av
         arrow = "↑" if move > 0.05 else "↓" if move < -0.05 else "→"
         head = f"{symbol} · линия {fmt(symbol, line)} · закрытие {move:+.1f} ATR {arrow}"
-        parts = [x for x in (_drive_line(symbol, m15, h1, h4, t0, drive_st),
-                             _sweep_line(symbol, m15, h1, h4, t0, sweep_st)) if x]
+        parts = [x for x in ((_drive_line(symbol, m15, h1, h4, t0, drive_st) if symbol in dr_pairs else ""),
+                             (_sweep_line(symbol, m15, h1, h4, t0, sweep_st) if symbol in sw_pairs else "")) if x]
         if not parts:
             quiet.append(head + " · сетапов нет")
             continue
@@ -168,6 +185,10 @@ def due_reports(market: dict, now: datetime | None = None) -> list[tuple[str, st
     H4OPEN_REPORT_MAX_LATE_MINUTES and were not reported yet."""
     if not _c("H4_OPEN_REPORT_ENABLED", True):
         return []
+    sw_pairs, dr_pairs = _module_pairs()
+    pairs = list(dict.fromkeys(sw_pairs + dr_pairs))
+    if not pairs:
+        return []
     now = now or datetime.now(timezone.utc)
     late = timedelta(minutes=float(_c("H4OPEN_REPORT_MAX_LATE_MINUTES", 60)))
     done = _load().get("sent", [])
@@ -177,7 +198,7 @@ def due_reports(market: dict, now: datetime | None = None) -> list[tuple[str, st
             continue
         # The candle's last M15 must be final in the data, otherwise wait a scan.
         any_final = any((lambda bars: bars and _dt(bars[-1].dt) >= t0 + timedelta(hours=4) - timedelta(minutes=15))(
-            _final_m15(market.get(p) or {})) for p in (_c("H4OS_PAIRS", None) or cfg.PAIRS))
+            _final_m15(market.get(p) or {})) for p in pairs)
         if not any_final:
             continue
         try:

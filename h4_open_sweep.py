@@ -36,11 +36,11 @@ import logging
 import math
 import os
 from datetime import datetime, timedelta, timezone
+from datetime import time as dtime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import config as cfg
-import market_hours
 from analysis import Candle, analyze_tf, atr, closed_candles, split_pair
 
 log = logging.getLogger("fxbot.h4_open_sweep")
@@ -221,62 +221,93 @@ def _window_ctx(m15: list[Candle], h1: list[Candle], t0: datetime, *, min_bars: 
 def sweep_watch(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle],
                 t0: datetime) -> dict | None:
     """Stage93 «⏳ ЖДЁМ РАЗВОРОТ»: the line was swept, the reversal close is
-    still pending. First swept side wins (the same bar order find_trigger
-    uses). state: WAIT (window open, no trigger), DONE (a trigger exists -
-    evaluate_window owns it), EXPIRED (window closed without a reversal)."""
+    still pending. state: WAIT (window open, no trigger), DONE (a trigger
+    exists - evaluate_window owns it), EXPIRED (window closed, no reversal).
+
+    Stage96: the side is the side swept DEEP first (H4OS_WAIT_MIN_SWEEP_ATR),
+    not the first 0.1-ATR poke. A small poke up followed by a deep sweep down
+    is a long setup; the old «first poke wins» rule picked SHORT (too shallow
+    for a card) and the real sweep never got its ⏳ card. With no deep side
+    yet, the first poke decides (a card is never sent from a shallow poke).
+    Once a side is deep it never changes (no repaint of the card side)."""
     ctx, _ = _window_ctx(m15, h1, t0, min_bars=1)
     if ctx is None:
         return None
     window, n_win, av, line = ctx
     need = float(_c("H4OS_MIN_SWEEP_ATR", 0.10)) * av
-    for j, bar in enumerate(window):
-        side = "LONG" if bar.low < line - need else "SHORT" if bar.high > line + need else ""
-        if not side:
-            continue
-        w = 1 if side == "LONG" else -1
-        upto = window[:j + 1]
-        sweep_close = _dt(bar.dt) + timedelta(minutes=15)
-        trig = find_trigger(window, line, need)
-        state = "DONE" if trig else ("EXPIRED" if len(window) >= n_win else "WAIT")
-        h1_bias = _bias("H1", _h1_upto(h1, sweep_close))
-        h4_closed = [b for b in (h4 or []) if (d := _dt(b.dt)) and d + timedelta(hours=4) <= sweep_close]
-        h4_bias = _bias("H4", h4_closed)
-        # Deepest point so far on the swept side (the sweep can still deepen).
-        xi = min(range(len(window)), key=lambda i: window[i].low) if w > 0 else \
-            max(range(len(window)), key=lambda i: window[i].high)
-        ext = window[xi].low if w > 0 else window[xi].high
-        bar = window[xi]
-        # Stage94: the ⏳ card exists only once the sweep is deep enough
-        # (H4OS_WAIT_MIN_SWEEP_ATR). Its freshness is counted from THAT M15,
-        # not from the first 0.1-ATR poke - otherwise a sweep that deepened
-        # slowly was always "late" and the card never went out.
-        deep = float(_c("H4OS_WAIT_MIN_SWEEP_ATR", 0.25)) * av
-        ri = next((i for i, b in enumerate(window)
-                   if (b.low <= line - deep if w > 0 else b.high >= line + deep)), None)
-        ready_close = (_dt(window[ri].dt) + timedelta(minutes=15)) if ri is not None else None
-        if ready_close is not None:
-            h1_bias = _bias("H1", _h1_upto(h1, ready_close))
-            h4_bias = _bias("H4", [b for b in (h4 or []) if (d := _dt(b.dt)) and d + timedelta(hours=4) <= ready_close])
-        rejects = []
-        mode = str(_c("H4OS_H1_FILTER", "strict")).lower()
-        if mode == "strict" and h1_bias != w:
-            rejects.append("h1_not_aligned")
-        elif mode == "soft" and h1_bias == -w:
-            rejects.append("h1_against")
-        if _c("H4OS_H4_NOT_AGAINST", True) and h4_bias == -w:
-            rejects.append("h4_against")
-        return {
-            "key": f"{symbol}|{t0.isoformat()}", "symbol": symbol, "side": side, "state": state,
-            "t0": t0.isoformat(), "session": _sessions()[t0.hour], "line": line, "atr_h1": av,
-            "sweep_dt": bar.dt, "sweep_close_utc": sweep_close.isoformat(), "sweep_price": ext,
-            "ready_close_utc": ready_close.isoformat() if ready_close else "",
-            "sweep_depth_atr": abs(ext - line) / av,
-            # the level a closed M15 must break (it can still move until the reversal)
-            "break_level": max(b.high for b in window) if w > 0 else min(b.low for b in window),
-            "window_end_utc": (t0 + timedelta(minutes=15 * n_win)).isoformat(),
-            "h1_bias": h1_bias, "h4_bias": h4_bias, "rejects": rejects,
-        }
-    return None
+    deep = float(_c("H4OS_WAIT_MIN_SWEEP_ATR", 0.25)) * av
+
+    def first(pred) -> int | None:
+        return next((i for i, b in enumerate(window) if pred(b)), None)
+
+    poke = {"LONG": first(lambda b: b.low < line - need), "SHORT": first(lambda b: b.high > line + need)}
+    deep_i = {"LONG": first(lambda b: b.low <= line - deep), "SHORT": first(lambda b: b.high >= line + deep)}
+    src = deep_i if any(v is not None for v in deep_i.values()) else poke
+    sides = [s for s in ("LONG", "SHORT") if src[s] is not None]
+    if not sides:
+        return None
+    # Earliest bar wins; one bar on both sides - LONG (find_trigger's order).
+    side = min(sides, key=lambda s: (src[s], s != "LONG"))
+    w = 1 if side == "LONG" else -1
+    sweep_close = _dt(window[poke[side]].dt) + timedelta(minutes=15)
+    trig = find_trigger(window, line, need)
+    state = "DONE" if trig else ("EXPIRED" if len(window) >= n_win else "WAIT")
+    # Deepest point so far on the swept side (the sweep can still deepen).
+    xi = min(range(len(window)), key=lambda i: window[i].low) if w > 0 else \
+        max(range(len(window)), key=lambda i: window[i].high)
+    ext = window[xi].low if w > 0 else window[xi].high
+    # Stage94: the ⏳ card exists only once the sweep is deep enough. Its
+    # freshness and the H1/H4 trend are taken at THAT M15, not at the first
+    # 0.1-ATR poke - otherwise a slowly deepening sweep was always "late".
+    ri = deep_i[side]
+    ready_close = (_dt(window[ri].dt) + timedelta(minutes=15)) if ri is not None else None
+    moment = ready_close or sweep_close
+    h1_bias = _bias("H1", _h1_upto(h1, moment))
+    h4_bias = _bias("H4", [b for b in (h4 or []) if (d := _dt(b.dt)) and d + timedelta(hours=4) <= moment])
+    rejects = []
+    mode = str(_c("H4OS_H1_FILTER", "strict")).lower()
+    if mode == "strict" and h1_bias != w:
+        rejects.append("h1_not_aligned")
+    elif mode == "soft" and h1_bias == -w:
+        rejects.append("h1_against")
+    if _c("H4OS_H4_NOT_AGAINST", True) and h4_bias == -w:
+        rejects.append("h4_against")
+    return {
+        "key": f"{symbol}|{t0.isoformat()}", "symbol": symbol, "side": side, "state": state,
+        "t0": t0.isoformat(), "session": _sessions()[t0.hour], "line": line, "atr_h1": av,
+        "sweep_dt": window[xi].dt, "sweep_close_utc": sweep_close.isoformat(), "sweep_price": ext,
+        "ready_close_utc": ready_close.isoformat() if ready_close else "",
+        "sweep_depth_atr": abs(ext - line) / av,
+        # the level a closed M15 must break (it can still move until the reversal)
+        "break_level": max(b.high for b in window) if w > 0 else min(b.low for b in window),
+        "window_end_utc": (t0 + timedelta(minutes=15 * n_win)).isoformat(),
+        "h1_bias": h1_bias, "h4_bias": h4_bias, "rejects": rejects,
+    }
+
+
+def targets(entry: float, risk: float, wanted: int, prev_h4: tuple[float, float] | None,
+            ext: float, *, tp1_from_prev: bool = True) -> tuple[float, str, float, str]:
+    """(tp1, tp1_src, tp2, tp2_src) - one rule for Sweep and Drive.
+
+    TP1 = 1R, or (Sweep) the previous H4 extreme when it sits between 0.6R
+    and 1R. TP2 = `ext` (1.618) of the previous H4 (0 at its low, 1 at its
+    high; SHORT mirrored); if that is behind or closer than TP1 + 0.5R - 2R.
+    Stage96: no previous H4 in the data (vendor H4 and its 16 M15 missing)
+    is not a dead end any more - the entry used to vanish silently while a
+    delivered ⏳ card waited forever. TP2 is then 2R and the card says why."""
+    tp1, tp1_src = entry + wanted * risk, "1R"
+    if prev_h4 is None:
+        return tp1, tp1_src, entry + wanted * 2 * risk, "2R: прошлой H4 нет в данных"
+    p_lo, p_hi = prev_h4
+    if tp1_from_prev:
+        ref = p_hi if wanted > 0 else p_lo
+        if 0.6 * risk <= (ref - entry) * wanted <= risk:
+            tp1, tp1_src = ref, ("хай прошлой H4" if wanted > 0 else "лоу прошлой H4")
+    tp2 = p_lo + ext * (p_hi - p_lo) if wanted > 0 else p_hi - ext * (p_hi - p_lo)
+    tp2_src = f"{ext:g} прошлой H4"
+    if (tp2 - tp1) * wanted < 0.5 * risk:
+        tp2, tp2_src = entry + wanted * 2 * risk, f"2R: {ext:g} уже позади или слишком близко"
+    return tp1, tp1_src, tp2, tp2_src
 
 
 def evaluate_window(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle],
@@ -305,21 +336,10 @@ def evaluate_window(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[C
     risk = (entry - stop) * wanted
     if risk <= 0:
         return None, "bad_risk"
-    prev_h4 = _prev_h4(h4, m15, t0)
-    if prev_h4 is None:
-        return None, "no_prev_h4"
-    p_lo, p_hi = prev_h4
-    # TP1: 1R, or the previous H4 extreme when it sits between 0.6R and 1R.
-    tp1, tp1_src = entry + wanted * risk, "1R"
-    ref = p_hi if side == "LONG" else p_lo
-    dist = (ref - entry) * wanted
-    if 0.6 * risk <= dist <= risk:
-        tp1, tp1_src = ref, ("хай прошлой H4" if side == "LONG" else "лоу прошлой H4")
     ext = float(_c("H4OS_FIB_EXTENSION", 1.618))
-    fib = p_lo + ext * (p_hi - p_lo) if side == "LONG" else p_hi - ext * (p_hi - p_lo)
-    tp2, tp2_src = fib, f"{ext:g} прошлой H4"
-    if (tp2 - tp1) * wanted < 0.5 * risk:
-        tp2, tp2_src = entry + wanted * 2 * risk, f"2R: {ext:g} уже позади или слишком близко"
+    prev_h4 = _prev_h4(h4, m15, t0)
+    tp1, tp1_src, tp2, tp2_src = targets(entry, risk, wanted, prev_h4, ext)
+    p_lo, p_hi = prev_h4 if prev_h4 is not None else (None, None)
     h1_closed = _h1_upto(h1, trig_close)
     h1_bias = _bias("H1", h1_closed)
     h4_closed = [b for b in (h4 or []) if (d := _dt(b.dt)) and d + timedelta(hours=4) <= trig_close]
@@ -361,6 +381,25 @@ def evaluate_window(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[C
 
 
 # ───────────────────────────── исход сделки ─────────────────────────────
+NEW_YORK = ZoneInfo("America/New_York")
+
+
+def weekend_close_after(start: datetime) -> datetime:
+    """First Friday forex close (17:00 New York) after `start`, in UTC.
+
+    Stage96: the close follows New York daylight time - 22:00 UTC in winter
+    (the same as market_hours.closure_start), 21:00 UTC in summer. A fixed
+    22:00 UTC left a summer Friday trade «open» through the weekend: the
+    last M15 closes at 21:00 UTC, nothing arrives until Sunday and the
+    «закрыто перед выходными» message came only on Monday night."""
+    local = start.astimezone(NEW_YORK)
+    friday = local.date() + timedelta(days=(4 - local.weekday()) % 7)
+    close = datetime.combine(friday, dtime(17, 0), NEW_YORK).astimezone(timezone.utc)
+    if close <= start:
+        close = datetime.combine(friday + timedelta(days=7), dtime(17, 0), NEW_YORK).astimezone(timezone.utc)
+    return close
+
+
 def simulate(e: dict, after: list[Candle], max_hold_h: float | None = None) -> dict:
     """Outcome on M15 bars AFTER the trigger. Pessimistic inside one bar:
     stop before target. Half closed at TP1, rest to TP2 or breakeven."""
@@ -371,13 +410,10 @@ def simulate(e: dict, after: list[Candle], max_hold_h: float | None = None) -> d
     hold = timedelta(hours=float(max_hold_h if max_hold_h is not None else _c("H4OS_MAX_HOLD_HOURS", 24)))
     start = _dt(e["trigger_close_utc"])
     tp1_done = False
-    # Stage95: no trade is carried through the weekend. Friday 22:00 UTC
-    # (market_hours.closure_start) - the trade is closed at the close of the
-    # last M15 before it, not at Sunday's gapped open.
+    # Stage95: no trade is carried through the weekend - it is closed at the
+    # close of the last M15 before the Friday close, not at Sunday's gap.
     weekend = _c("H4OS_CLOSE_BEFORE_WEEKEND", True)
-    wk_close = market_hours.closure_start(start)
-    if wk_close <= start:
-        wk_close += timedelta(days=7)
+    wk_close = weekend_close_after(start)
     prev = None
 
     def _timeout(px: float, dt, why_weekend: bool) -> dict:
@@ -573,7 +609,7 @@ def render_chart(e: dict, m15: list[Candle]) -> io.BytesIO:
     win_end = x(i_open) - step / 2 + step * (int(_c("H4OS_WINDOW_MINUTES", 120)) // 15)
     # 2h window shading
     d.rectangle((x(i_open) - step / 2, T, min(R, win_end), B), fill="#ffffff0d")
-    d.text((x(i_open) - step / 2 + 6, T + 4), "окно 2 ч", fill="#9aa4b5", font=f_s)
+    d.text((x(i_open) - step / 2 + 6, T + 4), "окно " + hours_label(_c("H4OS_WINDOW_MINUTES", 120)), fill="#9aa4b5", font=f_s)
     # risk / reward boxes from the entry bar to the right edge
     xe = x(i_trig)
 
@@ -705,7 +741,7 @@ def render_wait(e: dict, m15: list[Candle]) -> io.BytesIO:
     n_win = int(_c("H4OS_WINDOW_MINUTES", 120)) // 15
     xw = min(R, x_open + step * n_win)
     d.rectangle((x_open, T, xw, B), fill="#ffffff0b")
-    d.text((x_open + 6, T + 4), "окно 2 ч", fill="#9aa4b5", font=f_s)
+    d.text((x_open + 6, T + 4), "окно " + hours_label(_c("H4OS_WINDOW_MINUTES", 120)), fill="#9aa4b5", font=f_s)
     d.line((xw, T, xw, B), fill="#9aa4b588", width=1)
     d.text((xw - d.textlength("конец окна", font=f_s) - 6, B - 22), "конец окна", fill="#9aa4b5", font=f_s)
     yl = y(e["line"]); xx = x_open
@@ -790,6 +826,21 @@ def _digest(text: str) -> str:
 
 
 # ───────────────────────────── живой скан ─────────────────────────────
+def price_moved(e: dict, m15: list[Candle], max_run_r: float) -> tuple[bool, float]:
+    """Anti-late on CLOSED M15 after the entry: (moved, run_r). Moved = the
+    stop was already touched, or price ran more than max_run_r toward the
+    target. Shared by the first send and (Stage96) every retry, so a card
+    that Telegram refused is not re-sent for a trade that is already over."""
+    tc = _dt(e.get("trigger_close_utc"))
+    after = [b for b in m15 if tc and (d := _dt(b.dt)) and d >= tc]
+    if not after:
+        return False, 0.0
+    w = 1 if e["side"] == "LONG" else -1
+    worst = min(b.low for b in after) if w > 0 else max(b.high for b in after)
+    run = (after[-1].close - e["entry"]) * w / e["risk"]
+    return ((worst - e["stop"]) * w <= 0 or run > max_run_r), run
+
+
 def process_market(market: dict, events=None, now: datetime | None = None, *, news_ok: bool = True) -> list[str]:
     """New + still-undelivered cards. Delivery calls mark_delivered(text)."""
     now = now or datetime.now(timezone.utc)
@@ -809,10 +860,18 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
             if tc and skey not in sent:
                 log.warning("H4OS_EXPIRED_UNSENT key=%s", skey)
             continue
+        by = market.get(e["symbol"]) or {}
+        bars = _final_m15(by)
+        if kind == "entry":
+            moved, run = price_moved(e, bars, float(_c("H4OS_MAX_RUN_R", 0.5)))
+            if moved:
+                pending.pop(digest, None)
+                sent[skey] = "moved"
+                log.info("H4OS_MOVED key=%s run_r=%.2f retry=1", skey, run)
+                continue
         text = format_message(e) if kind == "entry" else format_wait(e)
         msgs.append(text)
-        by = market.get(e["symbol"]) or {}
-        _PENDING_CARDS[text] = (e, _final_m15(by))
+        _PENDING_CARDS[text] = (e, bars)
     pkeys = {(v or {}).get("event", {}).get("key") for v in pending.values()
              if (v or {}).get("kind", "entry") == "entry"}
     wkeys = {(v or {}).get("event", {}).get("key") for v in pending.values()
@@ -849,7 +908,7 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                     # the classic counter-trend sweep and gets its ⏳ card.
                     try:
                         import h4_open_drive
-                        owned, dv = h4_open_drive.claims_move(symbol, m15, h1, h4, t0, wt["side"])
+                        owned, dv = h4_open_drive.claims_move(symbol, m15, h1, h4, t0, wt["side"], now)
                     except Exception:
                         owned, dv = False, None
                     if owned:
@@ -887,16 +946,11 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                     continue
                 # Anti-late: price after the trigger already hit the stop or
                 # ran more than H4OS_MAX_RUN_R toward the target.
-                last = m15[-1] if m15 else None
-                if last is not None and _dt(last.dt) and _dt(last.dt) >= tc:
-                    w = 1 if e["side"] == "LONG" else -1
-                    after = [b for b in m15 if _dt(b.dt) >= tc]
-                    worst = min(b.low for b in after) if w > 0 else max(b.high for b in after)
-                    run = (last.close - e["entry"]) * w / e["risk"]
-                    if (worst - e["stop"]) * w <= 0 or run > float(_c("H4OS_MAX_RUN_R", 0.5)):
-                        sent[key] = "moved"
-                        log.info("H4OS_MOVED key=%s run_r=%.2f", key, run)
-                        continue
+                moved, run = price_moved(e, m15, float(_c("H4OS_MAX_RUN_R", 0.5)))
+                if moved:
+                    sent[key] = "moved"
+                    log.info("H4OS_MOVED key=%s run_r=%.2f", key, run)
+                    continue
                 # Stage93: never the opposite way while a delivered H4 Open
                 # Drive trade on this same H4 candle is still open.
                 try:
@@ -989,6 +1043,28 @@ def side_ru(side: str) -> str:
     return "ПОКУПКА" if side == "LONG" else "ПРОДАЖА"
 
 
+def why_no_entry(decision: str) -> str:
+    """Stage96: the exact reason in «⌛ БЕЗ ВХОДА» (was «отсеян фильтрами»
+    for every case, even late / observe / an opposite open trade)."""
+    d = str(decision or "")
+    fixed = {"late": "сигнал найден поздно", "moved": "цена ушла до отправки",
+             "observe": "режим наблюдения"}
+    if d in fixed:
+        return fixed[d]
+    if d.startswith("skip:"):
+        return "вход отсеян: " + REASON_RU.get(d[5:], d[5:])
+    return "вход не отправлен"
+
+
+def hours_label(minutes) -> str:
+    """«2 ч», «1 ч 30 мин», «45 мин» - window labels follow the config."""
+    m = int(minutes)
+    h, r = divmod(m, 60)
+    if not h:
+        return f"{r} мин"
+    return f"{h} ч" + (f" {r} мин" if r else "")
+
+
 # ───────────────────────────── сопровождение ─────────────────────────────
 _RESULT_TEXT = {
     "SL": "❌ Стоп",
@@ -1066,15 +1142,14 @@ def _watch_followups(state: dict, market: dict, now: datetime) -> list[tuple[str
                 if now - t0 > timedelta(hours=8):
                     watch.pop(key, None)
                 continue
-            why = {"late": "разворот найден поздно", "moved": "цена ушла до отправки",
-                   "observe": "режим наблюдения"}.get(dec, "вход отсеян фильтрами")
+            why = why_no_entry(dec)
             if ev["side"] != e["side"]:
                 why = "разворот случился в обратную сторону — " + why
             out.append((f"{key}|NOENTRY", f"{HEADER} · {s} · ⌛ БЕЗ ВХОДА ({side})\n"
                                           f"Разворот был, но {why}."))
         elif reason == "no_setup_window_closed":
             out.append((f"{key}|NOREV", f"{HEADER} · {s} · ⌛ РАЗВОРОТА НЕ БЫЛО ({side})\n"
-                                        f"Окно 2 ч закрылось: после снятия {fmt(s, e['sweep_price'])} M15 не закрылась "
+                                        f"Окно {hours_label(_c('H4OS_WINDOW_MINUTES', 120))} закрылось: после снятия {fmt(s, e['sweep_price'])} M15 не закрылась "
                                         f"{'выше максимума' if e['side'] == 'LONG' else 'ниже минимума'} после открытия."))
         elif now - t0 > timedelta(hours=8):
             watch.pop(key, None)

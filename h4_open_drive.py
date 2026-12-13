@@ -44,7 +44,8 @@ import config as cfg
 from analysis import Candle, atr, closed_candles
 from h4_open_sweep import (AMSTERDAM, REASON_RU, RESULT_RU, _bias, _bias_word, _dt, _final_m15,
                            WEEKEND_NOTE, _h1_upto, _local, _news_hit, _prev_h4, _sessions, _summary, fmt,
-                           pip_size, session_opens_between, side_ru, simulate, spread_price)
+                           pip_size, session_opens_between, side_ru, simulate, spread_price, targets, price_moved,
+                           why_no_entry, hours_label)
 
 log = logging.getLogger("fxbot.h4_open_drive")
 HEADER = "🚀 H4 OPEN DRIVE"
@@ -199,15 +200,9 @@ def evaluate_drive(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Ca
         if risk <= 0:
             return None, "bad_risk"
         prev_h4 = _prev_h4(h4, m15, t0)
-        if prev_h4 is None:
-            return None, "no_prev_h4"
-        p_lo, p_hi = prev_h4
-        tp1, tp1_src = entry + wanted * risk, "1R"
         ext = float(_c("H4OD_FIB_EXTENSION", _c("H4OS_FIB_EXTENSION", 1.618)))
-        fib = p_lo + ext * (p_hi - p_lo) if wanted > 0 else p_hi - ext * (p_hi - p_lo)
-        tp2, tp2_src = fib, f"{ext:g} прошлой H4"
-        if (tp2 - tp1) * wanted < 0.5 * risk:
-            tp2, tp2_src = entry + wanted * 2 * risk, f"2R: {ext:g} уже позади или слишком близко"
+        tp1, tp1_src, tp2, tp2_src = targets(entry, risk, wanted, prev_h4, ext, tp1_from_prev=False)
+        p_lo, p_hi = prev_h4 if prev_h4 is not None else (None, None)
         news = _news_hit(symbol, events, trig_close)
         info.update({
             "trigger_dt": bar.dt, "trigger_close_utc": trig_close.isoformat(),
@@ -321,7 +316,7 @@ def _head(e: dict) -> str:
 
 def _drive_line(e: dict) -> str:
     sign = "+" if e["side"] == "LONG" else "−"
-    return f"🚀 Рывок {'вверх' if e['side'] == 'LONG' else 'вниз'}: {sign}{e['drive_pips']:.0f} п. ({e['drive_atr']:.1f} ATR)"
+    return f"🚀 Рывок {'вверх' if e['side'] == 'LONG' else 'вниз'}: {sign}{e['drive_pips']:.0f} п. ({e['drive_atr']:.2f} ATR)"
 
 
 def _trend_line(e: dict) -> str:
@@ -378,7 +373,7 @@ def format_resolution(e: dict) -> str:
         return (f"{HEADER} · {s} · ❌ ОТМЕНЕНО ({side})\n"
                 f"Цена вернулась к линии {fmt(s, e['line'])} в {_hm(e['cancel_close_utc'])} — рывок ложный.{tail}")
     return (f"{HEADER} · {s} · ⌛ БЕЗ ВХОДА ({side})\n"
-            f"Окно 2 ч закрылось: линия {fmt(s, e['line'])} удержана, но сигнала продолжения не было.\n"
+            f"Окно {hours_label(_c('H4OD_WINDOW_MINUTES', 120))} закрылось: линия {fmt(s, e['line'])} удержана, но сигнала продолжения не было.\n"
             f"Направление {'вверх' if long_ else 'вниз'} в силе, пока цена {'над' if long_ else 'под'} линией.")
 
 
@@ -426,7 +421,7 @@ def render_chart(e: dict, m15: list[Candle]) -> io.BytesIO:
     n_drive = int(_c("H4OD_DRIVE_MINUTES", 60)) // 15
     d.rectangle((x_open, T, min(R, x_open + step * n_win), B), fill="#ffffff0b")
     d.rectangle((x_open, T, min(R, x_open + step * n_drive), B), fill="#ffffff08")
-    d.text((x_open + 6, T + 4), "окно 2 ч · рывок — 1-й час", fill="#9aa4b5", font=f_s)
+    d.text((x_open + 6, T + 4), f"окно {hours_label(_c('H4OD_WINDOW_MINUTES', 120))} · рывок — в течение {hours_label(_c('H4OD_DRIVE_MINUTES', 60))}", fill="#9aa4b5", font=f_s)
     yl = y(e["line"])
     # "Hold zone": the side of the line price must stay on.
     if not entry_mode:
@@ -463,7 +458,7 @@ def render_chart(e: dict, m15: list[Candle]) -> io.BytesIO:
     d.line((ax, yl, ax, dy), fill="#ffffff", width=3)
     d.line((ax, dy, dx - cw / 2 - 3, dy), fill="#ffffff88", width=1)
     d.polygon([(ax - 7, dy + 10 * w), (ax + 7, dy + 10 * w), (ax, dy)], fill="#ffffff")
-    lab = f"рывок {e['drive_atr']:.1f} ATR"
+    lab = f"рывок {e['drive_atr']:.2f} ATR"
     d.rounded_rectangle((ax - d.textlength(lab, font=f_s) - 18, (yl + dy) / 2 - 11, ax - 6, (yl + dy) / 2 + 11),
                         radius=5, fill="#161b27ee")
     d.text((ax - d.textlength(lab, font=f_s) - 12, (yl + dy) / 2 - 8), lab, fill="#ffffff", font=f_s)
@@ -561,24 +556,39 @@ def spoke(symbol: str, t0_iso: str) -> bool:
 
 
 def claims_move(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle],
-                t0: datetime, sweep_side: str) -> tuple[bool, dict | None]:
+                t0: datetime, sweep_side: str, now: datetime | None = None) -> tuple[bool, dict | None]:
     """Stage95: does Drive own the move that Sweep sees as a swept line?
 
     (claims, drive_info). Drive owns it only while the drive is alive (not
-    ❌ CANCEL) AND Drive speaks about it: a card was sent / is pending, or its
-    filters pass (it will send one in this scan - Drive runs after Sweep).
-    A drive that Drive itself filtered out (H1/H4 against it) is NOT owned:
-    a counter-trend push from the line is exactly the Sweep setup, and the
-    user saw no Drive card that a Sweep card could contradict.
+    ❌ CANCEL) AND Drive speaks about it: a ⏳/entry card was sent or is
+    pending, or Drive can still send one (filters pass, send mode, the
+    candle is not decided yet). A drive that Drive itself filtered out
+    (H1/H4 against it) is NOT owned: a counter-trend push from the line is
+    exactly the Sweep setup, and the user saw no Drive card that a Sweep
+    card could contradict.
+    Stage96: the same holds when Drive stays silent for another reason -
+    observe mode, the candle already decided (late / moved / expired), or
+    the entry found too late (older than H4OD_MAX_LATE_MINUTES at `now`).
+    Before, any drive passing the filters blocked the Sweep ⏳ card even
+    when Drive never sent anything about it.
     Drive switched off → never owns anything."""
     if not _c("H4_OPEN_DRIVE_ENABLED", True):
         return False, None
     dv, reason = evaluate_drive(symbol, m15, h1, h4, t0, None, apply_filters=True)
-    if dv is None or dv["side"] == sweep_side:
+    if dv is None or dv["side"] == sweep_side or dv["state"] == "CANCEL":
         return False, dv
-    if dv["state"] == "CANCEL":
+    if spoke(symbol, t0.isoformat()):
+        return True, dv
+    if reason != "ok" or str(_c("H4_OPEN_DRIVE_MODE", "send")).lower() != "send":
         return False, dv
-    return (reason == "ok" or spoke(symbol, t0.isoformat())), dv
+    if f"{dv['key']}|entry" in (_load().get("sent") or {}):
+        return False, dv            # decided without a card (late / moved / expired / skip)
+    if dv["state"] == "WAIT":
+        return True, dv             # alive: its ⏳ or its entry can still go out
+    if dv["state"] == "ENTRY":
+        ttl = timedelta(minutes=float(_c("H4OD_MAX_LATE_MINUTES", 20)))
+        return (now is None or now - _dt(dv["trigger_close_utc"]) <= ttl), dv
+    return False, dv                # EXPIRED: the window is over, Drive sends nothing
 
 
 def active_side(symbol: str, t0_iso: str) -> str:
@@ -611,9 +621,18 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
             if anchor and skey not in sent and not decided:
                 log.warning("H4OD_EXPIRED_UNSENT key=%s", skey)
             continue
+        bars = _final_m15(market.get(e["symbol"]) or {})
+        if kind == "entry":
+            # Stage96: a retried entry is re-checked like a new one.
+            moved, run = price_moved(e, bars, float(_c("H4OD_MAX_RUN_R", 0.5)))
+            if moved:
+                pending.pop(digest, None)
+                sent[skey] = "moved"
+                log.info("H4OD_MOVED key=%s run_r=%.2f retry=1", skey, run)
+                continue
         text = format_entry(e) if kind == "entry" else format_wait(e)
         msgs.append(text)
-        _PENDING_CARDS[text] = (e, _final_m15(market.get(e["symbol"]) or {}))
+        _PENDING_CARDS[text] = (e, bars)
     pkeys = {f"{(v or {}).get('event', {}).get('key')}|{(v or {}).get('kind', 'entry')}" for v in pending.values()}
     window = timedelta(minutes=int(_c("H4OD_WINDOW_MINUTES", 120))) + ttl
     send_mode = str(_c("H4_OPEN_DRIVE_MODE", "send")).lower() == "send"
@@ -689,16 +708,11 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                     sent[ekey] = "late"
                     log.info("H4OD_LATE key=%s trigger_close=%s", key, e["trigger_close_utc"])
                     continue
-                last = m15[-1] if m15 else None
-                if last is not None and _dt(last.dt) >= tc:
-                    w = 1 if e["side"] == "LONG" else -1
-                    after = [b for b in m15 if _dt(b.dt) >= tc]
-                    worst = min(b.low for b in after) if w > 0 else max(b.high for b in after)
-                    run = (last.close - e["entry"]) * w / e["risk"]
-                    if (worst - e["stop"]) * w <= 0 or run > float(_c("H4OD_MAX_RUN_R", 0.5)):
-                        sent[ekey] = "moved"
-                        log.info("H4OD_MOVED key=%s run_r=%.2f", key, run)
-                        continue
+                moved, run = price_moved(e, m15, float(_c("H4OD_MAX_RUN_R", 0.5)))
+                if moved:
+                    sent[ekey] = "moved"
+                    log.info("H4OD_MOVED key=%s run_r=%.2f", key, run)
+                    continue
                 e["news_checked"] = bool(news_ok)
                 if not send_mode:
                     sent[ekey] = "observe"
@@ -792,9 +806,7 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
             # The entry itself was filtered or late: close the wait honestly.
             ek = (state.get("sent") or {}).get(f"{key}|entry", "")
             if ek and ek != "sent":
-                why = {"late": "сигнал продолжения найден поздно", "moved": "цена ушла до отправки",
-                       "skip:sweep_open_opposite": "открыта обратная сделка H4 Open Sweep"}.get(
-                    ek, "вход отсеян фильтрами")
+                why = why_no_entry(ek)
                 out.append((f"{key}|NOENTRY", f"{HEADER} · {e['symbol']} · ⌛ БЕЗ ВХОДА ({side_ru(e['side'])})\n"
                                               f"Линия {fmt(e['symbol'], e['line'])} удержана, но {why}."))
             elif not ek and now - t0 > timedelta(hours=8):
