@@ -41,6 +41,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import config as cfg
+import market_hours
 from analysis import Candle, analyze_tf, atr, closed_candles, split_pair
 
 log = logging.getLogger("fxbot.h4_open_sweep")
@@ -103,7 +104,7 @@ def session_opens_between(start: datetime, end: datetime) -> list[datetime]:
     while day <= end:
         for hour in sorted(_sessions()):
             t0 = day.replace(hour=hour)
-            if start <= t0 <= end and t0.weekday() < 5:
+            if start <= t0 <= end and t0.weekday() < 5 and not market_hours.holiday_closed(t0):
                 out.append(t0)
         day += timedelta(days=1)
     return out
@@ -397,7 +398,8 @@ def weekend_close_after(start: datetime) -> datetime:
     close = datetime.combine(friday, dtime(17, 0), NEW_YORK).astimezone(timezone.utc)
     if close <= start:
         close = datetime.combine(friday + timedelta(days=7), dtime(17, 0), NEW_YORK).astimezone(timezone.utc)
-    return close
+    # Stage107: Christmas / New Year close the market earlier than the weekend.
+    return market_hours.next_close_after(start, close)
 
 
 def simulate(e: dict, after: list[Candle], max_hold_h: float | None = None) -> dict:
@@ -455,6 +457,23 @@ def simulate(e: dict, after: list[Candle], max_hold_h: float | None = None) -> d
     return {"result": "OPEN", "r": None, "closed_dt": "", "tp1": tp1_done}
 
 
+def with_costs(e: dict, o: dict) -> dict:
+    """Stage107: итог закрытой сделки за вычетом спреда пары (сырой — в r_gross).
+    simulate() остаётся чистой геометрией."""
+    if o.get("r") is None:
+        return o
+    import entry_modules
+    return {**o, "r_gross": o["r"], "r": entry_modules.net_r(e["symbol"], e["risk"], o["r"])}
+
+
+def close_note(o: dict) -> str:
+    """Пояснение к закрытию перед выходными или праздником."""
+    if not (o.get("result") == "TIMEOUT" and o.get("weekend")):
+        return ""
+    d = _dt(o.get("closed_dt"))
+    return WEEKEND_NOTE if d is None or d.weekday() == 4 else " (перед праздником)"
+
+
 # ───────────────────────────── бэктест ─────────────────────────────
 def backtest(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle] | None = None) -> list[dict]:
     """Every session H4 candle in the history, same code path as live."""
@@ -466,7 +485,7 @@ def backtest(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle] 
         e, reason = evaluate_window(symbol, m15, h1, h4 or [], t0, None, apply_filters=False)
         row = {"symbol": symbol, "t0": t0.isoformat(), "reason": reason, "event": e}
         if e is not None:
-            row["outcome"] = simulate(e, m15)
+            row["outcome"] = with_costs(e, simulate(e, m15))
         rows.append(row)
     return rows
 
@@ -513,7 +532,7 @@ def backtest_report(rows: list[dict]) -> str:
     for p in pairs:
         lines.append(f"  {p}: " + _summary([r for r in filtered if r["symbol"] == p]))
     lines += ["", "Исход внутри одной M15 считается худшим (сначала стоп). Новости в бэктесте не учитываются: "
-              "живой модуль их режет дополнительно. Спред заложен только в стоп."]
+              "живой модуль их режет дополнительно. Итог — за вычетом спреда."]
     return "\n".join(lines)
 
 
@@ -841,6 +860,16 @@ def price_moved(e: dict, m15: list[Candle], max_run_r: float) -> tuple[bool, flo
     return ((worst - e["stop"]) * w <= 0 or run > max_run_r), run
 
 
+def _opposite_open(e: dict, market: dict, now: datetime) -> str:
+    """Stage107: встречная открытая сделка любого из четырёх модулей (любая свеча)."""
+    try:
+        import entry_modules
+        return entry_modules.opposite(e["symbol"], e["side"], market, now)
+    except Exception:
+        log.exception("OPPOSITE_CHECK_FAILED")
+        return ""
+
+
 def process_market(market: dict, events=None, now: datetime | None = None, *, news_ok: bool = True) -> list[str]:
     """New + still-undelivered cards. Delivery calls mark_delivered(text)."""
     now = now or datetime.now(timezone.utc)
@@ -868,6 +897,10 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                 pending.pop(digest, None)
                 sent[skey] = "moved"
                 log.info("H4OS_MOVED key=%s run_r=%.2f retry=1", skey, run)
+                continue
+            if _opposite_open(e, market, now):
+                pending.pop(digest, None)
+                sent[skey] = "skip:open_opposite"
                 continue
         text = format_message(e) if kind == "entry" else format_wait(e)
         msgs.append(text)
@@ -962,6 +995,11 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                     sent[key] = "skip:drive_open_opposite"
                     log.info("H4OS_SKIP key=%s side=%s reason=drive_open_opposite", key, e["side"])
                     continue
+                other = _opposite_open(e, market, now)
+                if other:
+                    sent[key] = "skip:open_opposite"
+                    log.info("H4OS_SKIP key=%s side=%s reason=open_opposite module=%s", key, e["side"], other)
+                    continue
                 e["news_checked"] = bool(news_ok)
                 mode = str(_c("H4_OPEN_SWEEP_MODE", "send")).lower()
                 if mode != "send":
@@ -1035,7 +1073,8 @@ def active_side(symbol: str, t0_iso: str) -> str:
 REASON_RU = {"stop_too_wide": "стоп шире лимита", "h1_not_aligned": "H1 не по направлению",
              "h1_against": "H1 против", "h4_against": "H4 против", "news": "новости",
              "drive_open_opposite": "против открытой сделки Drive",
-             "sweep_open_opposite": "против открытой сделки Sweep"}
+             "sweep_open_opposite": "против открытой сделки Sweep",
+             "open_opposite": "против открытой сделки другого модуля"}
 RESULT_RU = {"SL": "стоп", "TP1_BE": "TP1 + безубыток", "TP2": "TP2", "TIMEOUT": "по времени"}
 
 
@@ -1090,7 +1129,7 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
         m15 = _final_m15(by)
         if not m15:
             continue
-        o = simulate(e, m15)
+        o = with_costs(e, simulate(e, m15))
         item["outcome"] = o
         events = []
         if o["tp1"]:
@@ -1103,7 +1142,7 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
                 continue
             s = e["symbol"]
             r = f" · итог {o['r']:+.2f}R" if ev != "TP1" and o.get("r") is not None else ""
-            r = (WEEKEND_NOTE if ev == "TIMEOUT" and o.get("weekend") else "") + r
+            r = (close_note(o) if ev == "TIMEOUT" else "") + r
             out.append((fid, f"{HEADER} · {s} {'ПОКУПКА' if e['side'] == 'LONG' else 'ПРОДАЖА'}\n"
                              f"{_RESULT_TEXT[ev]}{r}\nВход {fmt(s, e['entry'])} · свеча H4 {_local(e['t0'])}"))
     _save(state)

@@ -679,7 +679,7 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  opposite_turtle_ctx=turtle_breakout_context.analyze_symbol(pair,by_tf,-direction)
  pattern_failure_ctx=pattern_failure_context.analyze_symbol(pair,by_tf,direction)
  narrative_ctx=multi_tf_narrative.analyze_symbol(pair,by_tf,direction)
- setup_ctx=setup_memory.analyze(pair,direction)
+ setup_ctx=setup_memory.analyze(pair,direction,own_source='KILLER')
  # Trace actual execution of the existing analytic contexts, not merely a list
  # of installed files. Missing data are explicitly NOT treated as confirmation.
  module_trace={name:("EVALUATED" if obj is not None else "NO_RESULT") for name,obj in {
@@ -844,7 +844,7 @@ def evaluate(pair, side, texts, market, strength, events=None, now_utc=None):
  score += path_quality_context.score_delta(path_ctx,direction)
  score += decision_quality_context.score_delta(decision_quality_ctx,direction)
  score += multi_tf_narrative.score_delta(narrative_ctx,direction)
- setup_ctx=setup_memory.analyze(pair,direction,rname)
+ setup_ctx=setup_memory.analyze(pair,direction,rname,own_source='KILLER')
  score += setup_memory.score_delta(setup_ctx)
  score=max(0,min(100,int(round(score))))
  threshold=int(getattr(cfg,"KILLER_SCORE_THRESHOLD",84))

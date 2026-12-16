@@ -136,7 +136,7 @@ def module_stats(records, now: datetime | None = None) -> dict[str, dict]:
                     # Stage50: R is divided by the card risk. A stop at the
                     # broken neckline 0.1 ATR away turns an ordinary H1 close
                     # beyond it into −5R, so the mean R alone is misleading.
-                    risk_atr = abs(float(r["entry"]) - float(r["card_stop"])) / float(r["atr"])
+                    risk_atr = abs(float(r.get("card_entry") or r["entry"]) - float(r["card_stop"])) / float(r["atr"])
                     if math.isfinite(risk_atr) and risk_atr > 0:
                         s["card_risk_atr"].append(risk_atr)
                         s["card_res_atr"].append(value * risk_atr)

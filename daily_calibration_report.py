@@ -422,6 +422,14 @@ def _report(day, window=None):
       'Подтверждения модулей, семейства Master и порог 5 семейств Killer — разные измерения; неизвестный TF не приравнивается к D1/H4.',
       'OBSERVE_ONLY: отчёт ничего автоматически не меняет в торговой логике, порогах, ЛОНГ/ШОРТ или Navigator.'
     ])
+    if window is not None:
+        try:
+            import entry_modules
+            own_section = '\n'.join(entry_modules.report_lines(*window))
+            if own_section:
+                report += '\n\n' + own_section
+        except Exception:
+            log.exception('ENTRY_MODULES_REPORT_SKIPPED')
     try:
         import module_funnel
         funnel_section = (module_funnel.daily_digest(day, window=window) if window is not None

@@ -43,7 +43,7 @@ from pathlib import Path
 import config as cfg
 from analysis import Candle, atr, closed_candles
 from h4_open_sweep import (AMSTERDAM, REASON_RU, RESULT_RU, _bias, _bias_word, _dt, _final_m15,
-                           WEEKEND_NOTE, _h1_upto, _local, _news_hit, _prev_h4, _sessions, _summary, fmt,
+                           _opposite_open, close_note, with_costs, _h1_upto, _local, _news_hit, _prev_h4, _sessions, _summary, fmt,
                            pip_size, session_opens_between, side_ru, simulate, spread_price, targets, price_moved,
                            why_no_entry, hours_label)
 
@@ -237,7 +237,7 @@ def backtest(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle] 
         info, reason = evaluate_drive(symbol, m15, h1, h4 or [], t0, None, apply_filters=False)
         row = {"symbol": symbol, "t0": t0.isoformat(), "reason": reason, "event": info}
         if info is not None and info["state"] == "ENTRY":
-            row["outcome"] = simulate(info, m15, hold)
+            row["outcome"] = with_costs(info, simulate(info, m15, hold))
         rows.append(row)
     return rows
 
@@ -280,7 +280,7 @@ def backtest_report(rows: list[dict]) -> str:
     for p in pairs:
         lines.append(f"  {p}: " + _summary([r for r in filtered if r["symbol"] == p]))
     lines += ["", "Внутри одной M15 сначала считается стоп. Новости в бэктесте не учитываются. "
-              "Спред заложен только в стоп."]
+              "Итог — за вычетом спреда."]
     return "\n".join(lines)
 
 
@@ -630,6 +630,10 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                 sent[skey] = "moved"
                 log.info("H4OD_MOVED key=%s run_r=%.2f retry=1", skey, run)
                 continue
+            if _opposite_open(e, market, now):
+                pending.pop(digest, None)
+                sent[skey] = "skip:open_opposite"
+                continue
         text = format_entry(e) if kind == "entry" else format_wait(e)
         msgs.append(text)
         _PENDING_CARDS[text] = (e, bars)
@@ -712,6 +716,11 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                 if moved:
                     sent[ekey] = "moved"
                     log.info("H4OD_MOVED key=%s run_r=%.2f", key, run)
+                    continue
+                other = _opposite_open(e, market, now)
+                if other:
+                    sent[ekey] = "skip:open_opposite"
+                    log.info("H4OD_SKIP key=%s side=%s reason=open_opposite module=%s", key, e["side"], other)
                     continue
                 e["news_checked"] = bool(news_ok)
                 if not send_mode:
@@ -818,7 +827,7 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
             m15 = _final_m15(market.get(e.get("symbol")) or {})
             if not m15:
                 continue
-            o = simulate(e, m15, hold)
+            o = with_costs(e, simulate(e, m15, hold))
             item["outcome"] = o
             events = (["TP1"] if o["tp1"] else []) + ([o["result"]] if o["result"] in ("SL", "TP1_BE", "TP2", "TIMEOUT") else [])
             for ev in events:
@@ -827,7 +836,7 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
                     continue
                 s = e["symbol"]
                 r = f" · итог {o['r']:+.2f}R" if ev != "TP1" and o.get("r") is not None else ""
-                r = (WEEKEND_NOTE if ev == "TIMEOUT" and o.get("weekend") else "") + r
+                r = (close_note(o) if ev == "TIMEOUT" else "") + r
                 out.append((fid, f"{HEADER} · {s} {'ПОКУПКА' if e['side'] == 'LONG' else 'ПРОДАЖА'}\n"
                                  f"{_RESULT_TEXT[ev]}{r}\nВход {fmt(s, e['entry'])} · свеча H4 {_local(e['t0'])}"))
     _save(state)

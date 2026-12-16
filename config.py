@@ -30,7 +30,6 @@ TIMEFRAMES = [
 # Restore the original legacy strength gates with False for controlled A/B replay.
 # This does NOT relax structural/H1-close/anti-late/news safety checks.
 CURRENCY_STRENGTH_ADVISORY_ONLY = True
-STRENGTH_TF = "H1"
 # Сила = движение за STRENGTH_LOOKBACK закрытых H1 (не по одному шумному бару).
 STRENGTH_LOOKBACK = 4
 # Формула силы валют для торговых модулей. "usd_star": разница баллов двух
@@ -39,7 +38,6 @@ STRENGTH_LOOKBACK = 4
 STRENGTH_METHOD = "usd_star"
 STRENGTH_RANK_JUMP = 2
 # Автосообщение — только когда закрылась новая H1, не чаще раза за эту свечу.
-STRENGTH_REPORT_EVERY_HOURS = 1
 # Navigator: H1 basket-strength dynamics are contextual, never a standalone veto.
 NAVIGATOR_STRENGTH_DYNAMICS_SAMPLES = 4
 NAVIGATOR_STRENGTH_DYNAMICS_NOISE = 0.015
@@ -106,8 +104,6 @@ AUTOMATIC_WEEKDAYS_ONLY = True
 AUTOMATIC_ACTIVE_WEEKDAYS = (0, 1, 2, 3, 4)
 # 337 кредитов/мин. Полный скан = 6 batch ≈ 42 кредита. Запас большой.
 REQUEST_PAUSE_SEC = 0.08
-PAID_PLAN = True
-PLAN_NAME = "337"
 
 ZIGZAG_PCT = {
     "W1": 1.20,
@@ -159,8 +155,6 @@ HTF_IRL_TIMEFRAMES = ("H4", "D1")
 HTF_IRL_FVG_LOOKBACK = 80
 HTF_IRL_MIN_RANGE_ATR = 1.5
 HTF_IRL_NEAR_ATR = 1.25
-HTF_IRL_ALIGN_BONUS = 5
-HTF_IRL_CONFLICT_PENALTY = 3
 
 # IMD (Intermarket Divergence): внутренний межрыночный контроль.
 # Сравнивает закрытые H1/H4 семи USD-major; самостоятельных уведомлений нет.
@@ -180,9 +174,6 @@ IDM_ENABLED = True
 IDM_NEAR_ATR = 1.25
 IDM_SWEEP_BONUS = 4
 IDM_UNSWEPT_PENALTY = 3
-IDM_ALIGN_BONUS = IDM_SWEEP_BONUS
-IDM_CONFLICT_PENALTY = IDM_UNSWEPT_PENALTY
-IDM_LOOKBACK = 40
 
 HTF_KEYS = ["W1", "D1", "H4"]
 HTF_MIN_AGREE = 2
@@ -190,7 +181,6 @@ HTF_MIN_AGREE = 2
 LTF_KEYS = ["H1", "M15", "M5"]
 LTF_MIN_AGREE = 2
 
-SIGNAL_COOLDOWN_HOURS = 6
 # Independent setups must not be suppressed for six hours just because pair/side match.
 # Delivery cooldown is scoped by source family; durable event IDs still block exact duplicates.
 SIGNAL_SETUP_COOLDOWN_HOURS = 1.5
@@ -238,7 +228,6 @@ MASTER_REQUIRE_FOR_DELIVERY = True
 MASTER_LOCAL_REACTION_HTF_GATE_ENABLED = True
 # Echo — сессионная информационная проекция. В Master Direction не вмешивается.
 ECHO_ENABLED = True
-ECHO_SESSION_MODE = True  # прогноз от текущей до следующей сессии
 ECHO_HORIZONS_H1 = (1, 2, 4, 8)
 ECHO_MIN_ANALOGS = 30
 ECHO_MAX_ANALOGS = 50
@@ -249,11 +238,8 @@ ECHO_MAX_REGIME_DISTANCE = 0.95
 ECHO_REGIME_DISTANCE_WEIGHT = 0.85
 ECHO_SHAPE_CORRELATION_WEIGHT = 0.70
 ECHO_MIN_CONFIDENCE = 0.62
-ECHO_CONTEXT_MIN_MARGIN = 8
 # Флаг сохранён для совместимости; торговый veto через Echo сейчас выключен.
-ECHO_BLOCK_OPPOSITE_CONFIDENCE = 0.75
 # Самостоятельный Echo: отдельная карточка с графиком, вне торгового лимита.
-ECHO_STANDALONE_ENABLED = False
 ECHO_ALERT_MIN_CONFIDENCE = 0.72
 ECHO_CHART_CANDLES = 40
 ECHO_CONTEXT_MIN_SCORE = 0.68
@@ -266,8 +252,6 @@ SESSION_PROJECTIONS_ENABLED = True
 SESSION_PROJECTIONS_CATCH_UP = True
 SESSION_PROJECTIONS_OPEN_WINDOW_MIN = 20
 # Почасовые одиночные карточки отключены, чтобы не дублировать сессионные.
-ECHO_HOURLY_ENABLED = False
-NEXT_PIVOT_HOURLY_ENABLED = False
 # Next Pivot Projection — информационная зона возможного следующего экстремума.
 NEXT_PIVOT_ENABLED = True
 NEXT_PIVOT_MIN_SAMPLES = 8
@@ -283,7 +267,6 @@ NEXT_PIVOT_CLASSIC_LEVELS_ENABLED = True
 # и ещё не более 45% уже пройденного структурного маршрута.
 LOCAL_AMD_EARLY_ENABLED = True
 LOCAL_AMD_MIN_STRENGTH_GAP = 0.08
-LOCAL_AMD_MAX_PROGRESS_PCT = 45
 # Новая карточка Навигатора допустима только в ранней части всего маршрута
 # от anchor до последней доступной структурной цели TR3.
 SIGNAL_INITIAL_MAX_PROGRESS_PCT = 35
@@ -367,7 +350,6 @@ LEVEL_FALSE_BREAK_MIN_STRENGTH_GAP = 0.05
 # Связывать противоположные подтверждённые реакции одной пары внутри дня.
 LEVEL_DIRECTION_MEMORY_HOURS = 12
 # Levels remain context-first: touch alone is never a LONG/SHORT fact.
-LEVEL_TOUCH_IS_SIGNAL = False
 LEVEL_TOUCH_COOLDOWN_BARS = 3  # consecutive H1 candles inside one visit count as one test
 ZIGZAG_SCANNER_ENABLED = True
 # Подтверждённая H1 swing-структура и A-B-C — диагностический слой поверх
@@ -407,8 +389,6 @@ IMBALANCE_STRUCTURAL_SWING_BARS = 4
 IMBALANCE_STRUCTURAL_CLOSE_BUFFER_ATR = 0.05
 IMBALANCE_STRUCTURAL_FVG_BONUS = 7
 # Ретест считается подтверждённым только после заметного входа в FVG и свечи-отказа.
-IMBALANCE_RETEST_MIN_PENETRATION = 0.20
-IMBALANCE_RETEST_MIN_BODY_RATIO = 0.45
 # Consolidation Zone — отдельный событийный детектор. Зону ведёт молча;
 # наружу отправляет только подтверждённый LONG/SHORT выход, чтобы не спамить.
 CONSOLIDATION_ZONE_ENABLED = True
@@ -447,7 +427,6 @@ AMD_POWER_OF_THREE_ENABLED = True
 AMD_FAMILY_MIN_EDGE_TOUCHES = 2
 AMD_FAMILY_BREAK_BUFFER_ATR = 0.08
 AMD_FAMILY_MIN_STRENGTH_GAP = 0.06
-AMD_FAMILY_H1_CONFIRM_REQUIRED = True
 AMD_FAMILY_PO3_PRIORITY = True
 
 AMD_RANGE_BARS = 20
@@ -466,7 +445,6 @@ AMD_MAX_ENTRY_AGE_H1 = 2
 AMD_MAX_ENTRY_EXTENSION_ATR = 1.20
 AMD_CHART_IMAGES_ENABLED = True
 AMD_CHART_LOOKBACK = 48
-MOVEMENT_PROGRESS_ENABLED = True
 MOVEMENT_PROGRESS_MIN_STRENGTH_GAP = 0.03
 MOVEMENT_PULLBACK_MAX_OPPOSITE_STRENGTH = 0.03
 MOVEMENT_PROGRESS_MIN_TARGET_ATR = 0.8
@@ -514,7 +492,6 @@ POC_CHART_LOOKBACK = 72
 # VWAP/POC lifecycle. A true VWAP is used ONLY when the provider supplies
 # positive volume for the actual candles. Physical FX Twelve Data normally
 # supplies OHLC without volume, so the bot must not manufacture a fake VWAP.
-VALUE_LIFECYCLE_ENABLED = True
 VALUE_APPROACH_ATR = 0.30
 VALUE_RETEST_LOOKBACK = 6
 # Conservative lifecycle: first touch is context only; direction requires a later retest.
@@ -597,7 +574,6 @@ DAILY_LEVEL_MIN_STRENGTH_GAP = 0.05
 PDH_PDL_CONTEXT_ENABLED = True
 PDH_PDL_SWEEP_LOOKBACK_H1 = 12
 PDH_PDL_NEAR_ATR = 1.0
-PDH_PDL_SWEEP_BONUS = 4
 PDH_PDL_UNSWEPT_PENALTY = 2
 CHAIN_ENTRIES_ENABLED = True
 CHAIN_PIVOT_BARS = 3
@@ -747,18 +723,12 @@ BREAKER_BLOCK_CHART_LOOKBACK = 72
 LIQUIDITY_SWEEP_CHART_IMAGES_ENABLED = True
 LIQUIDITY_SWEEP_CHART_LOOKBACK = 72
 # Navigator Time Horizon Engine: вероятностное окно, не таймер закрытия сделки.
-NAVIGATOR_TIME_HORIZON_ENABLED = True
 NAVIGATOR_TIME_MIN_SAMPLES = 5
 NAVIGATOR_TIME_PULLBACK_MAX_H1 = 4
 NAVIGATOR_TIME_LOCAL_MAX_H1 = 3
 NAVIGATOR_TIME_IMPULSE_MAX_H1 = 6
-NAVIGATOR_MACRO_HORIZON_ENABLED = True  # Trade Horizon != Macro Direction Horizon
 
 # Echo V4 — News Risk Layer
-ECHO_NEWS_RISK_ENABLED = True
-ECHO_NEWS_HIGH_PENALTY = 8
-ECHO_NEWS_CONTEXT_DEPENDENT_PENALTY = 12
-ECHO_NEWS_MEDIUM_PENALTY = 5
 
 # Smart Money 62-26 — отдельный строгий SMC-модуль.
 SMART_MONEY_62_26_ENABLED = True
@@ -768,7 +738,6 @@ SMC_62_26_RETRACE = 0.618
 SMC_62_26_ZONE_ATR = 0.18
 SMC_62_26_MAX_ZONE_RATIO = 0.08
 # Legacy tolerance retained for state/config compatibility.
-SMC_62_26_TIME_TOLERANCE_BARS = 3
 SMC_62_26_TIME_MAJOR_BARS = 62
 SMC_62_26_TIME_CORRECTION_BARS = 26
 SMC_62_26_TIME_MAJOR_TOLERANCE = 10
@@ -827,9 +796,6 @@ FIB_SMC_REACTION_LOOKBACK_H1 = 4
 FIB_SMC_OB_SEARCH_BACK = 8
 FIB_SMC_SWEEP_LOOKBACK_H1 = 6
 FIB_SMC_SWEEP_TOLERANCE_ATR = 0.12
-FIB_SMC_DISPLACEMENT_ATR = 0.18
-FIB_SMC_BOS_LOOKBACK_M15 = 6
-FIB_SMC_BOS_BUFFER_ATR = 0.03
 FIB_SMC_MIN_STRENGTH_GAP = 0.05
 FIB_SMC_NEWS_FILTER_ENABLED = True
 FIB_SMC_NEWS_BEFORE_MINUTES = 30
@@ -842,7 +808,6 @@ ATS_REVERSAL_WICK_BODY_RATIO = 1.25
 ATS_REVERSAL_WICK_CONTEXT_BARS = 20
 ATS_REVERSAL_WICK_ANOMALY_RATIO = 1.80
 ATS_REVERSAL_TRIGGER_LOOKBACK = 5
-ATS_REVERSAL_MAX_M15_BARS = 8  # legacy compatibility; H1 confirmation owns delivery
 ATS_REVERSAL_MAX_H1_BARS = 2
 ATS_REVERSAL_INVALIDATION_ATR = 0.12
 ATS_REVERSAL_CONFIRM_BODY_ATR = 0.12
@@ -881,11 +846,9 @@ BPR_MIN_OVERLAP_ATR = 0.04
 BPR_REQUIRE_CLEAN_FORMATION = True
 BPR_MIN_DISPLACEMENT_BODY_ATR = 0.35
 BPR_INVALIDATION_BUFFER_ATR = 0.03
-BPR_TOUCH_BUFFER_ATR = 0.10
 BPR_MIN_DIRECTIONAL_BARS = 3
 BPR_EQUIVALENT_MOVE_ATR = 0.85
 BPR_CHART_IMAGES_ENABLED = True
-BPR_ALIGN_BONUS = 4
 BPR_CONFLICT_PENALTY = 4
 
 
@@ -899,7 +862,6 @@ PROPULSION_MIN_BLOCK_ATR = 0.12
 PROPULSION_MAX_AGE_BARS = 18
 PROPULSION_TOUCH_BUFFER_ATR = 0.10
 PROPULSION_INVALIDATION_ATR = 0.08
-PROPULSION_ALIGN_BONUS = 4
 PROPULSION_CONFLICT_PENALTY = 4
 
 
@@ -910,7 +872,6 @@ CHOCH_LOOKBACK = 70
 CHOCH_SWING_BARS = 4
 CHOCH_DISPLACEMENT_ATR = 0.55
 CHOCH_CLOSE_BUFFER_ATR = 0.05
-CHOCH_ALIGN_BONUS = 5
 CHOCH_CONFLICT_PENALTY = 6
 
 
@@ -919,8 +880,6 @@ ERL_ENABLED = True
 ERL_TIMEFRAMES = ("H4", "H1")
 ERL_LOOKBACK = 40
 ERL_OVERSHOOT_ATR = 0.20
-ERL_ALIGN_BONUS = 3
-ERL_CONFLICT_PENALTY = 3
 
 # Shared IRL/ERL Liquidity Context — internal only, no Telegram module.
 LIQUIDITY_CONTEXT_ENABLED = True
@@ -944,7 +903,6 @@ MSS_SWING_BARS = 5
 MSS_DISPLACEMENT_ATR = 0.85
 MSS_CLOSE_BUFFER_ATR = 0.08
 MSS_MIN_BODY_RATIO = 0.55
-MSS_ALIGN_BONUS = 6
 # Структура: память цепочки CISD -> MSS (в закрытых барах ТФ события) и
 # насколько раньше MSS может стоять CISD. Смена держится, пока цена не вернула
 # уровень MSS; одной свечи (5 минут на M5) больше не хватает и не требуется.
@@ -1036,9 +994,6 @@ EARLY_RUN_MAX_TRAVEL_ATR = 2.2
 
 # Unified OHLC movement layer (ZIP 30 -> 31). Internal filter, never a standalone alert.
 OHLC_MOVEMENT_FILTER_ENABLED = True
-OHLC_LOOKBACK_BARS = 6
-OHLC_WEAK_REVERSAL_MAX_TAIL_ATR = 0.55
-OHLC_PRIOR_MOVE_MIN_ATR = 0.70
 
 # Unified market-context layer (internal, no Telegram alerts)
 MARKET_STATE_ENABLED = True
@@ -1049,7 +1004,6 @@ REGIME_EXPANSION_VOL_RATIO = 1.22
 
 # Quasimodo Engine — scenario reversal; zone formation is internal only.
 QUASIMODO_ENABLED = True
-QUASIMODO_TIMEFRAMES = ("H1", "M15", "M5")  # internal structure/confluence
 QUASIMODO_ALERT_TIMEFRAMES = ("H1",)  # standalone Telegram events: closed H1 only
 QUASIMODO_LOOKBACK = 100
 QUASIMODO_PIVOT_BARS = 2
@@ -1118,7 +1072,6 @@ PO3_FVG_CONTEXT_ENABLED = True
 PRECISION_ENTRY_ENABLED = True
 PRECISION_ENTRY_OTE_MIN = 0.618
 PRECISION_ENTRY_OTE_MAX = 0.786
-PRECISION_ENTRY_OTE_REFERENCE = 0.705
 PRECISION_ENTRY_MIN_IMPULSE_ATR = 1.20
 PRECISION_ENTRY_ZIGZAG_PCT = 0.18
 PRECISION_ENTRY_CE_TOLERANCE_ATR = 0.12
@@ -1185,7 +1138,6 @@ TURTLE_LEVEL_TOLERANCE_ATR = 0.10
 TURTLE_LEVEL_MATURITY_BARS = 8
 TURTLE_REENTRY_MIN_BODY_ATR = 0.45
 TURTLE_FAILED_BREAK_MAX_BARS = 4
-TURTLE_WYCKOFF_TEST_ENABLED = True
 # Layer 48: accepted high-quality breakout -> later boundary failure.
 TURTLE_ACCEPTED_BREAK_BASE_BARS = 2
 TURTLE_ACCEPTED_FAILURE_LOOKBACK_BARS = 12
@@ -1201,18 +1153,12 @@ PATTERN_FAILURE_DISPLACEMENT_ATR = 0.40
 # Context only — does not create a strategy or a KILLER family.
 TRADE_LIFECYCLE_ENABLED = True
 TRADE_LIFECYCLE_USE_NEWS_REGIME = True
-TRADE_LIFECYCLE_USE_SESSION_CHARACTER = True
-TRADE_LIFECYCLE_BLOCK_ASIA_COMPRESSION = True
 TRADE_LIFECYCLE_CORRELATED_USD = True
 
 # Numerical calibration telemetry (OBSERVE_ONLY).
 # These settings only control what is recorded/reported. They never alter a verdict.
 NUMERICAL_CALIBRATION_ENABLED = True
 NUMERICAL_CALIBRATION_SCHEMA = 1
-CALIBRATION_MASTER_BUCKETS = (78, 81, 85)
-CALIBRATION_KILLER_BUCKETS = (84, 87, 91)
-CALIBRATION_PROGRESS_BUCKETS = (0, 20, 35, 45, 101)
-CALIBRATION_STRENGTH_BUCKETS = (-1.0, 0.0, 0.03, 0.05, 0.12, 1.0)
 
 # Unified ICT liquidity route: PD -> IDM sweep -> structure -> open ERL. Context only.
 ICT_ROUTE_ENABLED = True
@@ -1261,8 +1207,6 @@ ICT_ROUTE_UNRECLAIMED_SOURCE_IS_CONFLICT = True
 
 # Liquidity post-event refinement (2026-10-04): context only, no new signal family.
 # FVG remains imbalance/PD-array context and is never promoted to a stop-liquidity pool.
-LIQUIDITY_BREAK_ACCEPTANCE_ENABLED = True
-LIQUIDITY_BREAK_RETEST_ENABLED = True
 
 # Текущее направление сессии: H1/M15 должны подтверждаться относительной силой.
 BRIEFING_SESSION_MIN_STRENGTH_GAP = 0.03
@@ -1551,8 +1495,6 @@ OUTSIDE_DOUBLE_TRAP_CONFIRM_BODY_ATR = 0.20
 
 # System Validation Brain — passive post-trade audit only.
 SYSTEM_VALIDATION_BRAIN_ENABLED = True
-SYSTEM_VALIDATION_MIN_CALIBRATION_N = 30
-SYSTEM_VALIDATION_WALK_FORWARD_FOLDS = 5
 
 # Weekly Rhythm projection (downstream only; never affects detection/direction)
 WEEKLY_RHYTHM_PROJECTION_MIN_MATH_QUALITY = 65
@@ -1564,19 +1506,12 @@ WEEKLY_RHYTHM_PROJECTION_ATR_PER_H4 = 0.28
 
 # Pair Character — dynamic per-pair behaviour profile. OBSERVE_ONLY initially.
 # No permanent stereotypes: profile is recomputed from CLOSED H1 candles.
-PAIR_CHARACTER_ENABLED = True
 PAIR_CHARACTER_OBSERVE_ONLY = True
 PAIR_CHARACTER_LOOKBACK_H1 = 120
 PAIR_CHARACTER_MIN_H1 = 48
-PAIR_CHARACTER_MIN_REPLAY_SAMPLES = 20
 
 # Pair Character Matrix v2 — quantitative, closed-H1, context-only.
 # ER horizons: 8H / 24H / 72H. Hurst remains one bounded vote, not a signal.
-PAIR_CHARACTER_ER_HORIZONS = (8, 24, 72)
-PAIR_CHARACTER_HURST_MEAN_REVERT = 0.45
-PAIR_CHARACTER_HURST_TREND = 0.55
-PAIR_CHARACTER_SESSION_TZ = "Europe/Amsterdam"
-PAIR_CHARACTER_MAX_SCORE_INFLUENCE = 0  # observe-only: direction/confidence unchanged
 
 # HMM Regime Context v1 — causal closed-H1, OBSERVE_ONLY.
 HMM_REGIME_STATES = 3
@@ -1586,7 +1521,6 @@ HMM_REGIME_LIVE_EFFECT = 0
 
 # HMM V2 observation bridge: persists causal H1 context for later calibration only.
 HMM_OBSERVATION_LOG = True
-HMM_OBSERVATION_MIN_ROWS_FOR_CALIBRATION = 120
 HMM_OBSERVATION_LIVE_EFFECT = 0
 
 # HMM V3 calibration layer — walk-forward diagnostics, strictly OBSERVE_ONLY.
@@ -1596,7 +1530,6 @@ HMM_CALIBRATION_DIRICHLET_PRIOR = 2.0
 HMM_CALIBRATION_LIVE_EFFECT = 0
 
 # HMM V4 final adaptive context — calibrated metadata/reliability, still direction-neutral.
-HMM_ADAPTIVE_ENABLED = True
 HMM_ADAPTIVE_EMPIRICAL_HALF_LIFE = 240
 HMM_ADAPTIVE_LIVE_EFFECT = 0
 
@@ -1859,7 +1792,7 @@ STAGE32_LEVEL_MAP_PREFER_SYNCED = True  # A1: проверенная карта 
 STAGE32_ATS_H1_BIAS_SCORE = True  # A2: ATS +5 только при H1 за, 0 при нейтральном, −6 при H1 против; строка «H1-уклон»
 STAGE32_ATS_MICRO_WORDING = True  # A3: «M15/M5: СОГЛАСОВАНО» только при реальном согласии
 STAGE32_OB_BODY_DIRECTION_OBSERVE = True  # A4: лог OB_REACTION_AGAINST_BODY, если H1 реакции против направления
-STAGE32_OB_BODY_DIRECTION_BLOCK = False  # A4: включить запрет после недели наблюдения
+STAGE32_OB_BODY_DIRECTION_BLOCK = True   # A4: запрет включён в Stage107 (наблюдали с 30.11)
 STAGE32_SMT_TIME_ALIGN = True  # C1: SMT сравнивает одинаковые часы; при рассинхроне пира — без SMT
 STAGE32_SMT_REQUIRE_RECLAIM = True  # C1: SMT «подтверждена» только после возврата цены внутрь диапазона
 STAGE32_BRIEF_INVALIDATION = True  # B2: строки «Отмена …» в доске, прогнозе и Next Pivot (только отображение)
@@ -2502,3 +2435,27 @@ ICT4_SCAN_H1 = 64                      # живой скан: снятия за 
 STAGE106_ICT4_M15_COVERAGE = True      # сетап судим, только если M15 есть с самого слома (иначе падал /ict4_backtest)
 STAGE106_ICT4_FINAL_HTF = True         # H4/D1, скачанные до закрытия свечи, не считаются закрытыми
 ICT4_MIN_HOURS_TO_WEEKEND = 3          # за 3 ч до закрытия недели входа нет: сделку всё равно закроет правило выходных (0 = выкл)
+
+# ── Stage107 · доработки после полного аудита · 16.12.2026 (False = как раньше) ──────
+STAGE107_RB_PRICE_CHECK = True         # блок отказа: вход не уходит, если цена задела стоп / цель 2 / ушла дальше RB_MAX_RUN_R
+RB_MAX_RUN_R = 0.5
+STAGE107_OPPOSITE_GUARD = True         # Sweep, Drive, блок отказа, ICT: нет входа против открытой сделки друг друга
+ICT4_ZONE_MAX_VISITS = 1               # сколько заходов в зону D1/H4 допустимо ДО снятия (0 = только свежая, -1 = не проверять)
+STAGE107_FX_HOLIDAYS = True            # праздники: рынок закрыт с 17:00 NY накануне до 17:00 NY праздника
+FX_HOLIDAYS_MMDD = ("12-25", "01-01")
+FX_HOLIDAY_EVE_BLOCK_HOURS = 5         # за столько часов до праздничного закрытия новых входов нет (0 = выкл)
+STAGE107_MODULE_JOURNAL = True         # входы четырёх новых модулей — в общий журнал, отчёты и веса
+STAGE107_NET_R = True                  # итог в R — за вычетом спреда (H4OS_SPREAD_PIPS)
+STAGE107_ASYNC_FETCH = True            # котировки грузятся в отдельном потоке, команды отвечают сразу
+STAGE107_LEVEL_OTHER_EVENTS = True     # Levels: события других зон той же свечи — строками в той же карточке
+STAGE107_LEVEL_DECAY_BY_TIME = True    # Levels: сила неподтверждённой зоны −4 за час, а не за каждый скан
+STAGE107_EDGE_RECOVERY = True          # EDGE: выход из тишины, когда «теневые» прогнозы снова в плюсе
+EDGE_RECOVERY_MIN_N = 20
+STAGE107_NAV_RETRY = True              # Navigator: «ОТКАТ» считается объявленным только после доставки
+STAGE107_FVG_MAX_AGE = True            # Imbalance: срок жизни зоны в свечах её ТФ (около 8 нед. / 3 нед. / 1 нед.)
+IMBALANCE_ZONE_MAX_AGE_BARS = {"D1": 40, "H4": 90, "H1": 120}
+DISBALANCE_D1_MAX_AGE_HOURS = 6        # карточка D1 не позже 6 торговых часов после закрытия дня (0 = без срока)
+STAGE107_SETUP_MEMORY_OWN_SOURCE = True  # KILLER: своя история исходов, когда набралось SETUP_MEMORY_OWN_MIN_SAMPLES
+SETUP_MEMORY_OWN_MIN_SAMPLES = 20
+HMM_CALIBRATION_TAIL_ROWS = 14000
+STAGE107_HMM_ONE_CALIBRATION = True

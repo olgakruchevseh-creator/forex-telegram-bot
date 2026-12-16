@@ -8,15 +8,17 @@ import io
 import logging
 import os
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 
 import config as cfg
+import market_hours
 import stage29c_quality_observer as quality_observer
 import stage27a_event_integrity as stage27a
 import module_evidence_bus
 import ohlc_movement
 import displacement
-from analysis import Candle, analyze_tf, atr, closed_candles, split_pair, zigzag
+from analysis import Candle, analyze_tf, atr, bar_close_utc, closed_candles, split_pair, zigzag
 
 log = logging.getLogger("fxbot.disbalance")
 TF_MINUTES = {"W1": 10080, "D1": 1440, "H4": 240, "H1": 60, "M15": 15, "M5": 5}
@@ -155,6 +157,19 @@ def _candidate(symbol: str, tf: str, bars: list[Candle]) -> Signal | None:
     return Signal(symbol, tf, side, lo, hi, impulse, body_ratio, bos, 0, 0, [], 0.0, c.dt)
 
 
+def _stale_impulse(sig: Signal, h1: list[Candle]) -> bool:
+    """Stage107: D1-импульс остаётся последней свечой ещё сутки; карточка, которая
+    собралась через много часов после закрытия дня, — уже не новое событие."""
+    limit = float(getattr(cfg, "DISBALANCE_D1_MAX_AGE_HOURS", 6))
+    if sig.tf != "D1" or limit <= 0 or not h1:
+        return False
+    opened, last = market_hours.bar_open_utc(sig.dt), market_hours.bar_open_utc(h1[-1].dt)
+    if opened is None or last is None:
+        return False
+    age = market_hours.trading_age_minutes(bar_close_utc(opened, 1440), last + timedelta(hours=1))
+    return age > limit * 60
+
+
 def analyze_symbol(symbol: str, by_tf: dict, strength: dict[str, float]) -> Signal | None:
     bars = _closed_map(by_tf)
     candidates = [x for tf in MAIN_TFS if (x := _candidate(symbol, tf, bars[tf]))]
@@ -165,6 +180,8 @@ def analyze_symbol(symbol: str, by_tf: dict, strength: dict[str, float]) -> Sign
     min_gap = float(getattr(cfg, "DISBALANCE_MIN_STRENGTH_GAP", 0.06))
     valid = []
     for sig in candidates:
+        if _stale_impulse(sig, bars["H1"]):
+            continue
         wanted = 1 if sig.side == "LONG" else -1
         main_biases = {tf: _tf_bias(tf, bars[tf]) for tf in MAIN_TFS if len(bars[tf]) >= 20}
         aligned_main = [tf for tf, bias in main_biases.items() if bias == wanted]

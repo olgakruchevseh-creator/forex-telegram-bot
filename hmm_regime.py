@@ -175,12 +175,15 @@ def record_observation(symbol, by_tf, context, *, character=None, regime=None):
          'market_regime':regime,'observe_only':True,'live_effect':'NONE'}
     with log_path.open('a',encoding='utf-8') as f: f.write(json.dumps(row,ensure_ascii=False,separators=(',',':'))+'\n')
     state[symbol]=stamp
+    # Stage107: one calibration per new H1, not seven (one per pair).
+    due=not bool(_cfg('STAGE107_HMM_ONE_CALIBRATION',True)) or state.get('_calibrated_h1')!=stamp
+    state['_calibrated_h1']=stamp
     tmp=state_path.with_suffix('.tmp'); tmp.write_text(json.dumps(state,ensure_ascii=False,indent=2),encoding='utf-8'); tmp.replace(state_path)
     # V3: refresh an OBSERVE_ONLY calibration snapshot after each genuinely new H1 row.
     # Failure here must never affect signal/report delivery.
     try:
         import hmm_calibration
-        if not bool(_cfg('HMM_CALIBRATION_ENABLED',True)):
+        if not due or not bool(_cfg('HMM_CALIBRATION_ENABLED',True)):
             return True
         min_n=int(os.getenv('HMM_CALIBRATION_MIN_TRANSITIONS') or _cfg('HMM_CALIBRATION_MIN_TRANSITIONS',120))
         prior=float(os.getenv('HMM_CALIBRATION_DIRICHLET_PRIOR') or _cfg('HMM_CALIBRATION_DIRICHLET_PRIOR',2.0))

@@ -55,7 +55,7 @@ def _outcome_rows():
         return _OUTCOME_CACHE['rows']
     horizon=str(getattr(cfg,'SETUP_MEMORY_HORIZON_H1','8'))
     raw=tail_jsonl_fields(path,int(getattr(cfg,'SETUP_MEMORY_OUTCOME_TAIL_ROWS',12000)),
-                          ('decision_id','pair','side','status','session','regime',
+                          ('decision_id','pair','side','status','session','regime','source',
                            'observed_h1_dt','horizons_h1','atr_source'))
     by_id={}
     for r in raw:
@@ -70,13 +70,15 @@ def _outcome_rows():
         did=r.get('decision_id') or f"anon:{len(by_id)}"
         by_id[did]={'pair':r.get('pair'),'side':r.get('side'),'session':r.get('session') or '',
                     'regime':r.get('regime') or '','anchor':r.get('observed_h1_dt') or '',
-                    'mfe':mfe,'mae':mae}
-    rows=[]; seen=set()
+                    'mfe':mfe,'mae':mae,'sources':{str(r.get('source') or '')}}
+    rows=[]; seen={}
     for row in by_id.values():
         if row['anchor']:
             k=(row['pair'],row['side'],row['anchor'])
-            if k in seen:continue
-            seen.add(k)
+            if k in seen:
+                seen[k]['sources']|=row['sources']
+                continue
+            seen[k]=row
         rows.append(row)
     _OUTCOME_CACHE.clear(); _OUTCOME_CACHE.update({'key':key,'rows':rows})
     return rows
@@ -131,7 +133,7 @@ def _one_per_horizon(rows):
     return out
 
 
-def analyze(symbol,direction,regime='',session='',min_samples=None):
+def analyze(symbol,direction,regime='',session='',min_samples=None,own_source=''):
     replay=_FROZEN_REPLAY.get()
     if replay is not None:
         raw=replay.get("snapshot")
@@ -151,10 +153,15 @@ def analyze(symbol,direction,regime='',session='',min_samples=None):
                       if o['pair']==symbol and o['side']==side
                       and not (regime and o['regime'] and o['regime']!=regime)
                       and not (session and o['session'] and o['session']!=session)]
-                if getattr(cfg,'STAGE85_SETUP_MEMORY_HORIZON_CLUSTER',True):
-                    picked=_one_per_horizon(picked)
+                cluster=(_one_per_horizon if getattr(cfg,'STAGE85_SETUP_MEMORY_HORIZON_CLUSTER',True) else list)
+                # Stage107: KILLER сравнивается со СВОИМИ исходами, если их уже
+                # хватает; до этого — общая история пары, как раньше.
+                own=(cluster([o for o in picked if any(own_source.upper() in s.upper() for s in o['sources'])])
+                     if own_source and getattr(cfg,'STAGE107_SETUP_MEMORY_OWN_SOURCE',True) else [])
+                own_ok=len(own)>=max(min_samples,int(getattr(cfg,'SETUP_MEMORY_OWN_MIN_SAMPLES',20)))
+                picked=own if own_ok else cluster(picked)
                 rows=[(o['mfe'],o['mae']) for o in picked]
-                source='decision_replay'
+                source=f'decision_replay:{own_source}' if own_ok else 'decision_replay'
         if rows is None:
             rows=_legacy_journal_rows(symbol,side,regime,session)
             source='decision_journal'

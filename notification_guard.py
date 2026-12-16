@@ -100,6 +100,17 @@ def _exempt_from_rate(text: str) -> bool:
 
 
 _REVERSAL_MARKERS = ("ATS REVERSAL", "НАПРАВЛЕНИЕ СМЕНИЛОСЬ")
+# Stage107 (C78-1): карточки, чей смысл и есть разворот. Ищутся только в заголовке.
+_REVERSAL_TITLES = ("ЛОЖНЫЙ ПРОБОЙ", "QUASIMODO", "СНЯТИЕ ЛИКВИДНОСТИ", "СНЯТИЕ PDH", "СНЯТИЕ PDL",
+                    "CRT — CANDLE RANGE", "TURTLE SOUP")
+
+
+def _is_reversal(text: str) -> bool:
+    upper = (text or "").upper()
+    if any(m in upper for m in _REVERSAL_MARKERS):
+        return True
+    title = " ".join([x for x in upper.splitlines() if x.strip() and not x.strip().startswith("━")][:2])
+    return any(m in title for m in _REVERSAL_TITLES)
 
 
 def _h1(ts: float) -> int:
@@ -151,7 +162,7 @@ def check(state: dict, pair: str, side: str, text: str, now: float | None = None
             verdict.reasons.append("PAIR_SIDE")
             verdict.details["pair_side_min_ago"] = round((now - float(last["ts"])) / 60, 1)
             verdict.details["pair_side_last_source"] = last.get("source", "")
-    if flip_h1 > 0 and not any(m in (text or "").upper() for m in _REVERSAL_MARKERS):
+    if flip_h1 > 0 and not _is_reversal(text):
         opposite = [x for x in sent if x.get("pair") == pair and x.get("side") not in ("", side)
                     and age_h1(x) < flip_h1]
         if opposite and (route_active or _opposite_route_active)(pair, side):

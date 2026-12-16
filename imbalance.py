@@ -373,6 +373,14 @@ def _update_zone(zone: FvgZone, bars: list[Candle]) -> str:
     fresh = [c for c in bars if c.dt > anchor_dt]
     if not fresh:
         return ""
+    if getattr(cfg, "STAGE107_FVG_MAX_AGE", True):
+        # Stage107: у зоны не было срока жизни — ретест был допустим и через месяц.
+        limit = int((getattr(cfg, "IMBALANCE_ZONE_MAX_AGE_BARS", None) or {}).get(zone.tf, 0))
+        if limit and len(fresh) > limit:
+            zone.invalid = True
+            zone.status = "ЗОНА УСТАРЕЛА"
+            zone.lifecycle = "УСТАРЕЛА"
+            return ""
     c = fresh[-1]
     if c.dt == zone.last_seen_dt:
         return ""

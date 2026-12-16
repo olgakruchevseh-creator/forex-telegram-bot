@@ -120,14 +120,12 @@ def calibrate_rows(rows,*,min_rows=120,prior=2.0):
         round(avg(_brier,preds),6),round(avg(_brier,cp),6),round(_ece(preds,ys),6),round(_ece(cp,ys),6),round(acc,4),mat,cnt)
 
 def load_observations(path):
-    p=Path(path); out=[]
-    if not p.exists(): return out
-    for line in p.read_text(encoding='utf-8').splitlines():
-        try:
-            r=json.loads(line)
-            if isinstance(r,dict): out.append(r)
-        except Exception: pass
-    return out
+    p=Path(path)
+    if not p.exists(): return []
+    # Stage107: latest rows only (14000 = ~2000 H1 per pair); the journal grows without limit.
+    import config as cfg
+    from journal_tail import tail_jsonl
+    return tail_jsonl(p,int(getattr(cfg,'HMM_CALIBRATION_TAIL_ROWS',14000)))
 
 def calibrate_file(path,*,min_rows=120,prior=2.0): return calibrate_rows(load_observations(path),min_rows=min_rows,prior=prior)
 

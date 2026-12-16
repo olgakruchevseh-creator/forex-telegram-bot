@@ -126,7 +126,7 @@ def test_order_block_checks_reaction_body_sign():
     assert "(current.close - current.open) * wanted < 0" in src
     assert "OB_REACTION_AGAINST_BODY" in src
     assert cfg.STAGE32_OB_BODY_DIRECTION_OBSERVE is True
-    assert cfg.STAGE32_OB_BODY_DIRECTION_BLOCK is False
+    assert cfg.STAGE32_OB_BODY_DIRECTION_BLOCK is True      # Stage107: наблюдение закончено, запрет включён
 
 
 # ---------------- C1: SMT ----------------

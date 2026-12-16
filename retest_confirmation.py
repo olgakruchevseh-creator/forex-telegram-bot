@@ -292,6 +292,13 @@ def process_market(market: dict, strength: dict[str, float]) -> list[str]:
     for setup in setups.values():
         if getattr(setup,"setup_id",None) in expired_ids: setup.invalid=True
     messages=[item["text"] for item in pending.values() if isinstance(item,dict) and item.get("text")]
+    # Stage107: повторная отправка шла без картинки (кэш жил одну попытку).
+    for text in [t for t in _RETEST_CHART_CACHE if t not in messages]:
+        _RETEST_CHART_CACHE.pop(text, None)
+    for item in pending.values():
+        event = item.get("event") if isinstance(item, dict) else None
+        if event and item.get("text") not in _RETEST_CHART_CACHE:
+            _RETEST_CHART_CACHE[item["text"]] = (event, freeze_by_tf(market.get(event.get("symbol")) or {}))
     for symbol in cfg.PAIRS:
         try:
             by_tf = market.get(symbol) or {}
@@ -309,7 +316,7 @@ def process_market(market: dict, strength: dict[str, float]) -> list[str]:
                         message = stage27a.stamp(format_message(event), saved_h1)
 
                         _RETEST_CHART_CACHE[message] = (event, freeze_by_tf(by_tf))
-                        digest=hashlib.sha256(message.encode()).hexdigest()[:20]; pending[digest]={"setup_id":existing.setup_id,"text":message,"saved_h1":saved_h1}
+                        digest=hashlib.sha256(message.encode()).hexdigest()[:20]; pending[digest]={"setup_id":existing.setup_id,"text":message,"saved_h1":saved_h1,"event":event}
                         messages.append(message)
 
                 bars = _bars(by_tf, tf)
@@ -403,10 +410,10 @@ def render_retest_chart(symbol, candles, event, output_path):
 
 
 def image_for_alert(text: str):
-    """One-shot chart for the exact confirmed structural Retest alert."""
+    """Chart for the exact confirmed structural Retest alert."""
     if not getattr(cfg, "RETEST_CHART_ENABLED", True):
         return None
-    card = _RETEST_CHART_CACHE.pop(text, None)
+    card = _RETEST_CHART_CACHE.get(text)
     if not card:
         return None
     event, by_tf = card

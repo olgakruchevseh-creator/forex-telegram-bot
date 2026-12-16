@@ -37,6 +37,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import config as cfg
+import market_hours
 from analysis import Candle, analyze_tf, atr, closed_candles, split_pair
 
 log = logging.getLogger("fxbot.rejection_block_d1")
@@ -160,7 +161,7 @@ def ny_days(h1: list[Candle], now: datetime) -> list[Day]:
     for d in sorted(groups):
         bars = groups[d]
         start, end = day_bounds(d)
-        if end > now or len(bars) < need:
+        if end > now or len(bars) < need or market_hours.is_holiday_date(d):
             continue
         if complete:
             # Stage101: день закрыт, только когда пришёл его ПОСЛЕДНИЙ час (16:00 NY) и прошло
@@ -182,7 +183,7 @@ def ny_days(h1: list[Candle], now: datetime) -> list[Day]:
 
 def next_trading_date(d: date) -> date:
     n = d + timedelta(days=1)
-    while n.weekday() >= 5:  # суббота/воскресенье — FX-дня нет
+    while n.weekday() >= 5 or market_hours.is_holiday_date(n):  # выходные и праздники — FX-дня нет
         n += timedelta(days=1)
     return n
 
@@ -602,6 +603,8 @@ def format_entry(s: dict, st: dict, by_tf: dict) -> str:
     if not e["ok"]:
         lines.append("Почему без входа: " + e["why_not"])
     lines.append(_context_line(s, by_tf))
+    if not st.get("news_checked", True):
+        lines.append("⚠️ Новости: календарь недоступен — проверь вручную")
     lines.append("🧪 Новый модуль — проверяем на демо")
     return "\n".join(lines)
 
@@ -1003,7 +1006,31 @@ def _m15(by_tf: dict) -> list[Candle]:
         return closed_candles((by_tf or {}).get("M15") or [], 15)
 
 
-def process_market(market: dict, events=None, now: datetime | None = None) -> list[str]:
+def _not_tradable(s: dict, e: dict, m15: list[Candle], market: dict, now: datetime) -> str:
+    """Stage107: почему уже подтверждённый вход нельзя отправлять ('' — можно).
+
+    Тот же контроль, что у H4 Open (Stage96): за минуты до отправки цена могла
+    задеть стоп, взять цель 2 или уйти дальше RB_MAX_RUN_R."""
+    if not _c("STAGE107_RB_PRICE_CHECK", True):
+        return ""
+    w = 1 if s["side"] == "LONG" else -1
+    start = _dt(e["close_utc"])
+    after = [b for b in m15 if (t := _dt(b.dt)) and t >= start]
+    if after:
+        worst = min(b.low for b in after) if w > 0 else max(b.high for b in after)
+        best = max(b.high for b in after) if w > 0 else min(b.low for b in after)
+        if (worst - e["stop"]) * w <= 0:
+            return "цена уже задела стоп"
+        if (best - e["tp2"]) * w >= 0:
+            return "цель 2 уже взята"
+        if (after[-1].close - e["entry"]) * w > float(_c("RB_MAX_RUN_R", 0.5)) * e["risk"]:
+            return "цена уже ушла к цели"
+    import entry_modules
+    other = entry_modules.opposite(s["symbol"], s["side"], market, now)
+    return f"открыта встречная сделка модуля «{other}»" if other else ""
+
+
+def process_market(market: dict, events=None, now: datetime | None = None, *, news_ok: bool = True) -> list[str]:
     """Карточки с картинками: ПЛАН → ЦЕНА В БЛОКЕ → ВХОД. Неотправленные повторяются на следующем скане."""
     _PENDING_CARDS.clear()
     if not _c("RB_ENABLED", True):
@@ -1033,7 +1060,7 @@ def process_market(market: dict, events=None, now: datetime | None = None) -> li
                     # Вход уже отправлен — он не пересчитывается задним числом (стоп, цели, статус).
                     st = {**st, "status": "ENTRY", "entry": row["entry"],
                           "touch": row.get("touch") or st.get("touch"), "reason": ""}
-            st["_events"] = events
+            st["_events"], st["news_checked"] = events, bool(news_ok)
             row["status"] = st["status"]
             if st["status"] == "CANCELLED":
                 row["reason"] = st["reason"]
@@ -1055,6 +1082,11 @@ def process_market(market: dict, events=None, now: datetime | None = None) -> li
                     sent.setdefault("AT_BLOCK", "late")
             if st["status"] == "ENTRY":
                 sent.setdefault("AT_BLOCK", "skipped")
+                if "ENTRY" not in sent and st["entry"].get("ok") and not observe:
+                    stop_why = _not_tradable(s, st["entry"], _m15(by), market, now)
+                    if stop_why:
+                        sent["ENTRY"], row["late_why"] = "late", stop_why
+                        log.info("RB_ENTRY_SKIPPED key=%s reason=%s", s["key"], stop_why)
                 if now - _dt(st["entry"]["close_utc"]) <= late:
                     want.append(("ENTRY", format_entry(s, st, by)))
                 else:
@@ -1143,7 +1175,8 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
             fid = f"{key}|LATE"
             le = row.get("entry") or {}
             if fid not in done:
-                tail = ("карточка опоздала — вход не догоняем" if le.get("ok")
+                tail = ((row.get("late_why") or "карточка опоздала") + " — вход не даём" if row.get("late_why")
+                        else "карточка опоздала — вход не догоняем" if le.get("ok")
                         else "условия входа не выполнены (" + str(le.get("why_not") or "—") + ") — сделки нет")
                 out.append((fid, f"🧱 Блок отказа · {sym} · {side_ru(s.get('side', ''))}: подтверждение M30 было в "
                                   f"{_ams(le.get('close_utc'))} по {fmt(sym, le.get('entry'))}, {tail}"))
@@ -1160,6 +1193,8 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
                 if fid in done:
                     continue
                 if ev.get("final"):
+                    import entry_modules
+                    ev["r"] = round(entry_modules.net_r(sym, e.get("risk"), ev["r"]), 2)
                     row.setdefault("fu_r", {})[fid] = ev["r"]
                     dirty = True
                 words = {"TP1": "🎯 Цель 1 взята — половина закрыта, стоп в безубыток",

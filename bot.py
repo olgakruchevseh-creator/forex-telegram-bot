@@ -13,6 +13,7 @@ import logging
 import os
 import sys
 import re
+import threading
 import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -63,6 +64,7 @@ import rejection_block_d1
 import h4_open_drive
 import h4_open_report
 import ict_entry_models
+import entry_modules
 import ohlc_movement
 import liquidity_sweep
 import poc_profile
@@ -461,6 +463,22 @@ def fetch_market(api_key: str, force: bool = False) -> dict[str, dict[str, list[
     return market
 
 
+_FETCH_LOCK = threading.Lock()
+
+
+async def _fetch_market_async(api_key: str, force: bool = False) -> dict:
+    """Stage107 (C78-2): загрузка котировок в рабочем потоке. Раньше на всё время
+    запросов Twelve Data бот не отвечал на команды. Блокировка не даёт скану и
+    команде скачивать одну корзину одновременно."""
+    if not getattr(cfg, "STAGE107_ASYNC_FETCH", True):
+        return fetch_market(api_key, force=True) if force else fetch_market(api_key)
+
+    def _run() -> dict:
+        with _FETCH_LOCK:
+            return fetch_market(api_key, force=True) if force else fetch_market(api_key)
+    return await asyncio.to_thread(_run)
+
+
 def h1_series(market: dict[str, dict[str, list[Candle]]]) -> dict[str, list[Candle]]:
     return {s: tfs.get("H1") or [] for s, tfs in market.items()}
 
@@ -689,7 +707,7 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     state = _remember_effective_chat(update)
     lines = ["Статус worker: Telegram polling отвечает."]
     try:
-        market = fetch_market(env("TWELVE_DATA_API_KEY"))
+        market = await _fetch_market_async(env("TWELVE_DATA_API_KEY"))
         coverage = market_coverage(market)
         h1 = h1_series(market)
         latest = last_closed_h1_dt(h1) or "—"
@@ -778,7 +796,7 @@ async def cmd_storage_archive(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def cmd_now(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     _remember_effective_chat(update)
     await update.message.reply_text("Считаю силу валют по H1…")
-    market = fetch_market(env("TWELVE_DATA_API_KEY"), force=True)
+    market = await _fetch_market_async(env("TWELVE_DATA_API_KEY"), force=True)
     checked = briefing.briefing_strength_verified.calculate(market)
     if not checked.ok:
         await update.message.reply_text(
@@ -800,7 +818,7 @@ async def cmd_pair(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text("Доступны: " + ", ".join(cfg.PAIRS))
         return
     await update.message.reply_text(f"Собираю стек по {raw}…")
-    market = fetch_market(env("TWELVE_DATA_API_KEY"), force=True)
+    market = await _fetch_market_async(env("TWELVE_DATA_API_KEY"), force=True)
     got = {k: len(v) for k, v in (market.get(raw) or {}).items()}
     coverage = market_coverage(market)
     if not coverage['complete']:
@@ -848,7 +866,7 @@ async def cmd_patterns_history(update: Update, context: ContextTypes.DEFAULT_TYP
             # Fetch via the existing synchronous cache path, avoiding a
             # concurrent cache writer while scan_job is using the same source.
             # Only the pure CPU replay is offloaded from the polling loop.
-            market = fetch_market(env("TWELVE_DATA_API_KEY"))
+            market = await _fetch_market_async(env("TWELVE_DATA_API_KEY"))
             rows = (market or {}).get(raw) or {}
             if not rows.get("H1"):
                 await update.message.reply_text("Историческая проверка недоступна: нет H1 в данных Twelve Data.")
@@ -1340,9 +1358,9 @@ async def cmd_briefing(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     _remember_effective_chat(update)
     try:
         api_key = env("TWELVE_DATA_API_KEY")
-        market = fetch_market(api_key)
+        market = await _fetch_market_async(api_key)
         if not any(h1_series(market).values()):
-            market = fetch_market(api_key, force=True)
+            market = await _fetch_market_async(api_key, force=True)
         check = market_coverage(market)
         if not check['complete']:
             await update.message.reply_text(
@@ -1421,7 +1439,7 @@ async def _deliver_scheduled_reports(app: Application, chat_id: int) -> None:
         cfg, "SIGNAL_JOURNAL_REPORTS_ENABLED", True
     ):
         try:
-            for report_id, report_text in signal_journal.pending_reports(datetime.now(timezone.utc)):
+            for report_id, report_text in await asyncio.to_thread(signal_journal.pending_reports, datetime.now(timezone.utc)):
                 await _send_parts(app, int(chat_id), report_text)
                 signal_journal.mark_report_sent(report_id)
         except Exception:
@@ -1429,7 +1447,8 @@ async def _deliver_scheduled_reports(app: Application, chat_id: int) -> None:
 
     if getattr(cfg, "DAILY_CALIBRATION_REPORT_ENABLED", True):
         try:
-            for report_id, report_text in daily_calibration_report.pending_reports(datetime.now(timezone.utc)):
+            for report_id, report_text in await asyncio.to_thread(
+                    daily_calibration_report.pending_reports, datetime.now(timezone.utc)):
                 await _send_parts(app, int(chat_id), report_text)
                 daily_calibration_report.mark_report_sent(report_id)
         except Exception:
@@ -1462,6 +1481,9 @@ async def _publish_market_health(app: Application, chat_id: int, state: dict, co
                 log.exception("SYSTEM_HEALTH_RECOVERY_SEND_FAILED")
         health.update({"market_status": "ok", "market_signature": "", "market_notice_ts": now_ts})
         return
+
+    if market_hours.holiday_closed(datetime.now(timezone.utc)):
+        return        # Stage107: в праздник котировок и не должно быть
 
     signature = _coverage_signature(coverage)
     repeat_sec = max(60, int(getattr(cfg, "SYSTEM_HEALTH_ALERT_REPEAT_MINUTES", 180)) * 60)
@@ -1578,6 +1600,8 @@ async def _maybe_send_session_briefing(
     """One deduplicated session briefing, callable from both scheduler jobs."""
     if not getattr(cfg, "BRIEFING_ENABLED", True):
         return False
+    if market_hours.holiday_closed(datetime.now(timezone.utc)):
+        return False
     chat_id = state.get("chat_id")
     if not chat_id:
         return False
@@ -1691,6 +1715,8 @@ async def _maybe_send_live_briefing(
     Never changes trade decisions, even when an old priority is cancelled.
     """
     if not getattr(cfg, "LIVE_BRIEFING_ENABLED", True):
+        return False
+    if market_hours.holiday_closed(datetime.now(timezone.utc)):
         return False
     chat_id = state.get("chat_id")
     if not chat_id or not market_coverage(market)["complete"]:
@@ -2154,7 +2180,51 @@ async def cmd_h4sweep_backtest(update: Update, context: ContextTypes.DEFAULT_TYP
     await update.message.reply_document(document=doc, filename=doc.name, caption="Все сетапы с исходами")
 
 
-async def _deliver_h4_open_sweep(app: Application, chat_id: int, market: dict) -> int:
+def _navigator_conflict_note(event: dict | None) -> str:
+    """Stage107: карточка входа предупреждает о встречном маршруте Навигатора."""
+    if not event:
+        return ""
+    try:
+        route = (signal_navigator._load().get("active") or {}).get(event["symbol"]) or {}
+    except Exception:
+        log.exception("NAVIGATOR_CONFLICT_NOTE_FAILED")
+        return ""
+    if route.get("status") != "ACTIVE" or route.get("side") in (None, "", event["side"]):
+        return ""
+    side = "ПОКУПКУ" if route["side"] == "LONG" else "ПРОДАЖУ"
+    return f"\n⚠️ Навигатор сейчас ведёт {side} по этой паре"
+
+
+async def _follow_module_trades(app: Application, chat_id: int, market: dict) -> None:
+    """Stage107: сопровождение открытых сделок без новых входов (праздник или
+    неполная корзина). Раньше без одной пары молчали TP и стопы всех семи."""
+    for enabled, deliver in (("H4_OPEN_SWEEP_ENABLED", _deliver_h4_open_sweep),
+                             ("H4_OPEN_DRIVE_ENABLED", _deliver_h4_open_drive),
+                             ("RB_ENABLED", _deliver_rejection_block),
+                             ("ICT_MODELS_ENABLED", _deliver_ict_models)):
+        if getattr(cfg, enabled, True):
+            try:
+                await deliver(app, int(chat_id), market, entries=False)
+            except Exception:
+                log.exception("MODULE_FOLLOWUPS_FAILED module=%s", enabled)
+
+
+async def _send_holiday_notice(app: Application, chat_id: int, state: dict, now: datetime) -> None:
+    """Одно сообщение на праздник: почему бот молчит."""
+    window = market_hours.holiday_window(now)
+    if not window or state.get("holiday_notice") == window[1].date().isoformat():
+        return
+    try:
+        await _send_parts(app, int(chat_id), "🎄 ПРАЗДНИК · РЫНОК ЗАКРЫТ\nБрифинги и новые входы на паузе. "
+                          "Открытые сделки закрой или проверь по расписанию брокера.")
+    except Exception:
+        log.exception("HOLIDAY_NOTICE_FAILED")
+        return
+    state["holiday_notice"] = window[1].date().isoformat()
+    save_state(state)
+
+
+async def _deliver_h4_open_sweep(app: Application, chat_id: int, market: dict, *, entries: bool = True) -> int:
     """Stage92: H4 Open Sweep is an M15-entry module with a 2-hour window.
     The unified admission holds M15 cards until the next CLOSED H1 (up to
     45 min) - that would deliver a stale entry. The module applies its own
@@ -2168,9 +2238,10 @@ async def _deliver_h4_open_sweep(app: Application, chat_id: int, market: dict) -
         log.exception("H4OS_NEWS_UNAVAILABLE")
         events, news_ok = [], False
     sent = 0
-    for text in h4_open_sweep.process_market(market, events, news_ok=news_ok):
+    for text in (h4_open_sweep.process_market(market, events, news_ok=news_ok) if entries else []):
         image = h4_open_sweep.image_for_alert(text)
-        display = localize_telegram(text)
+        event = entry_modules.entry_event(h4_open_sweep, text)
+        display = localize_telegram(text) + _navigator_conflict_note(event)
         try:
             if image is not None:
                 await _photo_with_text(app, chat_id, image, display,
@@ -2181,6 +2252,7 @@ async def _deliver_h4_open_sweep(app: Application, chat_id: int, market: dict) -
             log.exception("H4OS_SEND_FAILED retry=next_scan")
             break
         h4_open_sweep.mark_delivered(text)
+        entry_modules.journal_entry(h4_open_sweep, event, market)
         sent += 1
     for fid, text in h4_open_sweep.followups(market):
         try:
@@ -2192,19 +2264,21 @@ async def _deliver_h4_open_sweep(app: Application, chat_id: int, market: dict) -
     return sent
 
 
-async def _deliver_rejection_block(app: Application, chat_id: int, market: dict) -> int:
+async def _deliver_rejection_block(app: Application, chat_id: int, market: dict, *, entries: bool = True) -> int:
     """Дневной блок отказа: карточки с картинками (план / цена в блоке / вход)
     уходят сразу, как у H4 Open Sweep; неотправленные повторяются на следующем скане.
     Модуль только предупреждает и не входит в семьи KILLER."""
     try:
         events = newsmod.load_events()
+        news_ok = newsmod.calendar_status() in ("live", "cache")
     except Exception:
         log.exception("RB_NEWS_UNAVAILABLE")
-        events = []
+        events, news_ok = [], False
     sent = 0
-    for text in rejection_block_d1.process_market(market, events):
+    for text in (rejection_block_d1.process_market(market, events, news_ok=news_ok) if entries else []):
         image = rejection_block_d1.image_for_alert(text)
-        display = localize_telegram(text)
+        event = entry_modules.entry_event(rejection_block_d1, text)
+        display = localize_telegram(text) + _navigator_conflict_note(event)
         try:
             if image is not None:
                 await _photo_with_text(app, chat_id, image, display,
@@ -2215,6 +2289,7 @@ async def _deliver_rejection_block(app: Application, chat_id: int, market: dict)
             log.exception("RB_SEND_FAILED retry=next_scan")
             break
         rejection_block_d1.mark_delivered(text)
+        entry_modules.journal_entry(rejection_block_d1, event, market)
         sent += 1
     for fid, text in rejection_block_d1.followups(market):
         try:
@@ -2226,7 +2301,7 @@ async def _deliver_rejection_block(app: Application, chat_id: int, market: dict)
     return sent
 
 
-async def _deliver_ict_models(app: Application, chat_id: int, market: dict) -> int:
+async def _deliver_ict_models(app: Application, chat_id: int, market: dict, *, entries: bool = True) -> int:
     """Stage105: 4 модели ICT — «ждём откат» и вход с картинкой сразу, как H4 Open
     Sweep. Неотправленные карточки остаются в модуле до следующего скана."""
     try:
@@ -2236,10 +2311,12 @@ async def _deliver_ict_models(app: Application, chat_id: int, market: dict) -> i
         log.exception("ICT4_NEWS_UNAVAILABLE")
         events, news_ok = [], False
     sent = 0
-    texts = await asyncio.to_thread(ict_entry_models.process_market, market, events, news_ok=news_ok)
+    texts = (await asyncio.to_thread(ict_entry_models.process_market, market, events, news_ok=news_ok)
+             if entries else [])
     for text in texts:
         image = await asyncio.to_thread(ict_entry_models.image_for_alert, text)
-        display = localize_telegram(text)
+        event = entry_modules.entry_event(ict_entry_models, text)
+        display = localize_telegram(text) + _navigator_conflict_note(event)
         try:
             if image is not None:
                 await _photo_with_text(app, chat_id, image, display,
@@ -2250,6 +2327,7 @@ async def _deliver_ict_models(app: Application, chat_id: int, market: dict) -> i
             log.exception("ICT4_SEND_FAILED retry=next_scan")
             break
         ict_entry_models.mark_delivered(text)
+        entry_modules.journal_entry(ict_entry_models, event, market)
         sent += 1
     for fid, text in ict_entry_models.followups(market):
         try:
@@ -2319,7 +2397,7 @@ async def cmd_h4drive_backtest(update: Update, context: ContextTypes.DEFAULT_TYP
     await update.message.reply_document(document=doc, filename=doc.name, caption="Все рывки с исходами")
 
 
-async def _deliver_h4_open_drive(app: Application, chat_id: int, market: dict) -> int:
+async def _deliver_h4_open_drive(app: Application, chat_id: int, market: dict, *, entries: bool = True) -> int:
     """Stage93: H4 Open Drive — the pair of H4 Open Sweep. Same delivery path:
     own H1/H4/news/stop/anti-late filters, straight out like Stage45 M15
     entries. ⏳ wait and 🟢/🔴 entry cards come with a chart; ❌/⌛ and trade
@@ -2331,9 +2409,10 @@ async def _deliver_h4_open_drive(app: Application, chat_id: int, market: dict) -
         log.exception("H4OD_NEWS_UNAVAILABLE")
         events, news_ok = [], False
     sent = 0
-    for text in h4_open_drive.process_market(market, events, news_ok=news_ok):
+    for text in (h4_open_drive.process_market(market, events, news_ok=news_ok) if entries else []):
         image = h4_open_drive.image_for_alert(text)
-        display = localize_telegram(text)
+        event = entry_modules.entry_event(h4_open_drive, text)
+        display = localize_telegram(text) + _navigator_conflict_note(event)
         try:
             if image is not None:
                 await _photo_with_text(app, chat_id, image, display,
@@ -2344,6 +2423,7 @@ async def _deliver_h4_open_drive(app: Application, chat_id: int, market: dict) -
             log.exception("H4OD_SEND_FAILED retry=next_scan")
             break
         h4_open_drive.mark_delivered(text)
+        entry_modules.journal_entry(h4_open_drive, event, market)
         sent += 1
     for fid, text in h4_open_drive.followups(market):
         try:
@@ -2820,7 +2900,7 @@ async def _briefing_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
     state.setdefault("news_actual_sent", {})
     api_key = env("TWELVE_DATA_API_KEY")
     try:
-        market = fetch_market(api_key)
+        market = await _fetch_market_async(api_key)
         coverage = market_coverage(market)
         await _publish_market_health(context.application, int(chat_id), state, coverage)
         save_state(state)
@@ -2860,7 +2940,7 @@ async def _briefing_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                 # Three releases at 13:30 used to cost three full baskets of
                 # Twelve Data credits within the same second.
                 if fresh_snapshot is None or not getattr(cfg, "STAGE78_NEWS_ONE_FRESH_FETCH", True):
-                    fresh_m = fetch_market(api_key, force=True)
+                    fresh_m = await _fetch_market_async(api_key, force=True)
                     fresh_check = briefing.briefing_strength_verified.calculate(fresh_m)
                     if not fresh_check.ok:
                         log.warning('NEWS_STRENGTH_UNAVAILABLE reason=%s', fresh_check.reason)
@@ -2909,14 +2989,14 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
         log.info("Нет chat_id. Напиши боту /start.")
         return
     try:
-        market = fetch_market(env("TWELVE_DATA_API_KEY"))
+        market = await _fetch_market_async(env("TWELVE_DATA_API_KEY"))
         memory_scan_stage8.mark("fetch_market")
         # Optional OHLC archive of ACTUALLY OBSERVED closed candles. No new API
         # requests; an archive failure cannot veto a trade or change signals.
         if os.getenv("OHLC_JOURNAL_ENABLED", "0").strip() == "1":
             try:
                 from ohlc_history_journal import capture_market
-                archived = capture_market(market)
+                archived = await asyncio.to_thread(capture_market, market)
                 if archived["inserted"]:
                     log.info("OHLC_JOURNAL inserted=%s by_tf=%s rejected_series=%s",
                              archived["inserted"],
@@ -2985,7 +3065,7 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                 last_coverage = getattr(_scan_job_impl, "_ohlc_coverage_at", 0.0)
                 if time.time() - last_coverage >= 6 * 3600:
                     from ohlc_history_journal import compact_status
-                    summary = compact_status()
+                    summary = await asyncio.to_thread(compact_status)
                     log.info("OHLC_JOURNAL_COVERAGE %s",
                              json.dumps(summary, ensure_ascii=False))
                     # Read-only MTF/session audit: separate from live market
@@ -3079,6 +3159,7 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
         memory_scan_stage8.mark("replay_robustness")
         if getattr(cfg, "SIGNAL_JOURNAL_ENABLED", True):
             try:
+                entry_modules.sync_results()
                 signal_journal.update_market(market)
             except Exception:
                 log.exception("Обновление журнала сигналов")
@@ -3090,6 +3171,11 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
         # quotes are incomplete. This is read-only, not a way around signal gates.
         await _observe_and_send_brief_levels(context.application, int(chat_id), market)
         memory_scan_stage8.mark("reports_levels")
+        scan_now = datetime.now(timezone.utc)
+        no_entries = market_hours.entries_blocked(scan_now)
+        if no_entries:
+            log.info("ENTRIES_BLOCKED reason=%s", no_entries)
+            await _send_holiday_notice(context.application, int(chat_id), state, scan_now)
         if not coverage["complete"]:
             log.warning(
                 "MARKET_INCOMPLETE present=%s/%s missing=%s short_h1=%s",
@@ -3099,6 +3185,7 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             )
             if getattr(cfg, "MARKET_REQUIRE_COMPLETE", True):
                 log.error("SCAN_SKIP_TRADE reason=incomplete_basket")
+                await _follow_module_trades(context.application, int(chat_id), market)
                 save_state(state)
                 return
         strength = currency_strength(h1_series(market), cfg.STRENGTH_LOOKBACK)
@@ -3418,7 +3505,7 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
         memory_scan_stage8.mark("patterns")
         if getattr(cfg, "H4_OPEN_SWEEP_ENABLED", True):
             try:
-                await _deliver_h4_open_sweep(context.application, int(chat_id), market)
+                await _deliver_h4_open_sweep(context.application, int(chat_id), market, entries=not no_entries)
             except Exception:
                 scan_stats.note_fail("h4_open_sweep"); log.exception("Ошибка модуля H4 Open Sweep")
         memory_scan_stage8.mark("h4_open_sweep")
@@ -3428,21 +3515,21 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
         # construction (Drive requires the opposite side NOT swept).
         if getattr(cfg, "H4_OPEN_DRIVE_ENABLED", True):
             try:
-                await _deliver_h4_open_drive(context.application, int(chat_id), market)
+                await _deliver_h4_open_drive(context.application, int(chat_id), market, entries=not no_entries)
             except Exception:
                 scan_stats.note_fail("h4_open_drive"); log.exception("Ошибка модуля H4 Open Drive")
         memory_scan_stage8.mark("h4_open_drive")
         # Дневной блок отказа: план на день + Лондон + подтверждение M30.
         if getattr(cfg, "RB_ENABLED", True):
             try:
-                await _deliver_rejection_block(context.application, int(chat_id), market)
+                await _deliver_rejection_block(context.application, int(chat_id), market, entries=not no_entries)
             except Exception:
                 scan_stats.note_fail("rejection_block_d1"); log.exception("Ошибка модуля Дневной блок отказа")
         memory_scan_stage8.mark("rejection_block_d1")
         # Stage105: 4 модели ICT — после H4 Open, чтобы видеть их открытые сделки.
         if getattr(cfg, "ICT_MODELS_ENABLED", True):
             try:
-                await _deliver_ict_models(context.application, int(chat_id), market)
+                await _deliver_ict_models(context.application, int(chat_id), market, entries=not no_entries)
             except Exception:
                 scan_stats.note_fail("ict_entry_models"); log.exception("Ошибка модуля 4 модели ICT")
         memory_scan_stage8.mark("ict_entry_models")
@@ -3787,6 +3874,11 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             mandatory_level_breakouts = []
             mandatory_pdh_pdl = []
             log.error("SCAN_TRADE_CARDS_SUPPRESSED reason=too_many_scanner_failures")
+        if no_entries:
+            selected_alerts = []
+            mandatory_amd_alerts = []
+            mandatory_level_breakouts = []
+            mandatory_pdh_pdl = []
         # Повторяем карточки, чья предыдущая отправка временно не удалась.
         # Они не расходуют лимит новых исходных сигналов.
         # Source retries have been re-run through Unified Guard + Master above;
@@ -4261,7 +4353,8 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             )
             or bool(getattr(cfg, "SESSION_PROJECTIONS_CATCH_UP", True))
         )
-        if getattr(cfg, "SESSION_PROJECTIONS_ENABLED", True) and session_projection_due:
+        if (getattr(cfg, "SESSION_PROJECTIONS_ENABLED", True) and session_projection_due
+                and not market_hours.holiday_closed(scan_now)):
             try:
                 # Только начало новой сессии: расчёт использует последнюю
                 # закрытую H1 и не догоняется произвольно через несколько часов.

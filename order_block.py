@@ -263,7 +263,7 @@ def confirm_retest(block: OrderBlock, h1: list[Candle], h4: list[Candle], m15: l
         if getattr(cfg, "STAGE32_OB_BODY_DIRECTION_OBSERVE", True):
             log.warning("OB_REACTION_AGAINST_BODY pair=%s side=%s h1=%s body_atr=%.2f",
                         block.symbol, block.side, current.dt, body / av)
-        if getattr(cfg, "STAGE32_OB_BODY_DIRECTION_BLOCK", False):
+        if getattr(cfg, "STAGE32_OB_BODY_DIRECTION_BLOCK", True):
             return None
     # Preserve HTF structure: a local reaction cannot validate an OB while H4
     # has already turned against the original BOS direction.

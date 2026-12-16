@@ -516,5 +516,7 @@ def render_chart(event: dict, by_tf: dict):
 
 
 def image_for_alert(text: str):
+    if not getattr(cfg, "SMART_MONEY_62_26_CHART_IMAGES_ENABLED", True):
+        return None
     card=_LAST_CHART_CARDS.get(text)
     return render_chart(*card) if card else None

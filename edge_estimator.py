@@ -244,6 +244,31 @@ def _settle(state: dict, symbol: str, last_close: float, last_dt: str,
     book["muted"] = dd >= limit or dead
 
 
+def _settle_shadow(state: dict, symbol: str, bars: list[Candle]) -> None:
+    """Stage107: пока модуль заглушен, прогнозы считаются «в тени», без карточек.
+
+    Раньше новых бумажных сделок не открывалось, история не менялась и выхода из
+    тишины не было никогда. Теперь связь, которая снова работает
+    (EDGE_RECOVERY_MIN_N сделок со средним итогом > 0), снимает заглушку."""
+    book = state.get("book") or {}
+    trades = book.get("shadow_open") or {}
+    trade = trades.get(symbol)
+    if not trade or trade.get("dt") == bars[-1].dt:
+        return
+    trades.pop(symbol)
+    bar = _following_closed_bar(bars, str(trade.get("dt", "")))
+    entry = float(trade.get("price") or 0)
+    if bar is None or entry <= 0:
+        return
+    side = 1.0 if trade.get("side") == "ЛОНГ" else -1.0
+    recent = (book.get("shadow_recent") or []) + [side * (bar.close - entry) / entry - float(trade.get("cost", 0.0))]
+    book["shadow_recent"] = recent = recent[-30:]
+    if len(recent) >= int(getattr(cfg, "EDGE_RECOVERY_MIN_N", 20)) and _mean(recent) > 0:
+        book.update(muted=False, recent=list(recent), peak=float(book.get("equity", 1.0)),
+                    shadow_open={}, shadow_recent=[])
+        log.info("EDGE_UNMUTED shadow_n=%d mean=%.6f", len(recent), _mean(recent))
+
+
 def _observe_calibration(state: dict, symbol: str, bars: list[Candle]) -> None:
     """OBSERVE_ONLY walk-forward journal for candidate windows/embargos.
 
@@ -327,18 +352,18 @@ def format_message(view: EdgeView) -> str:
         f"Окно: {view.n} баров, коэффициент b={view.b:+.4f}",
         f"Holdout-сдвиг знака: {_pct(view.holdout_mean)}",
         f"Бумажная кривая: {_pct(view.paper_equity - 1)} · просадка {_pct(-view.paper_dd)}",
-        "Модуль замолкает, если бумажная связь умирает.",
+        "Модуль замолкает, если бумажная связь умирает, и возвращается, когда она снова работает.",
     ])
 
 
-def analyze_symbol(symbol: str, by_tf: dict, state: dict) -> EdgeView | None:
+def analyze_symbol(symbol: str, by_tf: dict, state: dict, *, shadow: bool = False) -> EdgeView | None:
     bars = closed_candles(by_tf.get("H1") or [], TF_MINUTES["H1"])
     min_bars = int(getattr(cfg, "EDGE_MIN_BARS", 140))
     if len(bars) < min_bars:
         return None
     _settle(state, symbol, bars[-1].close, bars[-1].dt, bars=bars)
     _, _, muted = paper_snapshot(state)
-    if muted and not bool(getattr(cfg, "EDGE_ALLOW_WHEN_MUTED", False)):
+    if muted and not shadow and not bool(getattr(cfg, "EDGE_ALLOW_WHEN_MUTED", False)):
         return None
     closes = [c.close for c in bars]
     returns = log_returns(closes)
@@ -390,8 +415,16 @@ def process_market(market: dict, strength: dict[str, float] | None = None) -> li
             symbol_market = market.get(symbol) or {}
             observe_bars = closed_candles(symbol_market.get("H1") or [], TF_MINUTES["H1"])
             _observe_calibration(state, symbol, observe_bars)
-            view = analyze_symbol(symbol, symbol_market, state)
+            recovery = bool(getattr(cfg, "STAGE107_EDGE_RECOVERY", True))
+            if recovery and observe_bars:
+                _settle_shadow(state, symbol, observe_bars)
+            view = (analyze_symbol(symbol, symbol_market, state, shadow=True) if recovery and paper_snapshot(state)[2]
+                    else analyze_symbol(symbol, symbol_market, state))
             if not view:
+                continue
+            if paper_snapshot(state)[2] and not bool(getattr(cfg, "EDGE_ALLOW_WHEN_MUTED", False)):
+                state["book"].setdefault("shadow_open", {}).setdefault(symbol, {
+                    "dt": view.dt, "price": view.price, "side": view.side, "cost": view.cost})
                 continue
             key = f"{symbol}|{view.dt}|{view.side}"
             if key in seen:

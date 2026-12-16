@@ -2459,6 +2459,12 @@ def persist_state(store: dict) -> dict:
             log.error("persist_state: state.json повреждён, запись пропущена")
             return disk
         merged = merge_states(disk, store)
+        # Stage107: отметки о новостях старше трёх недель не нужны и только копились.
+        floor = time.time() - 21 * 86400
+        for key in ("news_warned", "news_actual_sent"):
+            if isinstance(merged.get(key), dict):
+                merged[key] = {k: v for k, v in merged[key].items()
+                               if not (isinstance(v, (int, float)) and 1e9 < v < floor)}
         _atomic_write_state(merged)
         _sync_store(store, merged)
         return merged

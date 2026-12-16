@@ -12,10 +12,13 @@ Sun 22:00), so no real broker trade happens inside it.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 TF_MINUTES = {"M1": 1, "M5": 5, "M15": 15, "M30": 30, "H1": 60, "H4": 240}
 CLOSURE_HOURS = 47  # Fri 22:00 -> Sun 21:00 UTC
+MAX_CLOSURE_HOURS = CLOSURE_HOURS + 24  # a holiday that touches the weekend (25.12 / 1.01 on a Friday)
+NEW_YORK = ZoneInfo("America/New_York")
 
 
 def bar_open_utc(dt_str) -> datetime | None:
@@ -25,6 +28,58 @@ def bar_open_utc(dt_str) -> datetime | None:
     except (TypeError, ValueError):
         return None
     return opened.replace(tzinfo=timezone.utc) if opened.tzinfo is None else opened.astimezone(timezone.utc)
+
+
+def _holiday_dates() -> tuple[str, ...]:
+    import config as cfg
+    if not getattr(cfg, "STAGE107_FX_HOLIDAYS", True):
+        return ()
+    return tuple(getattr(cfg, "FX_HOLIDAYS_MMDD", ("12-25", "01-01")))
+
+
+def holiday_window(moment: datetime) -> tuple[datetime, datetime] | None:
+    """[start, end) of the Forex holiday closure containing ``moment`` (Stage107).
+
+    The FX day runs 17:00-17:00 New York, so Christmas is closed from 24.12
+    17:00 to 25.12 17:00 New York; New Year's Day is the same."""
+    moment = moment.astimezone(timezone.utc) if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    day = (moment.astimezone(NEW_YORK) + timedelta(hours=7)).date()
+    if day.strftime("%m-%d") not in _holiday_dates():
+        return None
+    start = datetime.combine(day - timedelta(days=1), time(17), NEW_YORK).astimezone(timezone.utc)
+    return start, datetime.combine(day, time(17), NEW_YORK).astimezone(timezone.utc)
+
+
+def is_holiday_date(day) -> bool:
+    """FX session date (New York close) that is a full holiday."""
+    return day.strftime("%m-%d") in _holiday_dates()
+
+
+def holiday_closed(moment: datetime) -> bool:
+    return holiday_window(moment) is not None
+
+
+def entries_blocked(moment: datetime) -> str:
+    """Why no NEW entry may be sent now: '' / holiday / thin eve market."""
+    if holiday_closed(moment):
+        return "праздник, рынок закрыт"
+    import config as cfg
+    hours = float(getattr(cfg, "FX_HOLIDAY_EVE_BLOCK_HOURS", 5))
+    if hours > 0 and holiday_closed(moment + timedelta(hours=hours)):
+        return "скоро закрытие рынка на праздник"
+    return ""
+
+
+def next_close_after(start: datetime, weekend_close: datetime) -> datetime:
+    """Earlier of the weekend close and a holiday close after ``start``."""
+    day = start.astimezone(NEW_YORK).date()
+    while True:
+        close = datetime.combine(day, time(17), NEW_YORK).astimezone(timezone.utc)
+        if close >= weekend_close:
+            return weekend_close
+        if close > start and holiday_closed(close):
+            return close
+        day += timedelta(days=1)
 
 
 def closure_start(moment: datetime) -> datetime:
@@ -56,11 +111,19 @@ def is_weekend_bar(dt_str, tf_key: str) -> bool:
         return False
     key = str(tf_key or "").upper()
     if key == "D1":
-        return opened.weekday() in (5, 6)
+        # Vendor D1 labelled 25.12 = 24.12 20:00 - 25.12 20:00 UTC: almost all holiday.
+        return opened.weekday() in (5, 6) or is_holiday_date(opened)
     minutes = TF_MINUTES.get(key)
     if not minutes:
         return False
-    return inside_weekend_closure(opened, minutes)
+    if inside_weekend_closure(opened, minutes):
+        return True
+    window = holiday_window(opened)
+    if not window:
+        return False
+    end = opened + timedelta(minutes=minutes)
+    # A bar may run from the holiday straight into the weekend closure.
+    return end <= window[1] or inside_weekend_closure(window[1], max(1, int((end - window[1]).total_seconds() // 60)))
 
 
 def drop_weekend_bars(candles: list, tf_key: str) -> list:
@@ -115,6 +178,20 @@ def closure_minutes_between(start: datetime, end: datetime) -> float:
         if hi > lo:
             total += (hi - lo).total_seconds() / 60.0
         window += timedelta(days=7)
+    # Stage107: holiday closures, without the part already inside a weekend.
+    day = start
+    while day < end + timedelta(days=1):
+        hol = holiday_window(day)
+        if hol:
+            lo, hi = max(start, hol[0]), min(end, hol[1])
+            if hi > lo:
+                total += (hi - lo).total_seconds() / 60.0
+                wk = closure_start(lo)
+                for w in (wk - timedelta(days=7), wk):
+                    a, b = max(lo, w), min(hi, w + timedelta(hours=CLOSURE_HOURS))
+                    if b > a:
+                        total -= (b - a).total_seconds() / 60.0
+        day += timedelta(days=1)
     return total
 
 

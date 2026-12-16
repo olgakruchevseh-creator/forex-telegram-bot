@@ -56,12 +56,16 @@ def journal(record: dict) -> bool:
     import os as _os
     with path.open("a+", encoding="utf-8") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        handle.seek(0)
         last = None
-        for line in handle:
+        # Stage107: last H1 of the pair is always near the end; the whole file
+        # (tens of MB a year) used to be parsed on every call.
+        with path.open("rb") as raw:
+            raw.seek(max(0, path.stat().st_size - 262144))
+            tail = raw.read().decode("utf-8", "replace").splitlines()
+        for line in tail:
             try:
                 old = json.loads(line)
-                if old.get("symbol") == record["symbol"]:
+                if isinstance(old, dict) and old.get("symbol") == record["symbol"]:
                     last = old.get("h1")
             except json.JSONDecodeError:
                 continue

@@ -255,7 +255,7 @@ def test_followup_tp1_once(tmp_path, monkeypatch):
         m.mark_followup_delivered(f[0][0])
     st = m._load()
     assert st["active"] == {} and st["results"][-1]["result"] == "TP1_BE"
-    assert "+0.50R" in m.stats_text()
+    assert "+0.42R" in m.stats_text()                      # Stage107: 0.50R минус спред
 
 
 def test_backtest_runs_same_rules():

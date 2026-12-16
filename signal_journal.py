@@ -285,6 +285,59 @@ def record_sent(text: str, market: dict, closed_h1_dt: str, *, source_text: str 
     return True
 
 
+def record_module(source: str, event: dict, market: dict) -> bool:
+    """Stage107: отправленный вход модуля со своей доставкой (H4 Open, блок
+    отказа, 4 модели ICT). Стандартный тест ±ATR — от закрытия последней H1, как
+    у остальных модулей; итог карточки (card_*) приходит из журнала модуля."""
+    symbol, side = event["symbol"], event["side"]
+    trigger = _parse_dt(event.get("trigger_close_utc"))
+    bars = [b for b in _h1(market.get(symbol) or {})
+            if trigger and (d := _parse_dt(b.dt)) and d + timedelta(hours=1) <= trigger]
+    av = atr(bars, int(getattr(cfg, "ATR_PERIOD", 14))) if bars else 0.0
+    if not bars or av <= 0:
+        return False
+    current, key = bars[-1], f"{source}|{event['key']}"
+    digest = hashlib.sha256(key.encode()).hexdigest()[:20]
+    state = _load()
+    records = state.setdefault("records", {})
+    if digest in records:
+        return False
+    wanted = 1 if side == "LONG" else -1
+    entry, stop, tp1 = float(event["entry"]), float(event["stop"]), float(event["tp1"])
+    risk = (entry - stop) * wanted
+    records[digest] = {
+        "id": digest, "symbol": symbol, "side": side, "source": source, "scenario_id": "",
+        "module_key": key, "module_entry_utc": event["trigger_close_utc"],
+        "entry_dt": current.dt, "local_date": _local_date(event["trigger_close_utc"]),
+        "entry": current.close, "entry_basis": "closed_h1_close", "atr": av,
+        "target": current.close + wanted * av * float(getattr(cfg, "JOURNAL_TARGET_ATR", 1.0)),
+        "invalidation": current.close - wanted * av * float(getattr(cfg, "JOURNAL_INVALIDATION_ATR", 0.75)),
+        "quality": None, "confidence": None, "status": "OPEN", "resolved_dt": "", "horizons": {},
+        "mfe_atr": 0.0, "mae_atr": 0.0, "mfe_bar": 0, "mae_bar": 0, "mfe_before_mae": None,
+        "excursion_efficiency": 0.0, "realized_8h_atr": None,
+        "market_regime": "", "liquidity_target": "", "exhaustion_score": 0.0,
+        "card_entry": entry, "card_stop": stop, "card_tp1": tp1, "card_levels_status": "MODULE",
+        "card_status": "OPEN", "card_resolved_dt": "", "card_r": None,
+        "card_rr": round((tp1 - entry) * wanted / risk, 3) if risk > 0 else None, "card_bars": 0,
+    }
+    _save(state)
+    return True
+
+
+def resolve_modules(results: dict) -> int:
+    """results: module_key → (TP / SL / TIMEOUT, R). Возвращает число новых итогов."""
+    state = _load()
+    n = 0
+    for r in (state.get("records") or {}).values():
+        key = r.get("module_key")
+        if key and r.get("card_status") == "OPEN" and key in results:
+            r["card_status"], r["card_r"] = results[key]
+            n += 1
+    if n:
+        _save(state)
+    return n
+
+
 def _future_bars(record: dict, bars: list[Candle], limit: int = 8) -> list[Candle]:
     """Use only a contiguous prefix of full H1 after the frozen entry H1.
 
@@ -308,7 +361,7 @@ def _future_bars(record: dict, bars: list[Candle], limit: int = 8) -> list[Candl
     result = []
     hour = entry
     limit = max(1, int(limit))
-    for _ in range(limit + market_hours.CLOSURE_HOURS + 1):
+    for _ in range(limit + market_hours.MAX_CLOSURE_HOURS + 1):
         hour += timedelta(hours=1)
         if skip_weekend and not market_hours.is_trading_h1(hour.isoformat()):
             continue

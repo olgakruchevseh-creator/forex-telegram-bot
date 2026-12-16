@@ -136,7 +136,7 @@ def _atr_pre(bars: dict, release: datetime) -> float | None:
         # every release before ~13:00 UTC Monday ATR-less (the weekend closure
         # sits inside the window), and a vendor weekend quote could enter it.
         seq, t = [], last_open
-        while len(seq) < ATR_PERIOD + 1 and last_open - t <= timedelta(hours=ATR_PERIOD + 1 + market_hours.CLOSURE_HOURS + 2):
+        while len(seq) < ATR_PERIOD + 1 and last_open - t <= timedelta(hours=ATR_PERIOD + 1 + market_hours.MAX_CLOSURE_HOURS + 2):
             if market_hours.is_trading_h1(t.isoformat()):
                 seq.append(bars.get(t))
             t -= timedelta(hours=1)
@@ -309,7 +309,7 @@ def update(*, macro_path: Path | None = None, ohlc_path: Path | None = None,
                 if len(existing) == len(HORIZONS):
                     stats["records_present"] += len(HORIZONS)
                     continue
-                atr_span = ATR_PERIOD + 2 + (market_hours.CLOSURE_HOURS + 2
+                atr_span = ATR_PERIOD + 2 + (market_hours.MAX_CLOSURE_HOURS + 2
                                              if getattr(cfg, "STAGE70_MACRO_ATR_SKIP_WEEKEND", True) else 0)
                 bars = _load_candles(
                     candles_db, pair, release.replace(minute=0, second=0, microsecond=0) - timedelta(hours=atr_span),

@@ -1978,7 +1978,9 @@ def _continuation_check(item: dict, by_tf: dict, strength: dict[str, float]) -> 
 def process_lifecycle(market: dict, strength: dict[str, float] | None = None) -> list[str]:
     """Следит за целями по M5, а отмену подтверждает только по закрытым H1/M15."""
     state = _load()
-    pending = state.setdefault("pending_lifecycle", {})
+    # Stage107: недоставленное сообщение строится заново на следующем скане,
+    # старые записи только копились в файле состояния.
+    pending = {} if getattr(cfg, "STAGE107_NAV_RETRY", True) else state.setdefault("pending_lifecycle", {})
     messages = []
     for symbol, item in (state.get("active") or {}).items():
         if item.get("status") != "ACTIVE":
@@ -2209,6 +2211,10 @@ def process_lifecycle(market: dict, strength: dict[str, float] | None = None) ->
                            "reached_count": highest_reached,
                            "near_for": reached_before + 1,
                            "m15_dt": (m15_risk or {}).get("dt", "")}
+        if action in ("PULLBACK_HOLD", "PULLBACK_DONE") and getattr(cfg, "STAGE107_NAV_RETRY", True):
+            # «ОТКАТ» считается объявленным только после доставки в Telegram.
+            pending[digest]["pullback_open"] = item["pullback_open"]
+            item["pullback_open"] = not item["pullback_open"]
         messages.append(message)
     state["pending_lifecycle"] = pending
     _save(state)
@@ -2229,6 +2235,8 @@ def mark_lifecycle_delivered(text: str) -> bool:
             item["last_m15_check"] = event["m15_dt"]
         item["last_target_dt"] = event.get("target_dt") or item.get("last_target_dt", "")
         item["last_progress"] = event["progress"]
+        if "pullback_open" in event:
+            item["pullback_open"] = event["pullback_open"]
         item["max_progress"] = max(int(item.get("max_progress") or 0),
                                    int(event.get("max_progress") or event["progress"]))
         if event["action"] == "NEAR":

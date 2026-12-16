@@ -45,7 +45,8 @@ M15, H1 = timedelta(minutes=15), timedelta(hours=1)
 SKIP_RU = {"stop_too_wide": "стоп шире лимита", "rr_too_small": "до цели меньше нужного",
            "senior_against": "D1 и H4 против", "news": "новости", "rollover": "ночной спред",
            "late": "найден поздно", "moved": "цена ушла до отправки", "observe": "наблюдение",
-           "already_open": "по паре уже есть сделка", "weekend": "скоро закрытие недели"}
+           "already_open": "по паре уже есть сделка", "weekend": "скоро закрытие рынка",
+           "open_opposite": "против открытой сделки другого модуля", "zone_used": "зона уже отработана"}
 DEAD_RU = {"NEW_EXTREME": "цена обновила экстремум снятия", "FVG_BROKEN": "зоны входа пробиты закрытием M15",
            "EXPIRED": "за отведённое время отката с реакцией не было", "RAN_AWAY": "цена ушла без отката"}
 
@@ -85,9 +86,22 @@ def senior_zones(bars: list[Candle], tf: str) -> list[dict]:
             if hi - lo < 0.05 * av:
                 continue
             dead = next((bar_close_utc(_dt(b.dt), mins) for b in bars[c+1:] if b.close < lo), None)
-            out.append({"tf": tf, "kind": kind, "low": lo, "high": hi, "formed": formed, "dead": dead})
+            out.append({"tf": tf, "kind": kind, "low": lo, "high": hi, "formed": formed, "dead": dead,
+                        "visits": _visits(bars, c + 1, hi, mins)})
     if _c("ICT4_ZONE_LEVELS", True):
         out += _senior_levels(bars, tf, mins)
+    return out
+
+
+def _visits(bars: list[Candle], start: int, high: float, mins: int) -> list[datetime]:
+    """Stage107: когда цена ЗАКОНЧИЛА очередной заход в зону (снова целиком выше неё)."""
+    out, inside = [], False
+    for b in bars[start:]:
+        if b.low <= high:
+            inside = True
+        elif inside:
+            out.append(bar_close_utc(_dt(b.dt), mins))
+            inside = False
     return out
 
 
@@ -105,7 +119,8 @@ def _senior_levels(bars: list[Candle], tf: str, mins: int) -> list[dict]:
         hi = max(min(b.open, b.close), b.low + 0.15 * av)
         dead = next((bar_close_utc(_dt(x.dt), mins) for x in bars[p+1:] if x.close < b.low), None)
         out.append({"tf": tf, "kind": "уровень", "low": b.low, "high": min(hi, b.low + 0.6 * av),
-                    "formed": bar_close_utc(_dt(bars[p+n].dt), mins), "dead": dead})
+                    "formed": bar_close_utc(_dt(bars[p+n].dt), mins), "dead": dead,
+                    "visits": _visits(bars, p + n + 1, min(hi, b.low + 0.6 * av), mins)})
     return out
 
 
@@ -118,8 +133,11 @@ def _zone_at(zones: list[dict], moment: datetime, extreme: float, av: float) -> 
             if z["formed"] <= moment and moment - z["formed"] <= age
             and (z["dead"] is None or z["dead"] > moment)
             and z["low"] - tol <= extreme <= z["high"] and z["high"] - z["low"] <= cap]
-    # FVG / Order Block важнее простого уровня, затем — самая узкая.
-    return min(hits, key=lambda z: (z["kind"] == "уровень", z["high"] - z["low"]), default=None)
+    # Свежая зона важнее отработанной, FVG / Order Block — простого уровня, затем самая узкая.
+    limit = int(_c("ICT4_ZONE_MAX_VISITS", 1))
+    used = lambda z: sum(t <= moment for t in z["visits"])
+    z = min(hits, key=lambda z: (limit >= 0 and used(z) > limit, z["kind"] == "уровень", z["high"] - z["low"]), default=None)
+    return {**z, "used": used(z)} if z else None
 
 
 def find_box(h1: list[Candle], i: int, av: float) -> dict | None:
@@ -347,7 +365,7 @@ def _event(symbol: str, w: int, s: dict, r: dict) -> dict:
     z, idm, poi, box = s["zone"], r.get("idm"), r.get("poi"), s["box"]
     e = {"key": f"{symbol}|{side}|{s['extreme_dt']}", "symbol": symbol, "side": side, "state": r["state"],
          "reason": r.get("reason", ""), "atr_h1": s["atr"], "model": r.get("model") or (4 if box else 0),
-         "zone": _span(w, z["low"], z["high"]), "zone_name": f"{z['kind']} {z['tf']}",
+         "zone": _span(w, z["low"], z["high"]), "zone_name": f"{z['kind']} {z['tf']}", "zone_visits": z["used"],
          "level": w * s["level"], "level_dt": s["level_dt"], "extreme": w * s["extreme"],
          "extreme_dt": s["extreme_dt"], "return_bars": s["return_bars"], "break_level": w * s["break"],
          "break_dt": s["break_dt"], "break_close_utc": s["break_close"].isoformat(),
@@ -365,6 +383,11 @@ def _event(symbol: str, w: int, s: dict, r: dict) -> dict:
                   "rr_tp2": (r["tp2"] - r["entry"]) / r["risk"], "ote": _span(w, r["ote_low"], r["ote_high"]),
                   "in_ote": r["in_ote"], "idm": {"price": w * idm["price"], "dt": idm["dt"]} if idm else None})
     return e
+
+
+def _zone_spent(e: dict) -> bool:
+    limit = int(_c("ICT4_ZONE_MAX_VISITS", 1))
+    return limit >= 0 and int(e.get("zone_visits") or 0) > limit
 
 
 def _bias_at(tf: str, bars: list[Candle], moment: datetime) -> int:
@@ -405,6 +428,8 @@ def evaluate(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle],
                 left = h4os.weekend_close_after(moment) - moment
                 if left < timedelta(hours=float(_c("ICT4_MIN_HOURS_TO_WEEKEND", 3))):
                     e["rejects"].append("weekend")
+                if _zone_spent(e):
+                    e["rejects"].append("zone_used")
                 if h4os._news_hit(symbol, events, moment):
                     e["rejects"].append("news")
             out.append(e)
@@ -423,7 +448,9 @@ def _title(e: dict) -> str:
 def _base_lines(e: dict) -> list[str]:
     s, long_ = e["symbol"], e["side"] == "LONG"
     back = "той же свечой" if not e["return_bars"] else f"через {e['return_bars']} св. H1"
-    lines = [f"⬜ Зона старшего ТФ: {e['zone_name']} {fmt(s, e['zone'][0])}–{fmt(s, e['zone'][1])}",
+    seen = e.get("zone_visits")
+    fresh = "" if seen is None else " · первый заход" if not seen else f" · заходов до этого: {seen}"
+    lines = [f"⬜ Зона старшего ТФ: {e['zone_name']} {fmt(s, e['zone'][0])}–{fmt(s, e['zone'][1])}{fresh}",
              f"🧹 Снят {'минимум' if long_ else 'максимум'} {fmt(s, e['level'])} → {fmt(s, e['extreme'])}, возврат {back}",
              f"💥 Слом: H1 закрылась {'выше' if long_ else 'ниже'} {fmt(s, e['break_level'])}"]
     if e.get("box"):
@@ -448,8 +475,6 @@ def format_entry(e: dict) -> str:
         lines.append("Новости: календарь недоступен")
     if e.get("wait_poi"):
         lines.append(f"ℹ️ Зона сменилась: в карточке «ждём откат» была {fmt(s, e['wait_poi'][0])}–{fmt(s, e['wait_poi'][1])}")
-    if e.get("opposite"):
-        lines.append(f"⚠️ Открыта обратная сделка: {e['opposite']}")
     if _c("ICT4_TEST_LABEL", True):
         lines.append("🧪 Новый модуль — проверяем на демо")
     return "\n".join(lines)
@@ -703,17 +728,6 @@ def _series(by_tf) -> dict:
     return {"M15": h4os._final_m15(by), "H1": rb._h1(by), "H4": _final(by, "H4", 240), "D1": _final(by, "D1", 1440)}
 
 
-def _opposite(symbol: str, side: str) -> str:
-    """Открытая обратная сделка H4 Open Sweep / Drive — только предупреждение."""
-    import h4_open_drive
-    for mod, name in ((h4os, "H4 Open Sweep"), (h4_open_drive, "H4 Open Drive")):
-        for item in (mod._load().get("active") or {}).values():
-            ev = (item or {}).get("event") or {}
-            if ev.get("symbol") == symbol and ev.get("side") not in (None, side):
-                return name
-    return ""
-
-
 def process_market(market: dict, events=None, now: datetime | None = None, *, news_ok: bool = True) -> list[str]:
     """Новые и ещё не доставленные карточки. После отправки — mark_delivered(text)."""
     now = now or datetime.now(timezone.utc)
@@ -743,6 +757,8 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
             moved = h4os.price_moved(e, bars, max_run)[0]
             if moved or now - anchor > ttl:
                 pending.pop(digest); sent[e["key"]] = "moved" if moved else "late"
+            elif h4os._opposite_open(e, market, now):
+                pending.pop(digest); sent[e["key"]] = "skip:open_opposite"
         elif now - anchor > wait_ttl or live.get(e["key"], {}).get("state") != "WAIT":
             pending.pop(digest)
             if now - anchor > wait_ttl:
@@ -765,6 +781,8 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                 verdict = "skip:" + e["rejects"][0]
             elif symbol in busy:
                 verdict = "skip:already_open"
+            elif h4os._opposite_open(e, market, now):
+                verdict = "skip:open_opposite"
             elif not send:
                 verdict = "observe"
             if verdict:
@@ -775,16 +793,15 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
             told = (watch.get(key) or {}).get("event") or {}
             if told.get("poi") and told.get("poi_dt") != e.get("poi_dt"):
                 e["wait_poi"] = list(told["poi"])       # ждали один FVG, вход в другом
-            try:
-                e["opposite"] = _opposite(symbol, e["side"])
-            except Exception:
-                log.exception("ICT4_OPPOSITE_CHECK_FAILED")
             pending[_digest(format_entry(e))] = {"event": e, "kind": "entry"}
             busy.add(symbol)
             log.info("ICT4_SIGNAL key=%s model=%s entry=%s", key, e["model"], e["entry"])
         elif e["state"] == "WAIT" and e.get("poi") and send and _c("ICT4_WAIT_CARDS", True):
             wk = key + "|wait"
             if wk in sent or (key, "wait") in queued or symbol in busy:
+                continue
+            if _zone_spent(e):
+                sent[wk] = "zone_used"
                 continue
             if now - _dt(e["ready_utc"]) > wait_ttl:
                 sent[wk] = "late"
@@ -830,7 +847,7 @@ def mark_delivered(text: str) -> bool:
 
 
 def _simulate(e: dict, m15: list[Candle]) -> dict:
-    return h4os.simulate(e, m15, float(_c("ICT4_MAX_HOLD_HOURS", 48)))
+    return h4os.with_costs(e, h4os.simulate(e, m15, float(_c("ICT4_MAX_HOLD_HOURS", 48))))
 
 
 def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]]:
@@ -851,7 +868,7 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
             if fid in item["notified"]:
                 continue
             r = f" · итог {o['r']:+.2f}R" if ev != "TP1" and o.get("r") is not None else ""
-            wk = h4os.WEEKEND_NOTE if ev == "TIMEOUT" and o.get("weekend") else ""
+            wk = h4os.close_note(o) if ev == "TIMEOUT" else ""
             out.append((fid, f"{HEADER} · {e['symbol']} {side_ru(e['side'])} · модель {e['model']}\n"
                              f"{h4os._RESULT_TEXT[ev]}{wk}{r}\nВход {fmt(e['symbol'], e['entry'])} · {_ams(e['trigger_close_utc'])}"))
     _save(state)
@@ -929,18 +946,18 @@ def backtest_report(rows: list[dict]) -> str:
     for p in sorted({r["symbol"] for r in rows}):
         lines.append(f"  {p}: " + h4os._summary([r for r in good if r["symbol"] == p]))
     gone = "" if all(r.get("d1") for r in rows) else "зоны D1 и фильтр «D1 и H4 против» (D1 нет в кэше), "
-    lines += ["", f"Внутри одной M15 считается худший исход. Здесь не учтены: {gone}новости и правило «одна сделка на пару». "
+    lines += ["", f"Внутри одной M15 считается худший исход, итог — за вычетом спреда. Здесь не учтены: {gone}новости и правило «одна сделка на пару». "
               "Меньше 30 сделок на модель — выводов делать нельзя."]
     return "\n".join(lines)
 
 
 def backtest_csv(rows: list[dict]) -> bytes:
-    cols = ["symbol", "model", "side", "trigger_close_utc", "entry", "stop", "tp1", "tp2", "zone_name", "rejects", "result", "r"]
+    cols = ["symbol", "model", "side", "trigger_close_utc", "entry", "stop", "tp1", "tp2", "zone_name", "zone_visits", "rejects", "result", "r"]
     out = [",".join(cols)]
     for r in rows:
         if not r["event"]:
             continue
         e, o = r["event"], r["outcome"]
         out.append(",".join([e["symbol"], str(e["model"]), e["side"], e["trigger_close_utc"], *(fmt(e["symbol"], e[k]) for k in ("entry", "stop", "tp1", "tp2")),
-                             e["zone_name"], "|".join(e["rejects"]), o["result"], "" if o["r"] is None else str(o["r"])]))
+                             e["zone_name"], str(e["zone_visits"]), "|".join(e["rejects"]), o["result"], "" if o["r"] is None else str(o["r"])]))
     return ("\n".join(out) + "\n").encode("utf-8")

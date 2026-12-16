@@ -108,6 +108,7 @@ class Zone:
     pending_bounce_side: str = ""
     pending_bounce_dt: str = ""
     pending_bounce_close: float = 0.0
+    decay_ts: float = 0.0  # Stage107: когда сила последний раз снижалась без подтверждения зоны
 
     @property
     def width(self) -> float:
@@ -337,6 +338,7 @@ def zone_from_dict(raw: dict) -> Zone:
     data.setdefault("pending_bounce_side", "")
     data.setdefault("pending_bounce_dt", "")
     data.setdefault("pending_bounce_close", 0.0)
+    data.setdefault("decay_ts", 0.0)
     return Zone(**{k: data[k] for k in Zone.__dataclass_fields__ if k != "width"})
 
 
@@ -827,7 +829,18 @@ def attach_existing(old: dict[str, Zone], fresh: list[Zone]) -> list[Zone]:
         if oz.state == "недействительна":
             continue
         if _now() - oz.last_event_ts < 36 * 3600 or _now() - oz.created_ts < 12 * 3600:
-            oz.strength = max(0, oz.strength - 4)
+            if getattr(cfg, "STAGE107_LEVEL_DECAY_BY_TIME", True):
+                # Stage107: 4 пункта за прошедший ЧАС. Раньше — за каждый вызов,
+                # то есть каждую минуту: сила 100 обнулялась за 25 минут.
+                now_ts = _now()
+                if not oz.decay_ts:
+                    oz.decay_ts = now_ts
+                hours = int((now_ts - oz.decay_ts) // 3600)
+                if hours > 0:
+                    oz.strength = max(0, oz.strength - 4 * hours)
+                    oz.decay_ts += hours * 3600
+            else:
+                oz.strength = max(0, oz.strength - 4)
             out.append(oz)
     return out
 
@@ -1836,6 +1849,21 @@ def image_for_alert(text: str) -> io.BytesIO | None:
     return render_chart(card[0], card[1], card[2], card[3])
 
 
+_OTHER_EVENT_RU = {"role": "смена роли", "hold": "удержание", "break": "пробой зоны", "fail_res": "возврат под зону",
+                   "fail_sup": "возврат над зоной", "retest": "ретест", "bounce_res": "отбой вниз",
+                   "bounce_sup": "отбой вверх", "invalid": "зона больше не действует", "new_level": "новая зона"}
+
+
+def _other_events_note(cards: list) -> str:
+    """Stage107: одна карточка на пару, но события других зон той же свечи не теряются."""
+    rows = []
+    for _pr, z, ev, _fact, _side in cards[:3]:
+        d = 3 if "JPY" in z.symbol else 5
+        rows.append(f"• {_OTHER_EVENT_RU.get(ev, ev)} {z.low:.{d}f}–{z.high:.{d}f}")
+    tail = f"\n• и ещё {len(cards) - 3}" if len(cards) > 3 else ""
+    return "ℹ️ Другие зоны на этой же свече:\n" + "\n".join(rows) + tail
+
+
 def process_market(market: dict, strength: dict[str, float] | None = None, news_events=None) -> list[str]:
     """Считает уровни по уже полученному рынку. Возвращает тексты новых фактов."""
     _PENDING_CARDS.clear()
@@ -1951,6 +1979,8 @@ def process_market(market: dict, strength: dict[str, float] | None = None, news_
                         cancelled_side=cancelled_side,
                         news_context=(breakout_news_context(z.symbol, news_events) if ev == "break" else ""),
                     )
+                    if len(pair_cards) > 1 and getattr(cfg, "STAGE107_LEVEL_OTHER_EVENTS", True):
+                        message += "\n\n" + _other_events_note(pair_cards[1:])
                     messages.append(message)
                     _PENDING_CARDS[message] = (z, ev, side, freeze_by_tf(closed_map))
                     remember_pair_direction(store, z.symbol, side, ev)
