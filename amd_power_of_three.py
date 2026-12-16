@@ -283,7 +283,7 @@ def format_message(event: dict) -> str:
     module_evidence_bus.publish('AMD_PO3', event)
     icon = "🟢" if event["side"] == "LONG" else "🔴"
     swept = "нижней" if event["side"] == "LONG" else "верхней"
-    opposite = "верхней" if event["side"] == "LONG" else "нижней"
+    opposite = "верхнюю" if event["side"] == "LONG" else "нижнюю"
     return "\n".join([
         "━━━━━━━━━━━━━━━━━━", f"🎯 AMD / POWER OF THREE — {event['side']}", "━━━━━━━━━━━━━━━━━━", "",
         f"💱 Пара: {event['symbol']}", "📊 Таймфрейм модели: H1",

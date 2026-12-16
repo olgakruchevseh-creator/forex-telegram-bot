@@ -121,6 +121,30 @@ def _smc_zone_overlap(h1: list[Candle], side: str, zone_low: float, zone_high: f
     return True, ob_low, ob_high, "Order Block + FVG" if fvg else "Order Block"
 
 
+def _fvg_in_ote(h1: list[Candle], start_i: int, end_i: int, side: str,
+                zone_low: float, zone_high: float, av: float) -> tuple[float, float] | None:
+    """Stage104: the impulse FVG that really lies in OTE and is still valid.
+
+    Any gap of the leg used to add «+ FVG» to the card, even one far above OTE.
+    A close through the far edge after the impulse voids the gap.
+    """
+    best = None
+    for i in range(max(start_i + 2, 2), end_i + 1):
+        a, c = h1[i-2], h1[i]
+        lo, hi = (a.high, c.low) if side == "LONG" else (c.high, a.low)
+        if hi - lo <= av * .03:
+            continue
+        overlap = min(hi, zone_high) - max(lo, zone_low)
+        if overlap <= 0:
+            continue
+        since = h1[end_i+1:]
+        if any((b.close < lo) if side == "LONG" else (b.close > hi) for b in since):
+            continue
+        if best is None or overlap > best[0]:
+            best = (overlap, lo, hi)
+    return (best[1], best[2]) if best else None
+
+
 def _leg_ob_overlap(h1: list[Candle], start_i: int, end_i: int, side: str, zone_low: float, zone_high: float, av: float) -> tuple[bool, float, float, str]:
     """Stage68: Order Block = opposite-colour candle INSIDE the impulse leg
     whose body overlaps OTE (the candle the displacement left from).
@@ -250,6 +274,11 @@ def detect_setup(symbol: str, by_tf: dict, strength: dict[str, float], events=No
         ob_ok, ob_low, ob_high, smc_zone = _leg_ob_overlap(h1, start.index, end.index, side, zone_low, zone_high, av)
     else:
         ob_ok, ob_low, ob_high, smc_zone = _smc_zone_overlap(h1[:end.index+1] + recent, side, zone_low, zone_high, av)
+    fvg_ote = None
+    if getattr(cfg, "STAGE104_FIBSMC_FVG_IN_OTE", True):
+        fvg_ote = _fvg_in_ote(h1, start.index, end.index, side, zone_low, zone_high, av)
+        if ob_ok:
+            smc_zone = "Order Block + FVG" if fvg_ote else "Order Block"
     sweep_ok, sweep_price = _recent_liquidity_sweep(h1, side, zone_low, zone_high, av)
     # Требуем реальную SMC-конфлюэнцию: OB overlap ИЛИ liquidity sweep; лучше оба.
     if not (ob_ok or sweep_ok):
@@ -284,6 +313,7 @@ def detect_setup(symbol: str, by_tf: dict, strength: dict[str, float], events=No
         "impulse_start_dt": h1[start.index].dt, "impulse_end_dt": h1[end.index].dt,
         "confirm_dt": h1[-1].dt, "close": h1[-1].close, "bos_level": bos_level,
         "ob_ok": ob_ok, "ob_low": ob_low, "ob_high": ob_high, "smc_zone": smc_zone,
+        "fvg_ote_low": fvg_ote[0] if fvg_ote else 0.0, "fvg_ote_high": fvg_ote[1] if fvg_ote else 0.0,
         "sweep_ok": sweep_ok, "sweep_price": sweep_price, "gap": gap,
         "impulse_efficiency": efficiency, "pullback_mode": pb.mode, "pullback_bars": pb.bars,
         "m15_bias": m15_bias, "m5_bias": m5_bias,
@@ -309,6 +339,8 @@ def format_message(e: dict) -> str:
         f"OTE-зона {e['fib_min']*100:.1f}–{e['fib_max']*100:.1f}%: {_price(e['symbol'], e['zone_low'])}–{_price(e['symbol'], e['zone_high'])}",
         f"Опорный уровень OTE: {e.get('fib_reference', .705)*100:.1f}%",
         f"SMC-подтверждение: {' + '.join(smc)}",
+        *([f"FVG внутри OTE: {_price(e['symbol'], e['fvg_ote_low'])}–{_price(e['symbol'], e['fvg_ote_high'])}"]
+          if e.get("fvg_ote_high", 0) > e.get("fvg_ote_low", 0) else []),
         f"Структурное подтверждение H1: {_price(e['symbol'], e['bos_level'])}",
         f"M15/M5: вспомогательно · {e.get('m15_bias',0):+d}/{e.get('m5_bias',0):+d}",
         f"Цена подтверждения: {_price(e['symbol'], e['close'])}",
@@ -331,6 +363,8 @@ def render_chart(event: dict, by_tf: dict) -> io.BytesIO | None:
         bottom=min(c.open,c.close); height=max(abs(c.close-c.open), max(c.high-c.low,1e-8)*.015)
         ax.add_patch(Rectangle((i-.32,bottom),.64,height,fill=False,linewidth=1.05))
     ax.axhspan(event["zone_low"], event["zone_high"], alpha=.13)
+    if event.get("fvg_ote_high", 0) > event.get("fvg_ote_low", 0):
+        ax.axhspan(event["fvg_ote_low"], event["fvg_ote_high"], alpha=.18, color="gold")
     if event["ob_ok"]:
         ax.axhspan(event["ob_low"], event["ob_high"], alpha=.08)
     ax.axhline(event["bos_level"], linestyle="--", linewidth=1.1)

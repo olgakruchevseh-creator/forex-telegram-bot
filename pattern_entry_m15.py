@@ -198,6 +198,16 @@ _INVAL_LABELS = _sc.INVALIDATION_LABELS
 _INVAL_EXCLUDE = _sc.INVALIDATION_EXCLUDE
 
 
+# Stage104: cards of «sweep → structure» modules. The retest anchor is the BROKEN
+# level (box edge / CHoCH level), the scenario dies beyond the swept extreme.
+# Before: Liquidity Sweep waited at the swept low itself (usually > 1 ATR below
+# the close -> RAN_AWAY on the first M15), AMD at the breakout close.
+_SWEEP_ANCHORS = {
+    "Liquidity Sweep": (("Уровень подтверждения CHOCH/BOS",), ("Экстремум снятия",)),
+    "AMD": (("Экспансия",), ("Манипуляция",)),
+}
+
+
 def _lines(text: str) -> list[str]:
     # Drop leading emoji/bullets so «🔹 Отмена:» matches «Отмена:».
     return [re.sub(r"^[^\wА-Яа-яЁё]+", "", line.strip()) for line in (text or "").splitlines()]
@@ -258,10 +268,20 @@ def parse_card(text: str) -> dict | None:
         # Last resort: the closing price of the confirming candle.
         level = _find(lines, ("Цена закрытия",))
     inval = _find(lines, _INVAL_LABELS, _INVAL_EXCLUDE)
+    inval_source = "из карточки"
+    anchors = (_SWEEP_ANCHORS.get(source)
+               if getattr(cfg, "STAGE104_M15_SWEEP_ANCHORS", True) else None)
+    if anchors:
+        broken, extreme = _find(lines, anchors[0]), _find(lines, anchors[1])
+        if broken:
+            zone, level = [], broken
+        if extreme and not inval:
+            inval, inval_source = extreme, "за экстремумом снятия"
     return {"pair": pair, "side": side, "tf": tf, "source": source,
             "zone": tuple(sorted(zone[:2])) if len(zone) >= 2 else None,
             "level": level[0] if level else None,
-            "invalidation": inval[0] if inval else None}
+            "invalidation": inval[0] if inval else None,
+            "invalidation_source": inval_source}
 
 
 def register_from_card(text: str, market: dict, now_utc: datetime | None = None) -> dict | None:
@@ -294,7 +314,7 @@ def register_from_card(text: str, market: dict, now_utc: datetime | None = None)
         return None
     near_edge = zone_high if side == "LONG" else zone_low
     far_edge = zone_low if side == "LONG" else zone_high
-    inval, inval_source = card["invalidation"], "из карточки"
+    inval, inval_source = card["invalidation"], card.get("invalidation_source", "из карточки")
     if inval is None or (inval - far_edge) * direction >= 0:
         # Missing or on the wrong side of the zone: conservative 1 ATR beyond it.
         inval, inval_source = far_edge - direction * av, "расчётная, 1 ATR за зоной"

@@ -62,6 +62,7 @@ import h4_open_sweep
 import rejection_block_d1
 import h4_open_drive
 import h4_open_report
+import ict_entry_models
 import ohlc_movement
 import liquidity_sweep
 import poc_profile
@@ -2222,6 +2223,62 @@ async def _deliver_rejection_block(app: Application, chat_id: int, market: dict)
     return sent
 
 
+async def _deliver_ict_models(app: Application, chat_id: int, market: dict) -> int:
+    """Stage105: 4 модели ICT — «ждём откат» и вход с картинкой сразу, как H4 Open
+    Sweep. Неотправленные карточки остаются в модуле до следующего скана."""
+    try:
+        events = newsmod.load_events()
+        news_ok = newsmod.calendar_status() in ("live", "cache")
+    except Exception:
+        log.exception("ICT4_NEWS_UNAVAILABLE")
+        events, news_ok = [], False
+    sent = 0
+    texts = await asyncio.to_thread(ict_entry_models.process_market, market, events, news_ok=news_ok)
+    for text in texts:
+        image = await asyncio.to_thread(ict_entry_models.image_for_alert, text)
+        display = localize_telegram(text)
+        try:
+            if image is not None:
+                await _photo_with_text(app, chat_id, image, display,
+                                       ict_entry_models.HEADER + " · разбор ответом на это фото")
+            else:
+                await _send_parts(app, int(chat_id), display)
+        except Exception:
+            log.exception("ICT4_SEND_FAILED retry=next_scan")
+            break
+        ict_entry_models.mark_delivered(text)
+        sent += 1
+    for fid, text in ict_entry_models.followups(market):
+        try:
+            await _send_parts(app, int(chat_id), localize_telegram(text))
+        except Exception:
+            log.exception("ICT4_FOLLOWUP_SEND_FAILED retry=next_scan")
+            break
+        ict_entry_models.mark_followup_delivered(fid)
+    return sent
+
+
+async def cmd_ict4(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Stage105: /ict4 — журнал модуля «4 модели ICT»."""
+    await update.message.reply_text(ict_entry_models.stats_text()[:3900])
+
+
+async def cmd_ict4_backtest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Stage105: /ict4_backtest — те же правила на ~50 днях M15."""
+    await update.message.reply_text("4 модели ICT: загружаю историю и считаю, 1–3 минуты…")
+    try:
+        text, payload = await asyncio.to_thread(_h4_backtest_rows, ict_entry_models)
+    except Exception:
+        log.exception("ICT4_BACKTEST_FAILED")
+        await update.message.reply_text("Бэктест не получился — подробности в логах Railway (ICT4_BACKTEST_FAILED).")
+        return
+    await update.message.reply_text(text[:3900])
+    import io as _io
+    doc = _io.BytesIO(payload)
+    doc.name = "ict4_backtest_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M") + ".csv"
+    await update.message.reply_document(document=doc, filename=doc.name, caption="Все входы с исходами")
+
+
 async def cmd_rb(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/rb — дневные блоки отказа на сегодня по всем парам (из кэша, без запросов)."""
     try:
@@ -3379,6 +3436,13 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
             except Exception:
                 scan_stats.note_fail("rejection_block_d1"); log.exception("Ошибка модуля Дневной блок отказа")
         memory_scan_stage8.mark("rejection_block_d1")
+        # Stage105: 4 модели ICT — после H4 Open, чтобы видеть их открытые сделки.
+        if getattr(cfg, "ICT_MODELS_ENABLED", True):
+            try:
+                await _deliver_ict_models(context.application, int(chat_id), market)
+            except Exception:
+                scan_stats.note_fail("ict_entry_models"); log.exception("Ошибка модуля 4 модели ICT")
+        memory_scan_stage8.mark("ict_entry_models")
         # Stage93: one summary per CLOSED London / New York H4 candle.
         if getattr(cfg, "H4_OPEN_REPORT_ENABLED", True):
             try:
@@ -4307,6 +4371,7 @@ def _trim_runtime_chart_caches(limit: int | None = None) -> int:
         (h4_open_sweep, "_PENDING_CARDS"),
         (h4_open_drive, "_PENDING_CARDS"),
         (rejection_block_d1, "_PENDING_CARDS"),
+        (ict_entry_models, "_PENDING_CARDS"),
     )
     if patterns is not None:
         specs = specs + ((patterns, "_PENDING_CARDS"),)
@@ -4410,6 +4475,8 @@ def main() -> None:
     app.add_handler(CommandHandler("h4sweep_backtest", _owner_handler(cmd_h4sweep_backtest)))
     app.add_handler(CommandHandler("h4drive", _owner_handler(cmd_h4drive)))
     app.add_handler(CommandHandler("h4drive_backtest", _owner_handler(cmd_h4drive_backtest)))
+    app.add_handler(CommandHandler("ict4", _owner_handler(cmd_ict4)))
+    app.add_handler(CommandHandler("ict4_backtest", _owner_handler(cmd_ict4_backtest)))
     app.add_handler(CommandHandler("rb", _owner_handler(cmd_rb)))
     app.add_handler(CommandHandler("rb_stats", _owner_handler(cmd_rb_stats)))
     app.job_queue.run_repeating(scan_job, interval=cfg.SCAN_EVERY_MINUTES * 60, first=20)

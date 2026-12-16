@@ -2446,3 +2446,54 @@ STAGE103_TRIANGLE_MAX_APEX_POS = 0.90      # дальше 90% пути — фи�
 STAGE103_FLAG_VARIABLE_LENGTH = True       # Балковски: флаг/вымпел любой длины 5–12 свечей (сначала классические 9)
 STAGE103_FLAG_MIN_BARS = 5
 STAGE103_FLAG_MAX_BARS = 12
+
+# ── Stage104 · аудит ICT-цепочки (снятие → слом → FVG → откат) · 16.12.2026 ──
+STAGE104_SOURCE_NAME_HEADER_FIRST = True         # имя модуля по заголовку карточки (Breaker ≠ Order Block, Fib+SMC ≠ Liquidity Sweep, BPR ≠ Imbalance)
+STAGE104_M15_SWEEP_ANCHORS = True                # вход M15: Liquidity Sweep ждёт ретест сломанного уровня, AMD — границы диапазона; отмена — за экстремумом снятия
+STAGE104_SMC6226_FVG_MIDDLE_DISPLACEMENT = True  # 62-26: классический FVG вокруг импульсной свечи 2 (виден после закрытия свечи 3)
+STAGE104_FIBSMC_FVG_IN_OTE = True                # Fib+SMC: «+ FVG» только если FVG импульса лежит в OTE и не закрыт телом
+STAGE104_SWEEP_FVG_AFTER_EXTREME = True          # Liquidity Sweep: FVG-конфлюэнс только после экстремума снятия
+
+# ── Stage105 · 4 МОДЕЛИ ICT (ict_entry_models.py) · 16.12.2026 ──────────────────
+# Зона D1/H4 → снятие на H1 (в том числе 2–3 свечами) → слом → откат в FVG/к коробке →
+# реакция закрытой M15 → вход. Свои фильтры и отправка, в KILLER не голосует.
+ICT_MODELS_ENABLED = True              # False — модуль полностью выключен
+ICT4_MODE = "send"                     # "observe" — без карточек, только строки ICT4_OBSERVE в логе
+ICT4_PAIRS = None                      # None = все PAIRS
+ICT4_WAIT_CARDS = True                 # карточка «⏳ ждём откат» после слома
+ICT4_CHART_IMAGES = True
+ICT4_TEST_LABEL = True
+ICT4_ZONE_IMPULSE_ATR = 0.8            # зона H4/D1: тело импульса ≥ 0.8 ATR своего ТФ
+ICT4_ZONE_MAX_WIDTH_ATR = 4.0          # зона не шире 4 ATR(H1)
+ICT4_ZONE_OVERSHOOT_ATR = 0.5          # снятие может выйти за зону не дальше 0.5 ATR(H1)
+ICT4_ZONE_LEVELS = True                # зоной считается и уровень H4/D1 (не только FVG и Order Block)
+ICT4_ZONE_MAX_AGE_DAYS = 45            # глубже живой истории H4 (250 свечей) не смотрим
+ICT4_SWING_LOOKBACK_H1 = 40            # ищем снимаемый минимум/максимум за 40 H1
+ICT4_MIN_SWING_ATR = 0.8               # ход от минимума до уровня слома ≥ 0.8 ATR
+ICT4_MIN_SWEEP_ATR = 0.05
+ICT4_MAX_SWEEP_ATR = 2.5               # глубже — это пробой, а не снятие
+ICT4_RETURN_BARS = 3                   # возврат за уровень: та же свеча или до 3 следующих H1
+ICT4_MAX_BREAK_BARS = 16               # слом не позже 16 H1 после экстремума
+ICT4_MIN_FVG_ATR = 0.10
+ICT4_EQUAL_TOL_ATR = 0.25              # допуск «равных минимумов»
+ICT4_BOX_MIN_BARS = 10
+ICT4_BOX_MAX_BARS = 36
+ICT4_BOX_MIN_LOWS = 3                  # коробка: минимум 3 отдельных касания дна
+ICT4_BOX_MAX_WIDTH_ATR = 3.5
+ICT4_IDM_MIN_ATR = 0.35                # приманка: откат и отскок от неё ≥ 0.35 ATR
+ICT4_MIN_PULLBACK_LEG = 0.20           # откат не меньше 20% импульса
+ICT4_MAX_WAIT_H1 = 24                  # ждём откат с реакцией до 24 ч торгов
+ICT4_RAN_AWAY_ATR = 6.0
+ICT4_REACTION_BODY_ATR = 0.30          # тело M15-реакции ≥ 0.3 ATR(M15)
+ICT4_MAX_CHASE_ATR = 0.6               # вход не дальше 0.6 ATR от зоны
+ICT4_STOP_BUFFER_ATR = 0.15            # запас стопа (плюс спред из H4OS_SPREAD_PIPS)
+ICT4_MIN_STOP_ATR = 0.35
+ICT4_MAX_STOP_ATR = 2.0
+ICT4_MIN_RR = 1.5                      # до TP2 не меньше 1.5R
+ICT4_SENIOR_FILTER = True              # D1 и H4 вместе против — входа нет
+ICT4_SKIP_HOURS_UTC = (21, 22, 23)     # ночной спред; новости — H4OS_NEWS_MINUTES
+ICT4_MAX_LATE_MINUTES = 20             # карточка входа не старше 20 мин
+ICT4_WAIT_LATE_MINUTES = 60
+ICT4_MAX_RUN_R = 0.5
+ICT4_MAX_HOLD_HOURS = 48
+ICT4_SCAN_H1 = 64                      # живой скан: снятия за последние 64 H1

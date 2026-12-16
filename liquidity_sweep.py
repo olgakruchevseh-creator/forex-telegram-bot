@@ -201,7 +201,7 @@ def detect_new_sweep(symbol: str, d1: list[Candle], h4: list[Candle], h1: list[C
     return max(choices,key=lambda x:x[0],default=((0,0),None))[1]
 
 
-def _pd_array_confluence(h1: list[Candle], m15: list[Candle], side: str, av: float) -> tuple[str, int]:
+def _pd_array_confluence(h1: list[Candle], m15: list[Candle], side: str, av: float, since_dt: str = "") -> tuple[str, int]:
     """Read-only FVG/OB confluence after structure confirmation.
 
     It never creates direction and never vetoes an otherwise valid sweep. This keeps
@@ -209,6 +209,16 @@ def _pd_array_confluence(h1: list[Candle], m15: list[Candle], side: str, av: flo
     """
     labels=[]
     recent=m15[-12:] if len(m15)>=3 else []
+    if since_dt and recent and getattr(cfg, "STAGE104_SWEEP_FVG_AFTER_EXTREME", True):
+        # Stage104: «FVG after structure» must be born AFTER the sweep extreme.
+        # The last 12 M15 also cover bars before the sweep: an old gap gave +2.
+        start = _utc_parse(since_dt)
+        pos = [i for i, c in enumerate(recent)
+               if start is not None and (_utc_parse(c.dt) or start) >= start]
+        if pos:
+            low = side == "LONG"
+            recent = recent[(min(pos, key=lambda i: recent[i].low) if low
+                             else max(pos, key=lambda i: recent[i].high)):]
     # Confirmed three-candle imbalance in the same delivery direction.
     for i in range(2,len(recent)):
         a,c=recent[i-2],recent[i]
@@ -269,7 +279,7 @@ def confirm_sweep(setup: SweepSetup, h1: list[Candle], h4: list[Candle], m15: li
         return None
     # delivery commit is deferred until Telegram acknowledgement
     source_points = 8 if "дня" in setup.source else 5
-    pd_array, pd_bonus = _pd_array_confluence(h1, m15, setup.side, av)
+    pd_array, pd_bonus = _pd_array_confluence(h1, m15, setup.side, av, setup.sweep_dt)
     # Small bounded bonuses: geometry can strengthen a valid setup but cannot create one.
     geometry_bonus=min(6, int(setup.sweep_depth_atr*3 + setup.reclaim_depth_atr*3 + setup.rejection_wick_pct*6))
     hierarchy_bonus=2 if setup.pool_hierarchy=="HTF" else 1 if setup.pool_hierarchy=="STRUCTURAL" else 0

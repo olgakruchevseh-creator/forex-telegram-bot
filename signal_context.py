@@ -119,6 +119,17 @@ def side_of(text: str) -> str:
 
 def source_name(text: str) -> str:
     upper = (text or "").upper()
+    if getattr(cfg, "STAGE104_SOURCE_NAME_HEADER_FIRST", True):
+        # Stage104: the card TITLE names the module.  Scanning the whole text
+        # first gave Breaker Block -> «Order Block» («Исходный Order Block»),
+        # Fib+SMC -> «Liquidity Sweep»/«Order Block» («SMC-подтверждение»),
+        # BPR -> «Imbalance/FVG»: foreign cooldown, journal and module weight.
+        head = [line.strip() for line in upper.splitlines()
+                if line.strip() and not line.strip().startswith("━")][:3]
+        for line in head:
+            for marker, name in _SOURCE_MARKERS:
+                if marker in line:
+                    return name
     for marker, name in _SOURCE_MARKERS:
         if marker in upper:
             return name

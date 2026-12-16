@@ -223,6 +223,28 @@ def _find_setup(symbol: str, d1: list[Candle], h4: list[Candle], h1: list[Candle
     return None
 
 
+def _late_fvg(s: Setup, h1: list[Candle]) -> None:
+    """Stage104: classical ICT FVG — displacement is candle 2 of 3.
+
+    At BOS only «displacement = candle 3» can be seen; the gap left by the next
+    closed H1 was never checked and the card said «нет обязательного FVG» (same
+    class as Silver Bullet, Stage61). Read once candle 3 is closed: no repaint.
+    """
+    if not getattr(cfg, "STAGE104_SMC6226_FVG_MIDDLE_DISPLACEMENT", True) or s.fvg_high > s.fvg_low:
+        return
+    k = next((i for i, b in enumerate(h1) if b.dt == s.displacement_dt), None)
+    if k is None or k < 1 or k + 1 >= len(h1):
+        return
+    first, third = h1[k-1], h1[k+1]
+    if s.side == "LONG" and third.low > first.high:
+        s.fvg_low, s.fvg_high = first.high, third.low
+    elif s.side == "SHORT" and third.high < first.low:
+        s.fvg_low, s.fvg_high = third.high, first.low
+    else:
+        return
+    s.quality = min(90, s.quality + 8)  # the same bonus as in _find_setup
+
+
 def _zone(side: str, lo: float, hi: float, av: float) -> tuple[float, float]:
     rng = hi - lo
     retr = float(getattr(cfg, "SMC_62_26_RETRACE", .618))
@@ -281,6 +303,7 @@ def _confirm(s: Setup, by_tf: dict, d1: list[Candle], h4: list[Candle], h1: list
     av = atr(h1,14)
     if av <= 0:
         return None
+    _late_fvg(s, h1)
     invalid = av * float(getattr(cfg,"SMC_62_26_INVALIDATION_ATR",.12))
     wanted = 1 if s.side == "LONG" else -1
     # Stage32: walk EVERY closed H1 since the last processed bar. The old code
@@ -483,6 +506,8 @@ def render_chart(event: dict, by_tf: dict):
         lo=min(c.open,c.close); height=max(abs(c.close-c.open),1e-9)
         ax.add_patch(plt.Rectangle((i-.3,lo),.6,height,fill=False,linewidth=1))
     ax.axhspan(event["zone_low"],event["zone_high"],alpha=.15)
+    if float(event.get("fvg_high") or 0) > float(event.get("fvg_low") or 0):
+        ax.axhspan(event["fvg_low"], event["fvg_high"], alpha=.18, color="gold", label="FVG")
     ax.axhline(event["sweep_level"],linestyle="--",linewidth=1,label="Liquidity")
     ax.axhline(event["mss_level"],linestyle=":",linewidth=1,label="MSS/BOS")
     ax.set_title(f"{event['symbol']} · Smart Money 62-26 · {event['side']} · H1")
