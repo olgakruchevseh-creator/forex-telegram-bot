@@ -45,7 +45,7 @@ M15, H1 = timedelta(minutes=15), timedelta(hours=1)
 SKIP_RU = {"stop_too_wide": "стоп шире лимита", "rr_too_small": "до цели меньше нужного",
            "senior_against": "D1 и H4 против", "news": "новости", "rollover": "ночной спред",
            "late": "найден поздно", "moved": "цена ушла до отправки", "observe": "наблюдение",
-           "already_open": "по паре уже есть сделка"}
+           "already_open": "по паре уже есть сделка", "weekend": "скоро закрытие недели"}
 DEAD_RU = {"NEW_EXTREME": "цена обновила экстремум снятия", "FVG_BROKEN": "зоны входа пробиты закрытием M15",
            "EXPIRED": "за отведённое время отката с реакцией не было", "RAN_AWAY": "цена ушла без отката"}
 
@@ -230,13 +230,31 @@ def _find_idm(since: list[Candle], poi_high: float, av: float) -> dict | None:
     return None
 
 
-def _walk(s: dict, m15: list[Candle], opens: list[datetime], spread: float) -> dict:
+def _m15_covers(start: datetime, i0: int, opens: list[datetime], h1_opens: list[datetime] | None) -> bool:
+    """Stage106: M15 есть с самого слома. Иначе путь цены неизвестен и судить о сетапе нельзя.
+
+    Раньше при начале окна M15 в понедельник (или сломе в пятницу) старый сетап проходили
+    с чужого места: бэктест падал, а в живом скане завершённый сетап получал новый исход."""
+    if not _c("STAGE106_ICT4_M15_COVERAGE", True):
+        return not (opens[i0] - start > H1 and not (start.weekday() == 4 or opens[i0].weekday() in (6, 0)))
+    if i0 < 15:                                         # нужна и история для ATR(M15)
+        return False
+    if opens[i0] - start <= H1:
+        return True
+    # Пауза больше часа: выходные/праздник — только если и свечей H1 в ней нет.
+    hours = h1_opens or []
+    k = bisect_left(hours, start)
+    return k >= len(hours) or hours[k] + H1 > opens[i0]
+
+
+def _walk(s: dict, m15: list[Candle], opens: list[datetime], spread: float,
+          h1_opens: list[datetime] | None = None) -> dict:
     """Путь цены по M15 после слома: откат в зону входа и реакция."""
     av, ext, start = s["atr"], s["extreme"], s["break_close"]
     i0 = bisect_left(opens, start)
     if i0 >= len(m15):
         return {"state": "WAIT" if opens and opens[-1] + M15 >= start else "NO_DATA", "poi": _poi(s, start, set()), "leg_high": s["leg_high"]}
-    if opens[i0] - start > timedelta(hours=1) and not (start.weekday() == 4 or opens[i0].weekday() in (6, 0)):
+    if not _m15_covers(start, i0, opens, h1_opens):
         return {"state": "NO_DATA"}
     top, dead, touched = s["leg_high"], set(), None
     limit = 4 * int(_c("ICT4_MAX_WAIT_H1", 24))
@@ -364,6 +382,7 @@ def evaluate(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle],
     spread = h4os.spread_price(symbol)
     first = max(20, len(h1) - recent_h1) if recent_h1 else 20
     opens = [_dt(b.dt) for b in m15]
+    h1_opens = [_dt(b.dt) for b in h1]
     out = []
     for w in (1, -1):
         zones = senior_zones(_flip(h4, w), "H4") + senior_zones(_flip(d1 or [], w), "D1")
@@ -371,7 +390,7 @@ def evaluate(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle],
             continue
         fm15 = _flip(m15, w)
         for s in find_structures(_flip(h1, w), zones, first):
-            r = _walk(s, fm15, opens, spread)
+            r = _walk(s, fm15, opens, spread, h1_opens)
             if r["state"] == "NO_DATA" or r.get("reason") == "NO_FVG":
                 continue
             e = _event(symbol, w, s, r)
@@ -382,6 +401,10 @@ def evaluate(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle],
                     e["rejects"].append("senior_against")
                 if moment.hour in tuple(_c("ICT4_SKIP_HOURS_UTC", (21, 22, 23))):
                     e["rejects"].append("rollover")
+                # Stage106: модуль сам закрывает сделку перед выходными — вход перед самым закрытием бессмыслен.
+                left = h4os.weekend_close_after(moment) - moment
+                if left < timedelta(hours=float(_c("ICT4_MIN_HOURS_TO_WEEKEND", 3))):
+                    e["rejects"].append("weekend")
                 if h4os._news_hit(symbol, events, moment):
                     e["rejects"].append("news")
             out.append(e)
@@ -423,6 +446,8 @@ def format_entry(e: dict) -> str:
               f"Тренд H4: {_word(e['h4_bias'])} · D1: {_word(e['d1_bias'])}"]
     if not e.get("news_checked", True):
         lines.append("Новости: календарь недоступен")
+    if e.get("wait_poi"):
+        lines.append(f"ℹ️ Зона сменилась: в карточке «ждём откат» была {fmt(s, e['wait_poi'][0])}–{fmt(s, e['wait_poi'][1])}")
     if e.get("opposite"):
         lines.append(f"⚠️ Открыта обратная сделка: {e['opposite']}")
     if _c("ICT4_TEST_LABEL", True):
@@ -574,18 +599,18 @@ def render_chart(e: dict, by_tf: dict) -> io.BytesIO:
         rb._candle(d, X(i), cw, b.open, b.high, b.low, b.close, Y)
     # снятие и слом
     rb._dashed(d, X(li), Y(e["level"]), X(xi) + step, rb.RED, 3, 10, 7)
-    d.text((X(xi) + step * 0.6, Y(e["extreme"]) + (6 if long_ else -34)), "Снятие", fill=rb.RED, font=fb)
+    d.text((X(xi) + step * 0.6, Y(e["extreme"]) + (6 if long_ else -34)), "Снятие", fill=rb.RED, font=fb, stroke_width=4, stroke_fill="#ffffff")
     if not e.get("box"):
         seg = bars[li:xi] or bars[:1]
         hi_i = li + (max(range(len(seg)), key=lambda j: seg[j].high) if long_ else min(range(len(seg)), key=lambda j: seg[j].low))
         rb._dashed(d, X(hi_i), Y(e["break_level"]), X(ki) + step, rb.INK, 2, 10, 7)
         mid = (X(hi_i) + X(ki)) / 2 - d.textlength("Слом", font=fb) / 2
-        d.text((mid, Y(e["break_level"]) + (-34 if long_ else 8)), "Слом", fill=rb.INK, font=fb)
+        d.text((mid, Y(e["break_level"]) + (-34 if long_ else 8)), "Слом", fill=rb.INK, font=fb, stroke_width=4, stroke_fill="#ffffff")
     if done:
         if e.get("idm"):
             mi = at(e["idm"]["dt"])
             rb._dashed(d, X(mi) - step, Y(e["idm"]["price"]), X(len(bars) - 1) + step, rb.RED, 2, 8, 6)
-            d.text((X(mi) + step * 0.2, Y(e["idm"]["price"]) + (5 if long_ else -32)), "IDM", fill=rb.RED, font=fb)
+            d.text((X(mi) + step * 0.2, Y(e["idm"]["price"]) + (5 if long_ else -32)), "IDM", fill=rb.RED, font=fb, stroke_width=4, stroke_fill="#ffffff")
         xe, ye = X(len(bars) - 1), Y(e["entry"])
         d.ellipse((xe - 8, ye - 8, xe + 8, ye + 8), fill=rb.RED, outline="#ffffff", width=2)
         deep = Y(e["stop"])
@@ -662,10 +687,20 @@ def _digest(text: str) -> str:
     return hashlib.sha256((text or "").encode()).hexdigest()[:20]
 
 
+def _final(by, tf: str, minutes: int) -> list[Candle]:
+    """Stage106: закрытые H4/D1 без свечи, закрывшейся уже ПОСЛЕ начала загрузки
+    (правило A8, как у M15 и H1): её high/low/close промежуточные, зона по ней сместится."""
+    bars = closed_candles(by.get(tf) or [], minutes)
+    started = getattr(by, "request_started_by_tf", {}).get(tf)
+    if started and _c("STAGE106_ICT4_FINAL_HTF", True):
+        while bars and bar_close_utc(_dt(bars[-1].dt), minutes).timestamp() > float(started):
+            bars = bars[:-1]
+    return bars
+
+
 def _series(by_tf) -> dict:
     by = by_tf or {}
-    return {"M15": h4os._final_m15(by), "H1": rb._h1(by), "H4": closed_candles(by.get("H4") or [], 240),
-            "D1": closed_candles(by.get("D1") or [], 1440)}
+    return {"M15": h4os._final_m15(by), "H1": rb._h1(by), "H4": _final(by, "H4", 240), "D1": _final(by, "D1", 1440)}
 
 
 def _opposite(symbol: str, side: str) -> str:
@@ -737,6 +772,9 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                 log.info("ICT4_%s key=%s model=%s entry=%s stop=%s", verdict.upper(), key, e["model"], e["entry"], e["stop"])
                 continue
             e["news_checked"] = bool(news_ok)
+            told = (watch.get(key) or {}).get("event") or {}
+            if told.get("poi") and told.get("poi_dt") != e.get("poi_dt"):
+                e["wait_poi"] = list(told["poi"])       # ждали один FVG, вход в другом
             try:
                 e["opposite"] = _opposite(symbol, e["side"])
             except Exception:
@@ -801,7 +839,7 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
     for key, item in (state.get("watch") or {}).items():
         if item.get("end"):
             e = item["event"]
-            out.append((f"{key}|END", f"{HEADER} · {e['symbol']} · ⌛ БЕЗ ВХОДА ({side_ru(e['side']).lower()})\n{item['end'].capitalize()}."))
+            out.append((f"{key}|END", f"{HEADER} · {e['symbol']} · ⌛ БЕЗ ВХОДА ({side_ru(e['side']).lower()})\n{item['end'][:1].upper() + item['end'][1:]}."))
     for key, item in (state.get("active") or {}).items():
         e = item["event"]
         bars = _series(market.get(e["symbol"]))["M15"]
@@ -861,11 +899,15 @@ def stats_text() -> str:
 
 
 # ───────────────────────────── бэктест ─────────────────────────────
-def backtest(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle] | None = None) -> list[dict]:
-    """Тот же evaluate(), что и вживую. D1 в этой выгрузке нет — зоны только H4."""
+BACKTEST_WANTS_D1 = True      # bot._h4_backtest_rows добавит D1 из живого кэша (без лишнего запроса)
+
+
+def backtest(symbol: str, m15: list[Candle], h1: list[Candle], h4: list[Candle] | None = None,
+             d1: list[Candle] | None = None) -> list[dict]:
+    """Тот же evaluate(), что и вживую, с зонами H4 и D1 и фильтром «D1 и H4 против»."""
     rows = []
-    for e in evaluate(symbol, m15, h1, h4 or []):
-        row = {"symbol": symbol, "t0": e["break_close_utc"], "reason": e["reason"] or e["state"],
+    for e in evaluate(symbol, m15, h1, h4 or [], d1 or []):
+        row = {"symbol": symbol, "d1": bool(d1), "t0": e["break_close_utc"], "reason": e["reason"] or e["state"],
                "event": e if e["state"] == "ENTRY" else None}
         if row["event"]:
             row["outcome"] = _simulate(e, m15)
@@ -886,7 +928,8 @@ def backtest_report(rows: list[dict]) -> str:
     lines += ["", "Все входы без фильтров: " + h4os._summary(trig), "", "По парам:"]
     for p in sorted({r["symbol"] for r in rows}):
         lines.append(f"  {p}: " + h4os._summary([r for r in good if r["symbol"] == p]))
-    lines += ["", "Внутри одной M15 считается худший исход. Зоны D1, новости и правило «одна сделка на пару» здесь не учтены. "
+    gone = "" if all(r.get("d1") for r in rows) else "зоны D1 и фильтр «D1 и H4 против» (D1 нет в кэше), "
+    lines += ["", f"Внутри одной M15 считается худший исход. Здесь не учтены: {gone}новости и правило «одна сделка на пару». "
               "Меньше 30 сделок на модель — выводов делать нельзя."]
     return "\n".join(lines)
 

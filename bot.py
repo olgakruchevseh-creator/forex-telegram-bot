@@ -2122,12 +2122,15 @@ def _h4_backtest_series() -> dict[str, dict[str, list[Candle]]]:
 def _h4_backtest_rows(module) -> tuple[str, bytes]:
     """Run one H4-open module (same code as live) over the deep history."""
     rows = []
+    # Stage106: D1 берётся из живого кэша — вендор лишний раз не запрашивается.
+    cached = _cached_market_snapshot() if getattr(module, "BACKTEST_WANTS_D1", False) else None
     for symbol, by in _h4_backtest_series().items():
         m15 = closed_candles(by.get("M15") or [], 15)
         if len(m15) < 200:
             continue
+        extra = [] if cached is None else [closed_candles((cached.get(symbol) or {}).get("D1") or [], 1440)]
         rows += module.backtest(symbol, m15, closed_candles(by.get("H1") or [], 60),
-                                closed_candles(by.get("H4") or [], 240))
+                                closed_candles(by.get("H4") or [], 240), *extra)
     return module.backtest_report(rows), module.backtest_csv(rows)
 
 
