@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 import requests
 from dotenv import load_dotenv
 from telegram import Update, InputMediaPhoto
-from telegram.ext import Application, CommandHandler, ContextTypes
+from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 import config as cfg
 import market_hours
@@ -1037,6 +1037,35 @@ async def cmd_h1_blocks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         doc.name = f"h1_blocks_{days}d_{stamp}.csv"
         await update.message.reply_document(document=doc, filename=doc.name,
                                             caption=f"{count} строк · {days} дн.")
+
+
+async def cmd_audit_export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Stage108: /audit_export [дни] — журналы одним zip для разбора порогов."""
+    args = list(getattr(context, "args", None) or [])
+    try:
+        days = max(1, min(60, int(args[0]))) if args else 14
+    except ValueError:
+        await update.message.reply_text("Формат: /audit_export или /audit_export 30 (дней, 1–60).")
+        return
+    await update.message.reply_text(f"Собираю журналы за {days} дн., это займёт до пары минут…")
+    import io as _io
+    import audit_export
+    try:
+        text, payload = await asyncio.to_thread(audit_export.build, days)
+        await update.message.reply_text(text[:3900])
+        name = f"audit_export_{days}d_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}.zip"
+        doc = _io.BytesIO(payload)
+        doc.name = name
+        await update.message.reply_document(document=doc, filename=name, caption="Перешли этот файл для аудита")
+    except Exception:
+        log.exception("AUDIT_EXPORT_FAILED")
+        await update.message.reply_text("Выгрузка не получилась — подробности в логах Railway (AUDIT_EXPORT_FAILED).")
+
+
+async def cmd_unknown(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Stage108: на незнакомую команду бот молчал."""
+    if getattr(update, "message", None) is not None:
+        await update.message.reply_text("Такой команды в этой версии бота нет. Проверь написание или обнови бота.")
 
 
 async def cmd_module_replay(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -4575,6 +4604,8 @@ def main() -> None:
     app.add_handler(CommandHandler("ict4_backtest", _owner_handler(cmd_ict4_backtest)))
     app.add_handler(CommandHandler("rb", _owner_handler(cmd_rb)))
     app.add_handler(CommandHandler("rb_stats", _owner_handler(cmd_rb_stats)))
+    app.add_handler(CommandHandler("audit_export", _owner_handler(cmd_audit_export)))
+    app.add_handler(MessageHandler(filters.COMMAND, _owner_handler(cmd_unknown)))     # последним
     app.job_queue.run_repeating(scan_job, interval=cfg.SCAN_EVERY_MINUTES * 60, first=20)
     app.job_queue.run_repeating(briefing_job, interval=cfg.SCAN_EVERY_MINUTES * 60, first=45)
     log.info("Бот запущен.")

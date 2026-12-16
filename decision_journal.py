@@ -465,6 +465,7 @@ def _base(text,market,strength,status,reason='',allies=None,ctx=None,master=None
   'master_snapshot':_master_snapshot(master),
   'observed_h1_dt':obs.get('dt') or '','h1_close_price':obs.get('close'),
   'quality':quality,
+  **_pattern_fields(text),
   **({'raw_quality':raw_quality} if raw_quality is not None else {}),
   'quality_label':quality_label,'probability':probability,'probability_label':probability_label,'timeframe':_tf(text),'confirmation_tf':('H1' if (ctx or {}).get('h1_release_close_utc') else _confirmation_tf(text)),'session':_session(local_now),
   'source_tf_contract':inferred_tf,'source_event_close_utc':inferred_close_utc,
@@ -484,6 +485,12 @@ def _base(text,market,strength,status,reason='',allies=None,ctx=None,master=None
   **({'parameter_snapshot_ref':numerical_parameter_registry.snapshot_ref()} if getattr(cfg,'NUMERICAL_CALIBRATION_ENABLED',True) and getattr(cfg,'STAGE54_PARAMETER_SNAPSHOT_BY_ID',True) else
      {'parameter_snapshot':numerical_parameter_registry.snapshot() if getattr(cfg,'NUMERICAL_CALIBRATION_ENABLED',True) else {}}),
   'strength_snapshot':{k:strength.get(k) for k in pair.split('/') if k in (strength or {})} if pair else {}}
+def _pattern_fields(text):
+ """Stage108: имя фигуры и касание TR1 — для разбора гармоник по журналу."""
+ m=re.search(r'(?m)^Паттерн:\s*(.+)$',text or '')
+ if not m: return {}
+ name=m.group(1).strip()
+ return {'pattern_name':name,**({'harmonic_t1_touched':'вход поздний по Карни' in text} if name.startswith('Гармонический') else {})}
 def significance_observation_context(significance):
  """Preserve final-gate provenance without changing decisions or log payload size.
 
