@@ -33,7 +33,9 @@ def test_m5_m15_only_families_do_not_count():
     assert v["tier"] == 3 and v["tier_ltf_only_families"] == ["session_setup"]
 
 
-def test_tier_score_floors():
+def test_tier_score_floors(monkeypatch):
+    # Stage109 снизил пороги в config; здесь проверяется сама арифметика на прежних числах.
+    monkeypatch.setattr(cfg, "KILLER_TIER3_SCORE_MIN", 64); monkeypatch.setattr(cfg, "KILLER_TIER4_SCORE_MIN", 74)
     fams = {"structure", "liquidity", "imbalance"}
     tfs = {f: {"H1"} for f in fams}
     assert k._tier_verdict(fams, tfs, dict(RESULT, score=63), {}, LONG)["tier"] is None

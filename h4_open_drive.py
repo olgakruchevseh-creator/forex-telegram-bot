@@ -43,7 +43,7 @@ from pathlib import Path
 import config as cfg
 from analysis import Candle, atr, closed_candles
 from h4_open_sweep import (AMSTERDAM, REASON_RU, RESULT_RU, _bias, _bias_word, _dt, _final_m15,
-                           _opposite_open, close_note, with_costs, _h1_upto, _local, _news_hit, _prev_h4, _sessions, _summary, fmt,
+                           _entry_block, close_note, with_costs, _h1_upto, _local, _news_hit, _prev_h4, _sessions, _summary, fmt,
                            pip_size, session_opens_between, side_ru, simulate, spread_price, targets, price_moved,
                            why_no_entry, hours_label)
 
@@ -630,9 +630,10 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                 sent[skey] = "moved"
                 log.info("H4OD_MOVED key=%s run_r=%.2f retry=1", skey, run)
                 continue
-            if _opposite_open(e, market, now):
+            why = _entry_block(e, market, now, retry=True)
+            if why:
                 pending.pop(digest, None)
-                sent[skey] = "skip:open_opposite"
+                sent[skey] = "skip:" + why
                 continue
         text = format_entry(e) if kind == "entry" else format_wait(e)
         msgs.append(text)
@@ -717,10 +718,10 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                     sent[ekey] = "moved"
                     log.info("H4OD_MOVED key=%s run_r=%.2f", key, run)
                     continue
-                other = _opposite_open(e, market, now)
-                if other:
-                    sent[ekey] = "skip:open_opposite"
-                    log.info("H4OD_SKIP key=%s side=%s reason=open_opposite module=%s", key, e["side"], other)
+                why = _entry_block(e, market, now, pending)
+                if why:
+                    sent[ekey] = "skip:" + why
+                    log.info("H4OD_SKIP key=%s side=%s reason=%s", key, e["side"], why)
                     continue
                 e["news_checked"] = bool(news_ok)
                 if not send_mode:

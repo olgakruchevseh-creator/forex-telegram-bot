@@ -1845,8 +1845,8 @@ STAGE38_KILLER_SHADOW_NEXT_GATES = True      # кандидат без 1 сем�
 # M15/M5 показываются, но не решают. False = как до этапа 39.
 KILLER_TIERS_ENABLED = True
 KILLER_TIER_MIN_FAMILIES = 3        # 3 = KILLER-3 и KILLER-4; 4 = только KILLER-4
-KILLER_TIER4_SCORE_MIN = 74         # ≈ 84 минус вес одного семейства
-KILLER_TIER3_SCORE_MIN = 64         # ≈ 84 минус вес двух семейств
+KILLER_TIER4_SCORE_MIN = 50         # Stage109: было 74 (см. README_STAGE109)
+KILLER_TIER3_SCORE_MIN = 40         # Stage109: было 64 — его проходили 2 кандидата из 31
 KILLER_TIER_MAX_PER_H1 = 3          # не больше 3 наблюдений за час по всем парам
 KILLER_TIER_COOLDOWN_H1 = 4         # та же пара+сторона не чаще раза в 4 H1 (кроме роста 3 -> 4)
 
@@ -2459,3 +2459,15 @@ STAGE107_SETUP_MEMORY_OWN_SOURCE = True  # KILLER: своя история ис�
 SETUP_MEMORY_OWN_MIN_SAMPLES = 20
 HMM_CALIBRATION_TAIL_ROWS = 14000
 STAGE107_HMM_ONE_CALIBRATION = True
+
+# ── Stage109 · разбор выгрузки /audit_export · 17.12.2026 (False = как раньше) ──────
+STAGE109_PATTERN_MIN_STOP = True       # Паттерны: уровень отмены не ближе минимума ниже; плохой RR после этого = отказ
+PATTERN_MIN_STOP_ATR = 0.5             # ... в ATR(H1)
+PATTERN_MIN_STOP_SPREADS = 3.0         # ... и не меньше трёх спредов пары (H4OS_SPREAD_PIPS)
+STAGE109_JOURNAL_SHARED_PARSER = True  # журнал сделок узнаёт карточки Levels «ПРОБОЙ», ATS и Silver Bullet
+STAGE109_USD_LIMIT = True              # Sweep, Drive, блок отказа, ICT: одно движение доллара = одна сделка
+USD_LIMIT_WINDOW_HOURS = 4             # ... за столько часов
+USD_LIMIT_IN_WINDOW = 1                # ... не больше стольких открытых входов в одну сторону доллара
+USD_LIMIT_OPEN = 2                     # ... и не больше стольких открытых вообще
+STAGE109_SWEEP_SHADOW = True           # H4 Open Sweep: журнал исходов отсеянных разворотов (только статистика)
+STAGE109_PIVOT_PULLBACK_TEXT = True    # брифинг: Next Pivot против тренда пишется как откат, а не ЛОНГ/ШОРТ

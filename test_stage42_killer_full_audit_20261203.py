@@ -44,7 +44,9 @@ def test_precision_zone_from_m15_card_is_m15():
     assert k._precision_tf(ctx, [card_h1], "LONG") == "H1"
 
 
-def test_tier_score_drops_m15_m5_votes():
+def test_tier_score_drops_m15_m5_votes(monkeypatch):
+    # Stage109 снизил пороги в config; здесь проверяется сама арифметика на прежних числах.
+    monkeypatch.setattr(cfg, "KILLER_TIER3_SCORE_MIN", 64); monkeypatch.setattr(cfg, "KILLER_TIER4_SCORE_MIN", 74)
     fams = {"structure", "liquidity", "imbalance"}
     tfs = {f: {"H1"} for f in fams}
     v = k._tier_verdict(fams, tfs, dict(RESULT, score=66), {}, LONG)

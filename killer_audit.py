@@ -217,6 +217,7 @@ def record_attempt(pair, side, meta, by_tf, strength, texts, events, now_utc, *,
                "shadow_next_score": _finite(meta.get("shadow_next_score")),
                # Stage39: KILLER-3/4 observation tier (H1+ facts, H1 and H4 aligned).
                "tier": meta.get("tier"), "tier_reason": meta.get("tier_reason"),
+               "tier_score": _finite(meta.get("tier_score")),
                "tier_htf_families": meta.get("tier_htf_families"),
                "families": family_names,
                "card_families": sorted(card_families),

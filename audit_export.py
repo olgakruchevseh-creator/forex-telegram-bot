@@ -6,6 +6,7 @@
   воронка.csv    — сколько событий нашёл каждый модуль и где они остановились
   входы_m15.csv  — чем закончились наблюдения за входом M15
   сделки.csv     — отправленные сигналы всех модулей с итогом
+  sweep_отсев.csv — развороты H4 Open Sweep, которые остановил фильтр, и чем они закончились бы
   состояние/     — журналы H4 Open, блока отказа и 4 моделей ICT
   сводка.txt     — коротко то же самое
 """
@@ -101,7 +102,8 @@ def _killer(r: dict) -> dict:
     return {"id": r.get("id"), "utc": r.get("recorded_utc"), "pair": r.get("pair"), "side": r.get("side"),
             "status": r.get("status"), "reason": r.get("reason"), "score": r.get("score"), "tier": r.get("tier"),
             "families_n": r.get("family_count"), "families": "+".join(map(str, r.get("families") or [])),
-            "next_gate": r.get("shadow_next_gate")}
+            "next_gate": r.get("shadow_next_gate"), "tier_reason": r.get("tier_reason"),
+            "tier_score": r.get("tier_score")}
 
 
 def build(days: int = 14, now: datetime | None = None) -> tuple[str, bytes]:
@@ -126,12 +128,14 @@ def build(days: int = 14, now: datetime | None = None) -> tuple[str, bytes]:
     cards = [{k: v for k, v in r.items() if not isinstance(v, dict)}
              for r in (_json("signal_journal_state.json").get("records") or {}).values()
              if (t := _when(r.get("entry_dt"))) and t >= since]
-    text = _summary(days, decisions, killer, funnel, m15, cards)
+    sweep_state = _json("h4_open_sweep_state.json")
+    sweep = [r for r in sweep_state.get("shadow_results") or [] if (t := _when(r.get("t0"))) and t >= since]
+    text = _summary(days, decisions, killer, funnel, m15, cards, sweep)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("сводка.txt", text)
         for name, rows in (("решения", decisions), ("killer", killer), ("воронка", funnel), ("входы_m15", m15),
-                           ("сделки", cards)):
+                           ("сделки", cards), ("sweep_отсев", sweep)):
             z.writestr(name + ".csv", _csv(rows))
         for name in MODULE_STATES:
             if (_root() / name).is_file():
@@ -139,7 +143,7 @@ def build(days: int = 14, now: datetime | None = None) -> tuple[str, bytes]:
     return text, buf.getvalue()
 
 
-def _summary(days, decisions, killer, funnel, m15, cards) -> str:
+def _summary(days, decisions, killer, funnel, m15, cards, sweep=()) -> str:
     lines = [f"📦 ВЫГРУЗКА ДЛЯ АУДИТА · {days} дн."]
     first = min((x["utc"] for x in decisions + killer if x.get("utc")), default="")
     if first:
@@ -156,4 +160,8 @@ def _summary(days, decisions, killer, funnel, m15, cards) -> str:
     lines.append(f"Гармоники с названием в журнале: {len(harm)}")
     lines.append("Входы M15: " + (", ".join(f"{k} {v}" for k, v in Counter(r.get("outcome") for r in m15).most_common())
                                   or "записей нет"))
+    if sweep:
+        import h4_open_sweep
+        lines += ["H4 Open Sweep, чем закончились бы отсеянные (за вычетом спреда):",
+                  *h4_open_sweep.shadow_lines({"shadow_results": sweep})]
     return "\n".join(lines)

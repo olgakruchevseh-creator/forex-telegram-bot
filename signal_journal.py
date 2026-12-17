@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 import config as cfg
 import market_state
+import signal_contract
 from analysis import Candle, atr, closed_candles
 
 log = logging.getLogger("fxbot.signal_journal")
@@ -43,11 +44,23 @@ def _h1(by_tf: dict) -> list[Candle]:
 
 
 def _pair(text: str) -> str:
+    if getattr(cfg, "STAGE109_JOURNAL_SHARED_PARSER", True):
+        # Stage109: тот же разбор карточки, что у всех гейтов отправки.
+        found = signal_contract.pair_of(text)
+        if found:
+            return found
     match = re.search(r"(?:Пара:\s*|(?:LONG|SHORT)\s+)([A-Z]{3}/[A-Z]{3})", text or "")
     return match.group(1) if match else ""
 
 
 def _side(text: str) -> str:
+    if getattr(cfg, "STAGE109_JOURNAL_SHARED_PARSER", True):
+        # Stage109: «Направление пробоя» (Levels), «Направление разворота» (ATS) и
+        # «⚡ РЕШЕНИЕ: LONG · пара» (Silver Bullet) журнал раньше не узнавал —
+        # отправленный сигнал молча не записывался.
+        found = signal_contract.side_of(text)
+        if found:
+            return found
     match = re.search(r"Направление(?: реакции)?:\s*(LONG|SHORT)\b", text or "")
     if not match:
         match = re.search(r"(?:^|\n)[🟢🔴]?\s*(LONG|SHORT)\s+[A-Z]{3}/[A-Z]{3}", text or "")
@@ -55,7 +68,8 @@ def _side(text: str) -> str:
 
 
 def _number(text: str, label: str) -> int | None:
-    match = re.search(rf"{re.escape(label)}:\s*(\d+)(?:/100|%)", text or "")
+    # Stage109: у Levels строка «Качество пробоя: 83/100» / «Качество реакции: …».
+    match = re.search(rf"{re.escape(label)}(?:\s+(?:пробоя|реакции|разворота))?:\s*(\d+)(?:/100|%)", text or "")
     return int(match.group(1)) if match else None
 
 
@@ -223,6 +237,8 @@ def record_sent(text: str, market: dict, closed_h1_dt: str, *, source_text: str 
     symbol, side = _pair(text), _side(text)
     bars = _h1(market.get(symbol) or {}) if symbol else []
     if not symbol or not side or not bars:
+        log.warning("SIGNAL_JOURNAL_NOT_RECORDED pair=%s side=%s h1=%s title=%s", symbol or "-", side or "-",
+                    len(bars), next((x for x in (text or "").splitlines() if x.strip(" ━")), "")[:60])
         return False
     current = bars[-1]
     entry_dt = closed_h1_dt or current.dt

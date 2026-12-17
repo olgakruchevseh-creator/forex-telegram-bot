@@ -1006,7 +1006,8 @@ def _m15(by_tf: dict) -> list[Candle]:
         return closed_candles((by_tf or {}).get("M15") or [], 15)
 
 
-def _not_tradable(s: dict, e: dict, m15: list[Candle], market: dict, now: datetime) -> str:
+def _not_tradable(s: dict, e: dict, m15: list[Candle], market: dict, now: datetime,
+                  queued: list[dict] | None = None) -> str:
     """Stage107: почему уже подтверждённый вход нельзя отправлять ('' — можно).
 
     Тот же контроль, что у H4 Open (Stage96): за минуты до отправки цена могла
@@ -1027,7 +1028,23 @@ def _not_tradable(s: dict, e: dict, m15: list[Candle], market: dict, now: dateti
             return "цена уже ушла к цели"
     import entry_modules
     other = entry_modules.opposite(s["symbol"], s["side"], market, now)
-    return f"открыта встречная сделка модуля «{other}»" if other else ""
+    if other:
+        return f"открыта встречная сделка модуля «{other}»"
+    usd = entry_modules.usd_limit(s["symbol"], s["side"], market, now, queued)
+    return f"уже есть сделка на то же движение доллара ({usd})" if usd else ""
+
+
+def _queued_entries(state: dict, key: str) -> list[dict]:
+    """Входы этого модуля, выданные в этом скане раньше и ещё не доставленные."""
+    out = []
+    for item in (state.get("pending") or {}).values():
+        row = (state.get("setups") or {}).get(item.get("key")) or {}
+        if item.get("kind") == "ENTRY" and item.get("key") != key and "ENTRY" not in (row.get("sent") or {}):
+            s, e = row.get("setup") or {}, row.get("entry") or {}
+            if e.get("ok") and s.get("symbol"):
+                out.append({"module": "rejection_block_d1", "symbol": s["symbol"], "side": s["side"],
+                            "key": item["key"], "opened": e.get("close_utc")})
+    return out
 
 
 def process_market(market: dict, events=None, now: datetime | None = None, *, news_ok: bool = True) -> list[str]:
@@ -1083,7 +1100,7 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
             if st["status"] == "ENTRY":
                 sent.setdefault("AT_BLOCK", "skipped")
                 if "ENTRY" not in sent and st["entry"].get("ok") and not observe:
-                    stop_why = _not_tradable(s, st["entry"], _m15(by), market, now)
+                    stop_why = _not_tradable(s, st["entry"], _m15(by), market, now, _queued_entries(state, s["key"]))
                     if stop_why:
                         sent["ENTRY"], row["late_why"] = "late", stop_why
                         log.info("RB_ENTRY_SKIPPED key=%s reason=%s", s["key"], stop_why)

@@ -579,7 +579,7 @@ def _tier_verdict(families, fam_tf, result, by_tf, direction, news_fwd=None):
   out["tier_reason"]=f"htf_families_{n}"; return out
  if not (int(views.get("H1") or 0)==direction and int(views.get("H4") or 0)==direction):
   out["tier_reason"]="h1_h4_not_aligned"; return out
- need=int(getattr(cfg,"KILLER_TIER4_SCORE_MIN",74) if n>=4 else getattr(cfg,"KILLER_TIER3_SCORE_MIN",64))
+ need=int(getattr(cfg,"KILLER_TIER4_SCORE_MIN",50) if n>=4 else getattr(cfg,"KILLER_TIER3_SCORE_MIN",40))
  score=int(result.get("score") or 0)
  # Stage41: an uncounted M15/M5-only family must not lift the tier score.
  if getattr(cfg,"STAGE41_TIER_SCORE_HTF_ONLY",True):

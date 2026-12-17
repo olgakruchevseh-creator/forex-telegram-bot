@@ -46,7 +46,8 @@ SKIP_RU = {"stop_too_wide": "стоп шире лимита", "rr_too_small": "�
            "senior_against": "D1 и H4 против", "news": "новости", "rollover": "ночной спред",
            "late": "найден поздно", "moved": "цена ушла до отправки", "observe": "наблюдение",
            "already_open": "по паре уже есть сделка", "weekend": "скоро закрытие рынка",
-           "open_opposite": "против открытой сделки другого модуля", "zone_used": "зона уже отработана"}
+           "open_opposite": "против открытой сделки другого модуля",
+           "usd_limit": "уже есть сделка на то же движение доллара", "zone_used": "зона уже отработана"}
 DEAD_RU = {"NEW_EXTREME": "цена обновила экстремум снятия", "FVG_BROKEN": "зоны входа пробиты закрытием M15",
            "EXPIRED": "за отведённое время отката с реакцией не было", "RAN_AWAY": "цена ушла без отката"}
 
@@ -757,8 +758,8 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
             moved = h4os.price_moved(e, bars, max_run)[0]
             if moved or now - anchor > ttl:
                 pending.pop(digest); sent[e["key"]] = "moved" if moved else "late"
-            elif h4os._opposite_open(e, market, now):
-                pending.pop(digest); sent[e["key"]] = "skip:open_opposite"
+            elif why := h4os._entry_block(e, market, now, retry=True):
+                pending.pop(digest); sent[e["key"]] = "skip:" + why
         elif now - anchor > wait_ttl or live.get(e["key"], {}).get("state") != "WAIT":
             pending.pop(digest)
             if now - anchor > wait_ttl:
@@ -781,8 +782,8 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                 verdict = "skip:" + e["rejects"][0]
             elif symbol in busy:
                 verdict = "skip:already_open"
-            elif h4os._opposite_open(e, market, now):
-                verdict = "skip:open_opposite"
+            elif why := h4os._entry_block(e, market, now, pending):
+                verdict = "skip:" + why
             elif not send:
                 verdict = "observe"
             if verdict:

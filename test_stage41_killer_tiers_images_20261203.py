@@ -72,6 +72,8 @@ def test_full_killer_unchanged_when_all_gates_pass(monkeypatch):
 
 
 def test_ltf_only_family_does_not_lift_tier_score(monkeypatch):
+    # Stage109 снизил пороги в config; здесь проверяется сама арифметика на прежних числах.
+    monkeypatch.setattr(cfg, "KILLER_TIER3_SCORE_MIN", 64); monkeypatch.setattr(cfg, "KILLER_TIER4_SCORE_MIN", 74)
     fams = {"structure", "liquidity", "imbalance", "session_setup"}
     tfs = {"structure": {"H4"}, "liquidity": {"H1"}, "imbalance": {"H1"}, "session_setup": {"M5"}}
     v = k._tier_verdict(fams, tfs, dict(RESULT, score=70), {}, LONG)

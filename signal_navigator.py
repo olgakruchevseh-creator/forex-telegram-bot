@@ -1493,6 +1493,13 @@ def validate_final_trade_route(source_text: str, market: dict, companion) -> dic
             minimum = float(getattr(cfg, "FINAL_MIN_RR_TR1", 1.0))
             reason = ("final_beyond_invalidation" if rr["beyond"] else
                       ("final_rr_too_low" if rr["rr"] < minimum else ""))
+            if not reason and getattr(cfg, "STAGE109_PATTERN_MIN_STOP", True) and "ПАТТЕРН ПОДТВЕРЖДЁН" in source_text:
+                # Stage109: карточка ждала следующую H1 и цена подошла к уровню отмены
+                # вплотную — огромный RR при стопе меньше шума не сделка.
+                import patterns as _patterns
+                floor = _patterns.min_stop_distance(pair, market.get(pair) or {})
+                if rr["risk"] < 0.8 * floor:
+                    reason = "final_stop_too_close"
             if reason:
                 log.info("FINAL_RR_%s pair=%s side=%s rr=%.2f risk=%.1f reward=%.1f mode=%s",
                          "BLOCK" if rr_mode == "enforce" else "OBSERVE", pair, side, rr["rr"],

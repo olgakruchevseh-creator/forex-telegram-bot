@@ -860,13 +860,13 @@ def price_moved(e: dict, m15: list[Candle], max_run_r: float) -> tuple[bool, flo
     return ((worst - e["stop"]) * w <= 0 or run > max_run_r), run
 
 
-def _opposite_open(e: dict, market: dict, now: datetime) -> str:
-    """Stage107: встречная открытая сделка любого из четырёх модулей (любая свеча)."""
+def _entry_block(e: dict, market: dict, now: datetime, pending: dict | None = None, *, retry: bool = False) -> str:
+    """Stage107/109: встречная открытая сделка или вторая ставка на то же движение доллара."""
     try:
         import entry_modules
-        return entry_modules.opposite(e["symbol"], e["side"], market, now)
+        return entry_modules.entry_block(e, market, now, pending, retry=retry)
     except Exception:
-        log.exception("OPPOSITE_CHECK_FAILED")
+        log.exception("ENTRY_BLOCK_CHECK_FAILED")
         return ""
 
 
@@ -898,9 +898,10 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                 sent[skey] = "moved"
                 log.info("H4OS_MOVED key=%s run_r=%.2f retry=1", skey, run)
                 continue
-            if _opposite_open(e, market, now):
+            why = _entry_block(e, market, now, retry=True)
+            if why:
                 pending.pop(digest, None)
-                sent[skey] = "skip:open_opposite"
+                sent[skey] = "skip:" + why
                 continue
         text = format_message(e) if kind == "entry" else format_wait(e)
         msgs.append(text)
@@ -995,10 +996,10 @@ def process_market(market: dict, events=None, now: datetime | None = None, *, ne
                     sent[key] = "skip:drive_open_opposite"
                     log.info("H4OS_SKIP key=%s side=%s reason=drive_open_opposite", key, e["side"])
                     continue
-                other = _opposite_open(e, market, now)
-                if other:
-                    sent[key] = "skip:open_opposite"
-                    log.info("H4OS_SKIP key=%s side=%s reason=open_opposite module=%s", key, e["side"], other)
+                why = _entry_block(e, market, now, pending)
+                if why:
+                    sent[key] = "skip:" + why
+                    log.info("H4OS_SKIP key=%s side=%s reason=%s", key, e["side"], why)
                     continue
                 e["news_checked"] = bool(news_ok)
                 mode = str(_c("H4_OPEN_SWEEP_MODE", "send")).lower()
@@ -1074,7 +1075,8 @@ REASON_RU = {"stop_too_wide": "стоп шире лимита", "h1_not_aligned"
              "h1_against": "H1 против", "h4_against": "H4 против", "news": "новости",
              "drive_open_opposite": "против открытой сделки Drive",
              "sweep_open_opposite": "против открытой сделки Sweep",
-             "open_opposite": "против открытой сделки другого модуля"}
+             "open_opposite": "против открытой сделки другого модуля",
+             "usd_limit": "уже есть сделка на то же движение доллара"}
 RESULT_RU = {"SL": "стоп", "TP1_BE": "TP1 + безубыток", "TP2": "TP2", "TIMEOUT": "по времени"}
 
 
@@ -1120,6 +1122,10 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
     now = now or datetime.now(timezone.utc)
     state = _load(); active = state.setdefault("active", {}); out = []
     out += _watch_followups(state, market, now)
+    try:
+        _shadow_update(state, market, now)
+    except Exception:
+        log.exception("H4OS_SHADOW_FAILED")
     if not _c("H4OS_FOLLOWUPS", True):
         _save(state)
         return out
@@ -1147,6 +1153,61 @@ def followups(market: dict, now: datetime | None = None) -> list[tuple[str, str]
                              f"{_RESULT_TEXT[ev]}{r}\nВход {fmt(s, e['entry'])} · свеча H4 {_local(e['t0'])}"))
     _save(state)
     return out
+
+
+def _shadow_update(state: dict, market: dict, now: datetime) -> None:
+    """Stage109: чем закончились бы развороты, которые остановил фильтр.
+
+    Только журнал: ни карточек, ни влияния на входы. Итог считает тот же
+    simulate() и с тем же спредом, что у отправленных сделок."""
+    if not _c("STAGE109_SWEEP_SHADOW", True):
+        return
+    sent, open_ = state.get("sent", {}), state.setdefault("shadow", {})
+    done = state.setdefault("shadow_results", [])
+    known = {r["key"] for r in done} | set(open_)
+    for symbol in _c("H4OS_PAIRS", None) or cfg.PAIRS:
+        by = market.get(symbol) or {}
+        m15 = _final_m15(by)
+        if not m15:
+            continue
+        h1 = closed_candles(by.get("H1") or [], 60)
+        h4 = closed_candles(by.get("H4") or [], 240)
+        for t0 in session_opens_between(_dt(m15[0].dt) + timedelta(hours=4), now):
+            key = f"{symbol}|{t0.isoformat()}"
+            why = str(sent.get(key, ""))
+            if key in known or not why.startswith("skip:"):
+                continue
+            e, _ = evaluate_window(symbol, m15, h1, h4, t0, None, apply_filters=False)
+            if e is not None:
+                open_[key] = {"why": why[5:], "event": {k: e[k] for k in (
+                    "key", "symbol", "side", "t0", "session", "entry", "stop", "tp1", "tp2", "risk", "risk_atr",
+                    "sweep_depth_atr", "rejects", "trigger_close_utc")}}
+        for key, item in list(open_.items()):
+            e = item["event"]
+            if e["symbol"] != symbol:
+                continue
+            start = _dt(e["trigger_close_utc"])
+            if start < _dt(m15[0].dt):
+                open_.pop(key)  # свечи сделки уже ушли из загрузки — итог не выдумываем
+                continue
+            o = with_costs(e, simulate(e, m15))
+            if o["result"] != "OPEN":
+                open_.pop(key)
+                done.append({"key": key, "symbol": symbol, "side": e["side"], "t0": e["t0"], "session": e["session"],
+                             "why": item["why"], "rejects": "+".join(e["rejects"]), "risk_atr": round(e["risk_atr"], 2),
+                             "sweep_depth_atr": round(e["sweep_depth_atr"], 2), "result": o["result"], "r": o["r"],
+                             "closed": o["closed_dt"]})
+    state["shadow_results"] = done[-600:]
+
+
+def shadow_lines(state: dict) -> list[str]:
+    """Строки для /h4sweep и выгрузки: итог отсеянных по причине."""
+    by: dict[str, list[float]] = {}
+    for r in state.get("shadow_results") or []:
+        if isinstance(r.get("r"), (int, float)):
+            by.setdefault(r["why"], []).append(r["r"])
+    return [f"  {REASON_RU.get(k, k)}: {len(v)} · в плюс {sum(x > 0 for x in v)} · было бы {sum(v):+.1f}R"
+            for k, v in sorted(by.items(), key=lambda kv: -len(kv[1]))]
 
 
 def _watch_followups(state: dict, market: dict, now: datetime) -> list[tuple[str, str]]:
@@ -1251,4 +1312,7 @@ def stats_text() -> str:
         for v in skipped:
             by[v[5:]] = by.get(v[5:], 0) + 1
         lines.append("Сетапы, отсеянные фильтрами: " + ", ".join(f"{REASON_RU.get(k, k)} {v}" for k, v in by.items()))
+    shadow = shadow_lines(state)
+    if shadow:
+        lines += ["Чем закончились бы отсеянные (за вычетом спреда):", *shadow]
     return "\n".join(lines)

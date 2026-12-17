@@ -749,6 +749,17 @@ def qm_line_text(symbol: str, info: dict, short: bool = False) -> str:
             f"{_fmt_level_price(symbol, info['zone_high'])} · отмена за {_fmt_level_price(symbol, info['extreme'])}")
 
 
+def _trend_side(trend: dict | None) -> str:
+    """Сторона тренда карточки: H4 и ещё хотя бы один из D1/H1 смотрят туда же."""
+    try:
+        d1, h4, h1 = (int((trend or {}).get(k) or 0) for k in ("d1", "h4", "h1"))
+    except (TypeError, ValueError):
+        return ""
+    if h4 > 0 and (d1 > 0 or h1 > 0):
+        return "LONG"
+    return "SHORT" if h4 < 0 and (d1 < 0 or h1 < 0) else ""
+
+
 def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
     """Compact vertical stack first; plain-text explanation below it."""
     symbol = str(bundle.get("symbol") or "")
@@ -780,7 +791,7 @@ def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
     if weak_echo:
         eside = None  # a weak Echo does not form a «Связка» with Pivot
 
-    pivot_in_zone = False
+    pivot_in_zone = against = False
     pivot_cancel = ""
     if pr and pside and getattr(cfg, "STAGE30C_PIVOT_IN_ZONE", True):
         # Stage30C C3: last closed H1 is already INSIDE the target zone, so the
@@ -801,7 +812,15 @@ def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
     elif pr and pside:
         decimals = 3 if "JPY" in symbol else 5
         kind = "ВЕРШИНЫ" if pr.get("kind") == "high" else "ОСНОВАНИЯ"
-        lines.append(f"Next Pivot: {_side_badge(pside)} · {kind} {pr.get('zone_low', 0):.{decimals}f}–{pr.get('zone_high', 0):.{decimals}f}")
+        zone = f"{pr.get('zone_low', 0):.{decimals}f}–{pr.get('zone_high', 0):.{decimals}f}"
+        tside = _trend_side(bundle.get("trend"))
+        against = bool(tside and tside != pside and getattr(cfg, "STAGE109_PIVOT_PULLBACK_TEXT", True))
+        if against:
+            # Stage109: «ЛОНГ · ВЕРШИНЫ» при тренде вниз читалось как сигнал на покупку.
+            lines.append(f"Next Pivot: 🟡 откат {'вверх' if pside == 'LONG' else 'вниз'} к зоне "
+                         f"{'вершин' if pr.get('kind') == 'high' else 'оснований'} {zone} · против тренда, не вход")
+        else:
+            lines.append(f"Next Pivot: {_side_badge(pside)} · {kind} {zone}")
         if getattr(cfg, "STAGE32_BRIEF_INVALIDATION", True):
             # Stage32 B2: same rule as NEXT_PIVOT_ZONE_PASSED in next_pivot_projection.
             far = pr.get("zone_high", 0) if pside == "LONG" else pr.get("zone_low", 0)
@@ -864,6 +883,8 @@ def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
         reaction_text = {"LONG": "ЛОНГ", "SHORT": "ШОРТ"}.get(reaction, "НЕЙТРАЛЬНО")
         echo_text = {"LONG": "ЛОНГ", "SHORT": "ШОРТ"}.get(str(eside or "").upper(), "НЕЙТРАЛЬНО")
         pivot_text = {"LONG": "ЛОНГ", "SHORT": "ШОРТ"}.get(str(pside or "").upper(), "НЕЙТРАЛЬНО")
+        if against:
+            pivot_text = "(откат вверх)" if pside == "LONG" else "(откат вниз)"
         if eside and pside and eside != pside:
             lines.append(f"Связка: Echo {echo_text} — общий фон; Pivot {pivot_text} — локальный крюк к зоне, не смена тезиса.")
         elif eside and pside:

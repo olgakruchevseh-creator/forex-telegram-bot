@@ -2042,6 +2042,33 @@ def _residual_potential(pattern: Pattern, by_tf: dict) -> dict:
     }
 
 
+def min_stop_distance(symbol: str, by_tf: dict | None) -> float:
+    """Stage109: ближе этого стоп «Паттернов» не ставится (цена, не пункты).
+
+    max(PATTERN_MIN_STOP_ATR × ATR(H1), PATTERN_MIN_STOP_SPREADS × спред пары)."""
+    bars = closed_candles((by_tf or {}).get("H1") or [], TF_MINUTES["H1"])
+    av = atr(bars, int(getattr(cfg, "ATR_PERIOD", 14))) if len(bars) >= 15 else 0.0
+    if not (av > 0 and math.isfinite(av)):
+        return 0.0
+    from h4_open_sweep import spread_price
+    return max(float(getattr(cfg, "PATTERN_MIN_STOP_ATR", 0.5)) * av,
+               float(getattr(cfg, "PATTERN_MIN_STOP_SPREADS", 3.0)) * spread_price(symbol))
+
+
+def widened_stop(symbol: str, side: str, entry: float, level: float, by_tf: dict | None) -> float | None:
+    """Новый уровень отмены, если `level` слишком близко к цене входа; иначе None.
+
+    Шея/BOS/край свечи лежат в нескольких пунктах от цены, которая их только что
+    пробила: 3 и 15.12.2026 стоп вышел 0.5 пункта — меньше спреда."""
+    if not getattr(cfg, "STAGE109_PATTERN_MIN_STOP", True) or not entry or not level:
+        return None
+    w = 1 if side == "LONG" else -1
+    risk, floor = (float(entry) - float(level)) * w, min_stop_distance(symbol, by_tf)
+    if risk <= 0 or floor <= 0 or risk >= floor:
+        return None  # за уровнем — решает маршрут; достаточный стоп не трогаем
+    return float(entry) - w * floor
+
+
 def _fmt(symbol: str, p: Pattern, context_side: str = "", news_note: str = "", by_tf: dict | None = None,
          extra_lines: list[str] | None = None, confirmation_close: datetime | None = None) -> str:
     price = f"{p.level:.3f}" if "JPY" in symbol else f"{p.level:.5f}"
@@ -2075,6 +2102,7 @@ def _fmt(symbol: str, p: Pattern, context_side: str = "", news_note: str = "", b
     close_price = (f"{close_value:.3f}" if "JPY" in symbol else f"{close_value:.5f}") if close_value else ""
     geometry_line = _measured_figure_card_line(symbol, p, by_tf)
     harmonic_lines: list[str] = []
+    stop_level = float(p.level)
     if p.name.startswith("Гармонический") and by_tf:
         hbars = closed_candles(by_tf.get(p.tf) or [], TF_MINUTES[p.tf])
         t = harmonic_targets(p, hbars) if hbars else None
@@ -2085,11 +2113,19 @@ def _fmt(symbol: str, p: Pattern, context_side: str = "", news_note: str = "", b
                           for b in after)
             lim = harmonic_prz_limit(p, hbars)
             if lim:
+                stop_level = float(lim["limit"])
                 harmonic_lines.append(f"Отмена: закрытие H1 {'ниже' if p.side == 'LONG' else 'выше'} "
                                       f"{format(lim['limit'], fmt)} (за PRZ по Карни: {lim['label']})")
             harmonic_lines += [f"TR1: {format(t['tr1'], fmt)} (Карни: 0.382 AD"
                               + (" · уже касалась — вход поздний по Карни)" if touched else ")"),
                               f"TR2: {format(t['tr2'], fmt)} (Карни: 0.618 AD)"]
+    # Stage109: первая строка «Отмена:» — единый уровень для Навигатора, RR и журнала.
+    wide = widened_stop(symbol, p.side, close_value, stop_level, by_tf)
+    stop_lines = ([] if wide is None else
+                  [f"Отмена: закрытие H1 {'ниже' if p.side == 'LONG' else 'выше'} "
+                   f"{wide:.{3 if 'JPY' in symbol else 5}f} (минимальный стоп: уровень фигуры слишком близко к цене)"])
+    if stop_lines:
+        harmonic_lines = [x for x in harmonic_lines if not x.startswith("Отмена:")]
     return "\n".join([
         # The header is a routing marker for bot.py / signal_contract.py:
         # keep it identical for every pattern kind.
@@ -2104,7 +2140,8 @@ def _fmt(symbol: str, p: Pattern, context_side: str = "", news_note: str = "", b
         # Navigator lifecycle already cancels there (Ключевой уровень), now the
         # card says it explicitly.
         *([f"Отмена: закрытие {p.tf} {'ниже' if p.side == 'LONG' else 'выше'} {price} (экстремум свечной фигуры)"]
-          if p.name in CANDLE_PATTERN_NAMES else []),
+          if p.name in CANDLE_PATTERN_NAMES and not stop_lines else []),
+        *stop_lines,
         *([geometry_line] if geometry_line else []),
         *harmonic_lines,
         *( [f"Новости: {news_note}"] if news_note else [] ),

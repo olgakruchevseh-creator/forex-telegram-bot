@@ -63,6 +63,7 @@ _REASONS_RU = {
     "analytics_not_order": "аналитика, не вход",
     # Stage50: last-mile gates after Master (bot.py → final_route_* / noise guard).
     "final_route_final_rr_too_low": "маршрут: RR до TR1 мал",
+    "final_route_final_stop_too_close": "маршрут: стоп ближе шума",
     "final_route_final_beyond_invalidation": "маршрут: цена за отменой",
     "final_route_final_tr1_progress_late": "маршрут: путь к TR1 уже пройден",
     "final_route_final_tr1_already_passed": "маршрут: TR1 уже пройдена",

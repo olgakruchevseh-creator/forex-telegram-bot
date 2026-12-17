@@ -37,7 +37,8 @@ def _rb_open(market: dict, now: datetime) -> list[dict]:
         bars = rb._m15((market or {}).get(s.get("symbol")) or {})
         if bars and any(ev.get("final") for ev in rb.track(s, e, bars, now)):
             continue
-        out.append({"module": "rejection_block_d1", "symbol": s.get("symbol"), "side": s.get("side"), "key": key})
+        out.append({"module": "rejection_block_d1", "symbol": s.get("symbol"), "side": s.get("side"), "key": key,
+                    "opened": e.get("close_utc")})
     return out
 
 
@@ -61,7 +62,8 @@ def open_trades(market: dict | None = None, now: datetime | None = None) -> list
                 # Сделка уже закрылась по свечам, сообщение об этом уйдёт в этом же скане.
                 if bars and sweep.simulate(e, bars, hold)["result"] != "OPEN":
                     continue
-            out.append({"module": mod.__name__, "symbol": e["symbol"], "side": e["side"], "key": key})
+            out.append({"module": mod.__name__, "symbol": e["symbol"], "side": e["side"], "key": key,
+                        "opened": e.get("trigger_close_utc")})
     try:
         out += _rb_open(market or {}, now)
     except Exception:
@@ -77,6 +79,74 @@ def opposite(symbol: str, side: str, market: dict | None = None, now: datetime |
         if t["symbol"] == symbol and t["side"] != side:
             return NAMES[t["module"]]
     return ""
+
+
+def usd_side(symbol: str, side: str) -> int:
+    """+1 — сделка зарабатывает на росте доллара, −1 — на падении, 0 — доллара в паре нет."""
+    base, _, quote = str(symbol or "").partition("/")
+    w = 1 if side == "LONG" else -1
+    return w if base == "USD" else -w if quote == "USD" else 0
+
+
+def _queued(mod) -> list[dict]:
+    """Входы другого модуля, которые уже выданы, но ещё не доставлены."""
+    out = []
+    for item in (mod._load().get("pending") or {}).values():
+        e = (item or {}).get("event") or {}
+        if (item or {}).get("kind", "entry") == "entry" and e.get("symbol") and e.get("side"):
+            out.append({"module": mod.__name__, "symbol": e["symbol"], "side": e["side"], "key": e.get("key"),
+                        "opened": e.get("trigger_close_utc")})
+    return out
+
+
+def usd_limit(symbol: str, side: str, market: dict | None = None, now: datetime | None = None,
+              queued: list[dict] | None = None) -> str:
+    """Stage109: почему вход был бы ещё одной ставкой на то же движение доллара ('' — можно).
+
+    16.12.2026 Sweep дал шорт EUR/USD, шорт GBP/USD и лонг USD/CHF разом — это одна
+    сделка на рост доллара с тройным риском. Правило: за USD_LIMIT_WINDOW_HOURS не
+    больше USD_LIMIT_IN_WINDOW входа в одну сторону доллара и не больше USD_LIMIT_OPEN
+    открытых вообще. `queued` — входы этого же скана, ещё не отправленные."""
+    if not getattr(cfg, "STAGE109_USD_LIMIT", True):
+        return ""
+    want = usd_side(symbol, side)
+    if not want:
+        return ""
+    import h4_open_sweep as sweep
+    now = now or datetime.now(timezone.utc)
+    same = [t for t in open_trades(market, now) + list(queued or []) if usd_side(t["symbol"], t["side"]) == want]
+    window = timedelta(hours=float(getattr(cfg, "USD_LIMIT_WINDOW_HOURS", 4)))
+    fresh = [t for t in same if (o := sweep._dt(t.get("opened"))) is None or now - o <= window]
+    hit = (fresh if len(fresh) >= int(getattr(cfg, "USD_LIMIT_IN_WINDOW", 1))
+           else same if len(same) >= int(getattr(cfg, "USD_LIMIT_OPEN", 2)) else [])
+    return f"{hit[0]['symbol']}, {NAMES[hit[0]['module']]}" if hit else ""
+
+
+def entry_block(e: dict, market: dict | None = None, now: datetime | None = None,
+                pending: dict | None = None, *, retry: bool = False) -> str:
+    """Общий запрет для Sweep, Drive и 4 моделей ICT: '' | open_opposite | usd_limit.
+
+    `pending` — очередь вызывающего модуля (в ней входы этого же скана). Повтор уже
+    выданной карточки (retry) сверяется только с открытыми сделками, иначе две
+    недоставленные карточки отменяли бы друг друга."""
+    if opposite(e["symbol"], e["side"], market, now):
+        return "open_opposite"
+    queued = []
+    if not retry:
+        import h4_open_drive
+        import h4_open_sweep
+        import ict_entry_models
+        for mod in (h4_open_sweep, h4_open_drive, ict_entry_models):
+            queued += _queued(mod)
+        for item in (pending or {}).values():
+            q = (item or {}).get("event") or {}
+            if (item or {}).get("kind", "entry") == "entry" and q.get("symbol"):
+                queued.append({"module": "h4_open_sweep", "symbol": q["symbol"], "side": q["side"], "key": q.get("key"),
+                               "opened": q.get("trigger_close_utc")})
+        hour_ago = (now or datetime.now(timezone.utc)) - timedelta(hours=1)
+        queued = [q for q in queued if q["key"] != e.get("key")
+                  and (o := h4_open_sweep._dt(q["opened"])) and o > hour_ago]  # забытая очередь не держит вход
+    return "usd_limit" if usd_limit(e["symbol"], e["side"], market, now, queued) else ""
 
 
 # ───────────────────────────── спред в результате ─────────────────────────────
