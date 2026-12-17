@@ -124,6 +124,7 @@ def test_bot_info_card_is_one_thread(monkeypatch):
         bot = FakeBot()
 
     monkeypatch.setattr(bot, "localize_telegram", lambda x: x)
+    monkeypatch.setattr(bot.cfg, "STAGE110_ZIGZAG_ONE_MESSAGE", False)  # запасной путь: фото + ответ
     raw = ZIGZAG.split("\n", 1)[1]  # bot itself adds the «📖 АНАЛИТИКА» label
     asyncio.run(bot._deliver_info_card(FakeApp(), 1, "📖 АНАЛИТИКА · НЕ ТОРГОВЫЙ СИГНАЛ\n" + raw, BytesIO(b"png")))
     assert [s[0] for s in sent] == ["photo", "reply"] and sent[1][1] == 77

@@ -2471,3 +2471,6 @@ USD_LIMIT_IN_WINDOW = 1                # ... не больше стольких 
 USD_LIMIT_OPEN = 2                     # ... и не больше стольких открытых вообще
 STAGE109_SWEEP_SHADOW = True           # H4 Open Sweep: журнал исходов отсеянных разворотов (только статистика)
 STAGE109_PIVOT_PULLBACK_TEXT = True    # брифинг: Next Pivot против тренда пишется как откат, а не ЛОНГ/ШОРТ
+
+# ── Stage110 · ZigZag одним сообщением · 17.12.2026 (False = фото + ответ, как раньше) ──
+STAGE110_ZIGZAG_ONE_MESSAGE = True     # «📖 АНАЛИТИКА» ZigZag: весь разбор в подписи к фото

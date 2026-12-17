@@ -2046,6 +2046,17 @@ async def _photo_with_text(app: Application, chat_id: int, image, display_text: 
     if nav_display is None and briefing_delivery._telegram_len(display_text) <= 1000:
         await app.bot.send_photo(chat_id=int(chat_id), photo=image, caption=display_text)
         return False
+    if nav_display is None and getattr(cfg, "STAGE110_ZIGZAG_ONE_MESSAGE", True):
+        try:
+            single = card_caption.build_zigzag_single(display_text)
+        except Exception:
+            single = None
+            log.exception("STAGE110_ZIGZAG_SINGLE_FAILED")
+        if single:
+            await app.bot.send_photo(chat_id=int(chat_id), photo=image, caption=single[0])
+            log.info("CARD_PHOTO_SINGLE source=zigzag len=%d dropped=%s",
+                     briefing_delivery._telegram_len(single[0]), single[1])
+            return False
     caption = reply = None
     if _thread_enabled():
         try:

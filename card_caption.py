@@ -358,3 +358,154 @@ def build_thread(display_text: str, nav_text: str | None = None,
     if nav_text:
         reply += ["", "━━━━━━━━━━━━━━━━━━"] + _nav_section(nav_text, in_caption)
     return caption, "\n".join(_squeeze(reply))
+
+
+# ───────────── Stage110: ZigZag observation = ONE Telegram message ─────────────
+#
+# The ZigZag analytics card is 1300–1900 UTF-16 units, Telegram allows 1024 under
+# a photo, so the card always went out as photo + separate reply. Here the same
+# facts are written without repeated words and fit under the photo. Numbers,
+# names and statuses are copied from the card, nothing is calculated.
+
+SINGLE_LIMIT = 1020
+
+
+def _zigzag_rows(body: list[str]) -> list[tuple[int, str]]:
+    """(keep-rank, line) in display order; rank 0 is never dropped."""
+    import re
+    lines = _squeeze([l for l in body if not _is_sep(l)])
+    lines = [l.strip() for l in lines if l.strip()]
+    used: set[int] = set()
+
+    def take(pattern: str):
+        for i, line in enumerate(lines):
+            m = None if i in used else re.fullmatch(pattern, line)
+            if m:
+                used.add(i)
+                return m
+        return None
+
+    banner = _banner_lines(lines)
+    for i, line in enumerate(lines[:len(banner)]):
+        used.add(i)
+    top: list[tuple[int, str]] = [(0, l) for l in banner] + [(0, "")]
+    detail: list[tuple[int, str]] = []
+
+    m = take(r"(?:💱 )?Пара: (.+)")
+    if m:
+        top.append((0, f"Пара: {m[1]}"))
+    m, main = take(r"Направление: (.+)"), take(r"Основное направление: (.+)")
+    if m and main:
+        top.append((0, f"Направление: {m[1]} · основное: {main[1]}"))
+    elif m or main:
+        top.append((0, (m or main)[0]))
+    m = take(r"Таймфреймы: (.+)")
+    if m:
+        top.append((0, m[1]))
+    hi, lo = take(r"Последний максимум: (\S+)"), take(r"Последний минимум: (\S+)")
+    if hi and lo:
+        top.append((0, f"Максимум: {hi[1]} · минимум: {lo[1]}"))
+    elif hi or lo:
+        top.append((0, (hi or lo)[0]))
+    m, base = take(r"Вероятное окно движения: ещё (\d+)–(\d+) закрытых H1 \(.+\)"), \
+        take(r"Основа оценки: (\d+) завершённых исторических ZigZag-волн")
+    if m:
+        span = f"около {m[1]}" if m[1] == m[2] else f"{m[1]}–{m[2]}"
+        top.append((0, f"Вероятное окно: ещё {span} закр. H1" + (f" (по {base[1]} прошлым волнам)" if base else "")))
+    elif base:
+        top.append((3, base[0]))
+    m = take(r"Факт: .+")
+    if m:
+        top.append((0, m[0]))
+
+    m = take(r"Структура (\S+): (.+)")
+    phase = take(r"Фаза (\S+) по EMA/ADX: (.+)")
+    if m and phase and m[1] == phase[1]:
+        detail.append((1, f"{m[1]}: {m[2]} · {phase[2]}"))
+        m = phase = None
+    if m:
+        detail.append((1, m[0]))
+    if phase:
+        detail.append((1, f"Фаза {phase[1]}: {phase[2]}"))
+    m = take(r"Фильтр ZigZag: (\d/3) масштаба согласны · (.+)")
+    if m:
+        detail.append((4, f"Фильтр ZigZag: {m[1]} масштаба · {m[2]}"))
+    m = take(r"Профиль свинга (\S+): (.+)")
+    if m:
+        detail.append((4, f"Профиль {m[1]}: {m[2]}"))
+    m = take(r"Давление свечей: (\S+) · .+")
+    if m:
+        detail.append((5, f"Давление свечей: {m[1]} (не биржевой объём)"))
+    m = take(r"H1 swing-структура: (.+)")
+    if m:
+        detail.append((2, f"Свинги H1: {m[1]}"))
+
+    abc = take(r"A-B-C H1: (.+ · B/A .+)")
+    asym = take(r"A-B-C H1: выраженная асимметрия времени A и C")
+    unproven = take(r"A-B-C H1: только свинги; связь с импульсом 1–5 не доказана")
+    wave_abc = take(r"A–B–C (\S+) после предполагаемого 1–5: (.+?) · (B/A \S+ · C/A \S+)")
+    wave_asym = take(r"A–B–C: выраженная асимметрия длительности A и C")
+    wave_note = take(r"A–B–C: экстремумы подтверждены ZigZag; внутренняя волновая форма не доказана")
+    if abc:
+        detail.append((2, f"A-B-C H1: {abc[1]}"))
+        notes = (["A и C сильно разные по времени"] if asym else []) + \
+                (["связь с 1–5 не доказана"] if unproven else [])
+        if notes:
+            detail.append((5, "A-B-C: " + " · ".join(notes)))
+    m = take(r"Эллиотт (\S+) · наблюдение: (.+) · текущая волна (.+); импульс (\S+) \(предварительная разметка\)")
+    if m:
+        detail.append((2, f"Эллиотт {m[1]}: {m[2]} · волна {m[3]} · импульс {m[4]}"))
+    if wave_abc:
+        # The same three swings with the same ratios are one fact, not two.
+        same = bool(abc) and wave_abc[1] == "H1" and wave_abc[3] in abc[1] and wave_abc[2] in abc[1]
+        if not same:
+            detail.append((3, f"A–B–C {wave_abc[1]} после 1–5: {wave_abc[2]} · {wave_abc[3]}"
+                              + (" · A и C сильно разные по времени" if wave_asym else "")))
+        elif wave_asym and not asym:
+            detail.append((5, "A–B–C: A и C сильно разные по времени"))
+    if wave_note:
+        detail.append((6, "A–B–C: внутренняя форма волн не доказана"))
+    m = take(r"Граница отмены волновой гипотезы: (\S+) · НЕ торговый стоп")
+    if m:
+        detail.append((1, f"Отмена волновой гипотезы: {m[1]} (не торговый стоп)"))
+    m = take(r"Волна 3 короче волны 1: волна 5 не может уйти дальше (\S+) .+")
+    if m:
+        detail.append((3, f"Волна 5 не дальше {m[1]} (волна 3 короче волны 1)"))
+    if take(r"Волна 5: возможное укорочение, требуется альтернативный счёт"):
+        detail.append((3, "Волна 5: возможно укорочение, нужен другой счёт"))
+    m = take(r"Волновые масштабы отдельно: (.+) \(не подтверждают друг друга автоматически\)")
+    if m:
+        detail.append((4, "Старшие волны (предположительно): " + m[1].replace("предполагаемая ", "")))
+    if take(r"Эллиотт: не торговый сигнал; возможна альтернативная разметка"):
+        detail.append((0, "Эллиотт: гипотеза, не сигнал; возможна другая разметка"))
+    stamp = take(r"🕐 Время закрытия: .+")
+    # Anything this function does not know is printed as it is.
+    detail += [(1, line) for i, line in enumerate(lines) if i not in used]
+    rows = top + [(0, ""), (0, "📋 РАЗБОР")] + detail
+    if stamp:
+        rows += [(0, ""), (0, stamp[0])]
+    return rows
+
+
+def build_zigzag_single(display_text: str, limit: int = SINGLE_LIMIT) -> tuple[str, list[str]] | None:
+    """(whole ZigZag observation card as one photo caption, dropped lines).
+
+    None when this is not a ZigZag observation card or it cannot fit: the
+    caller then keeps the photo + reply path, so nothing is lost."""
+    header, body = _split_header(display_text)
+    if header or not any(l.strip().startswith("↕️ ZIGZAG —") for l in body):
+        return None
+    size = briefing_delivery._telegram_len
+    rows = _zigzag_rows(body)
+    dropped: list[str] = []
+
+    def text() -> str:
+        return "\n".join(_squeeze([line for _, line in rows]))
+
+    while size(text()) > limit:
+        rank = max(r for r, _ in rows)
+        if rank <= 1:
+            return None
+        i = max(i for i, (r, _) in enumerate(rows) if r == rank)
+        dropped.append(rows.pop(i)[1])
+    return text(), dropped

@@ -7,7 +7,6 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from freezegun import freeze_time
 
 import audit_export
 import config as cfg
@@ -164,6 +163,7 @@ def test_limit_can_be_switched_off(monkeypatch):
 
 # ── тень Sweep ───────────────────────────────────────────────────
 def test_filtered_sweep_gets_an_outcome_and_reaches_export(monkeypatch):
+    freeze_time = pytest.importorskip("freezegun").freeze_time   # нет в GitHub Actions: пропуск только этого теста
     t0 = datetime(2026, 12, 16, 8, tzinfo=UTC)
     m15 = [Candle((t0 + timedelta(minutes=15 * i)).strftime("%Y-%m-%d %H:%M:%S"), 1.1, 1.1005, 1.0995, 1.1)
            for i in range(-40, 12)]
