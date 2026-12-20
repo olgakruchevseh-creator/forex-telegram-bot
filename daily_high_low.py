@@ -56,6 +56,12 @@ def _bars(by_tf: dict, tf: str) -> list[Candle]:
     return closed_candles(by_tf.get(tf) or [], TF_MINUTES[tf])
 
 
+def _utcnow():
+    """Текущее время UTC (отдельная функция — тесты подменяют её без freezegun)."""
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc)
+
+
 def _reference_day(by_tf: dict, hourly: list[Candle]):
     """Опорный день для PDH/PDL → (свеча-день, функция «H1 уже после этого дня») или None.
 
@@ -67,10 +73,9 @@ def _reference_day(by_tf: dict, hourly: list[Candle]):
     лучше пропустить скан, чем взять позавчерашний день за вчерашний.
     """
     if getattr(cfg, "STAGE119_PDHL_NY_DAY", True):
-        from datetime import datetime, timezone
         import market_hours
         import rejection_block_d1 as rb
-        now = datetime.now(timezone.utc)
+        now = _utcnow()
         days = rb.ny_days(hourly, now)
         if not days:
             return None

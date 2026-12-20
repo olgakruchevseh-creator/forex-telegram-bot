@@ -1,8 +1,6 @@
 """Stage119: PDH/PDL = вчерашний день терминала (закрытие NY 17:00), а не D1 поставщика."""
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
-
-from freezegun import freeze_time
 
 import config as cfg
 import daily_high_low as dhl
@@ -25,17 +23,17 @@ def _h1(until: datetime, s2_peak: float = 1.1020):
 VENDOR_D1 = [Candle("2024-01-09", 1.1, 1.1050, 1.0950, 1.1), Candle("2024-01-10", 1.1, 1.1050, 1.0950, 1.1)]
 
 
-@freeze_time("2024-01-11 06:05:00")
-def test_reference_is_ny_day_not_vendor_d1():
+@patch.object(dhl, "_utcnow", return_value=datetime(2024, 1, 11, 6, 5, tzinfo=timezone.utc))
+def test_reference_is_ny_day_not_vendor_d1(_now):
     h1 = _h1(datetime(2024, 1, 11, 5, 0))
     ref, after = dhl._reference_day({"D1": VENDOR_D1, "H1": h1}, h1)
     assert ref.dt == "2024-01-10" and abs(ref.high - 1.1020) < 1e-9 and abs(ref.low - 1.0995) < 1e-9
     assert after(h1[-1]) and not after(Candle("2024-01-10 21:00:00", 1, 1, 1, 1))
 
 
-@freeze_time("2024-01-11 06:05:00")
+@patch.object(dhl, "_utcnow", return_value=datetime(2024, 1, 11, 6, 5, tzinfo=timezone.utc))
 @patch.object(dhl, "_bias", return_value=1)
-def test_breakout_uses_terminal_pdh(_bias):
+def test_breakout_uses_terminal_pdh(_bias, _now):
     h1 = _h1(datetime(2024, 1, 11, 5, 0))
     h1[-2] = Candle(h1[-2].dt, 1.1005, 1.1012, 1.1000, 1.1010)
     h1[-1] = Candle(h1[-1].dt, 1.1010, 1.1036, 1.1009, 1.1034)
@@ -44,8 +42,8 @@ def test_breakout_uses_terminal_pdh(_bias):
     assert ev["reference_dt"] == "2024-01-10"
 
 
-@freeze_time("2024-01-10 22:06:00")
-def test_day_closed_but_last_hour_missing_skips_scan():
+@patch.object(dhl, "_utcnow", return_value=datetime(2024, 1, 10, 22, 6, tzinfo=timezone.utc))
+def test_day_closed_but_last_hour_missing_skips_scan(_now):
     h1 = _h1(datetime(2024, 1, 10, 20, 0))  # 21:00 UTC ещё не пришла
     assert dhl._reference_day({"D1": VENDOR_D1, "H1": h1}, h1) is None
 
