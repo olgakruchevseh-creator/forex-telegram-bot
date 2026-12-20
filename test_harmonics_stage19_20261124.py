@@ -53,7 +53,10 @@ def strength_ok(monkeypatch):
     (63, 499, "Гармонический паттерн Глубокий краб"),   # AB/XA = 0.78 = 0.84 − FIB_TOL
     (82, 243, "Гармонический AB=CD"),                   # CD/AB = 0.88 = lower bound
 ])
-def test_ratio_on_bound_is_mirror_symmetric(seed, k, name):
+def test_ratio_on_bound_is_mirror_symmetric(seed, k, name, monkeypatch):
+    # Stage115: окна подобраны на краю ШИРОКИХ диапазонов config (B Глубокого
+    # краба 0.78 вместо 0.886 по Карни) — проверяем симметрию на прежних границах.
+    monkeypatch.setattr(patterns.cfg, "STAGE115_HARMONIC_CARNEY_POINTS", False)
     win, mir = _window(seed, k), _window(seed, k, mirror=True)
     a = sorted((p.name, p.side) for p in _harmonics("H1", win))
     b = sorted((p.name, _flip(p.side)) for p in _harmonics("H1", mir))

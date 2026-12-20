@@ -41,8 +41,10 @@ NATIVE_WHITE = {"rejection_block_d1", "ict_entry_models", "session_chart_white"}
 
 MODULES: dict[str, tuple[str, list[str]]] = {
     "patterns": ("Паттерн", [
-        "Фигура построена только по закрытым свечам. Линии — её границы и уровень подтверждения, "
-        "точка — свеча, на которой фигура подтвердилась. Фигура не гарантирует продолжения."]),
+        "Тёмно-синие точки и линии — опоры фигуры, найденные детектором по закрытым свечам. "
+        "Сплошная линия цвета сделки — уровень подтверждения (шея, пробой, точка D). "
+        "Чёрный пунктир — отмена, синие точки — цели (высота фигуры или TR1/TR2 по Карни). "
+        "Стрелка — свеча подтверждения. Фигура не гарантирует продолжения."]),
     "disbalance": ("Дисбаланс", [
         "Рамка — импульсная свеча. Цветная зона — зона импульса: при возврате к ней ждём реакцию. "
         "Синий пунктир — пробитый уровень BOS."]),
@@ -114,6 +116,10 @@ MODULES: dict[str, tuple[str, list[str]]] = {
         "Жёлтый пунктир — открытие H4. Рывок от открытия, который удержался на закрытых M15, — "
         "продолжение в его сторону."]),
 }
+
+# Stage115: откат белого графика паттернов → прежняя подсказка (без линий отмены/целей).
+PATTERNS_TIP_OLD = ["Фигура построена только по закрытым свечам. Линии — её границы и уровень подтверждения, "
+                    "точка — свеча, на которой фигура подтвердилась. Фигура не гарантирует продолжения."]
 
 # Строки карточки, которые не несут смысла на картинке.
 _SKIP_KEYS = ("Structural shift", "Оценка сценария", "Метка свечи", "Пара")
@@ -261,6 +267,9 @@ def parse_card(text: str) -> dict:
             continue
         if sep and key.lower().startswith("таймфрейм") and val.strip() == tf:
             continue
+        if (sep and tf and key.lower().startswith("таймфрейм") and getattr(cfg, "STAGE115_CARD_TF_DEDUP", True)
+                and re.match(re.escape(tf) + r"\s*(\(|$)", val.strip())):
+            continue  # Stage115: «Таймфрейм: H1 (час)» = шапка «EUR/USD · H1»
         if sep and not val.strip(" —-·"):
             continue  # «Подтверждение зоны: —»
         if sep and 0 < len(key) <= 34:
@@ -582,6 +591,8 @@ def compose(chart, text: str, module: str, *, info_card: bool = False):
     if fix and info_card and info["status"] == "trade":
         info["status"] = "info"
     name, tips = MODULES.get(module, (info["title"] or "Сигнал", []))
+    if module == "patterns" and not getattr(cfg, "STAGE115_PATTERN_WHITE_CHART", True):
+        tips = PATTERNS_TIP_OLD
     if fix and info["status"] == "wait" and module in WAIT_TIPS:
         tips = WAIT_TIPS[module]
     if fix and module == "patterns":

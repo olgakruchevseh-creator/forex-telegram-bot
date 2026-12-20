@@ -1305,6 +1305,29 @@ _HARMONIC_ABCD_FAMILIES = {"gartley", "bat", "alt_bat", "butterfly", "crab", "de
 _HARMONIC_ABCD_VARIANTS = (1.0, 1.272, 1.618)
 
 
+# Stage115 — Карни задаёт B и D точкой, а не диапазоном: Гартли B 0.618 / D 0.786,
+# Мышь D 0.886, Альт. мышь D 1.13, Бабочка B 0.786, Краб D 1.618, Глубокий краб
+# B 0.886 / D 1.618, Сайфер D 0.786 XC.  Stage102 объявил допуск «±0.03 у B и D»,
+# но применял его к широким диапазонам config (Гартли D 0.72–0.85 → 0.69–0.88),
+# и фигура с D = 0.874 (почти Мышь 0.886) уходила как «Гартли» со стопом за X.
+# Где Карни даёт диапазон (B у Мыши 0.382–0.50, у Краба 0.382–0.618, D Бабочки
+# 1.27–1.618, Акула, 5-0), остаётся диапазон из config.
+_CARNEY_POINTS = {
+    "gartley": {"xb": 0.618, "xd": 0.786}, "bat": {"xd": 0.886}, "alt_bat": {"xd": 1.13},
+    "butterfly": {"xb": 0.786}, "crab": {"xd": 1.618},
+    "deep_crab": {"xb": 0.886, "xd": 1.618}, "cypher": {"dxc": 0.786},
+}
+
+
+def _harmonic_rules(key: str, rules: dict) -> dict:
+    if (not getattr(cfg, "STAGE115_HARMONIC_CARNEY_POINTS", False)
+            or getattr(cfg, "STAGE102_HARMONIC_DEFINING_TOL", None) is None):
+        return rules
+    points = _CARNEY_POINTS.get(key) or {}
+    return {name: ((points[name], points[name]) if name in points else limits)
+            for name, limits in rules.items()}
+
+
 def _harmonic_tol(key: str, name: str, tol: float) -> float:
     tight = getattr(cfg, "STAGE102_HARMONIC_DEFINING_TOL", None)
     if tight is None:
@@ -1441,6 +1464,7 @@ def _harmonic_xabcd_at(tf: str, bars: list[Candle], n: int, window: list) -> lis
     for key, label in labels.items():
         rules = getattr(cfg, "HARMONIC_RATIOS", {'gartley': {'xb': (0.56, 0.66), 'ac': (0.382, 0.886), 'bd': (1.13, 1.618), 'xd': (0.72, 0.85)}, 'bat': {'xb': (0.382, 0.5), 'ac': (0.382, 0.886), 'bd': (1.618, 2.618), 'xd': (0.82, 0.95)}, 'alt_bat': {'xb': (0.30, 0.382), 'ac': (0.382, 0.886), 'bd': (2.0, 3.618), 'xd': (1.08, 1.18)}, 'butterfly': {'xb': (0.76, 0.81), 'ac': (0.382, 0.886), 'bd': (1.618, 2.24), 'xd': (1.2, 1.5)}, 'crab': {'xb': (0.382, 0.618), 'ac': (0.382, 0.886), 'bd': (2.24, 3.618), 'xd': (1.55, 1.68)}, 'deep_crab': {'xb': (0.84, 0.924), 'ac': (0.382, 0.886), 'bd': (2.0, 3.618), 'xd': (1.55, 1.68)}, 'shark': {'ac': (1.13, 1.618), 'bd': (1.618, 2.24), 'xd': (0.886, 1.13)}, 'cypher': {'xb': (0.382, 0.618), 'xc': (1.272, 1.414), 'dxc': (0.75, 0.82)}, 'five_o': {'xb': (1.13, 1.618), 'ac': (1.618, 2.24), 'cd': (0.48, 0.62)}, 'abcd': {'bc': (0.382, 0.886), 'cd_ab': (0.88, 1.12)}}).get(key) or {}
         local_ratios = ratios
+        rules = _harmonic_rules(key, rules)
         if rules and all(name in local_ratios and _inside(local_ratios[name], limits, _harmonic_tol(key, name, tol))
                          for name, limits in rules.items()):
             details = ", ".join(f"{name.upper()}={local_ratios[name]:.2f}" for name in rules)
@@ -2386,7 +2410,22 @@ def _chart_status_label(pattern: Pattern) -> str:
 
 
 def render_pattern_chart(symbol: str, pattern: Pattern, by_tf: dict) -> io.BytesIO:
-    """PNG with the actual formation anchors from the detector's OHLC prefix."""
+    """PNG with the actual formation anchors from the detector's OHLC prefix.
+
+    Stage115: родной белый график (pattern_chart_white) вместо тёмного,
+    который Stage112 перекрашивал. Ошибка → прежний тёмный график."""
+    if getattr(cfg, "STAGE115_PATTERN_WHITE_CHART", True):
+        try:
+            import pattern_chart_white
+            return pattern_chart_white.render(symbol, pattern, by_tf)
+        except Exception:
+            log.exception("STAGE115_PATTERN_WHITE_CHART_FAILED pair=%s tf=%s; тёмный график",
+                          symbol, getattr(pattern, "tf", ""))
+    return _render_pattern_chart_dark(symbol, pattern, by_tf)
+
+
+def _render_pattern_chart_dark(symbol: str, pattern: Pattern, by_tf: dict) -> io.BytesIO:
+    """Прежний тёмный график (откат: STAGE115_PATTERN_WHITE_CHART = False)."""
     from PIL import Image, ImageDraw, ImageFont
 
     all_bars = closed_candles(by_tf.get(pattern.tf) or [], TF_MINUTES[pattern.tf])
