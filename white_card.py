@@ -282,6 +282,13 @@ def card_facts(info: dict, limit: int) -> list[tuple[str, str]]:
     facts = list(info["facts"])
     if not getattr(cfg, "STAGE113_WHITE_CARD_FIXES", True):
         return facts[:limit]
+    if getattr(cfg, "STAGE114_WHITE_POLISH", True):
+        # Stage114 (F114-2): у KILLER «Качество: 88» — повтор «Killer Score: 88/100»
+        # (Stage113 это заявлял, но строка оставалась и занимала место).
+        score = next((re.match(r"\s*(\d+)", v) for k, v in facts if "score" in k.lower()), None)
+        if score:
+            facts = [(k, v) for k, v in facts
+                     if not (k.lower() == "качество" and v.strip().split("/")[0].strip() == score.group(1))]
     order = sorted(range(len(facts)), key=lambda i: (_rank(*facts[i]), i))
     return [facts[i] for i in order[:limit]]
 
@@ -539,6 +546,8 @@ def native_on() -> bool:
 
 
 TF_LABEL = {"h4_open_sweep": "H4 → M15", "h4_open_drive": "H4 → M15"}
+# Stage114 (F114-3): в карточке Silver Bullet нет строки ТФ — шапка была просто «EUR/USD».
+TF_LABEL_POLISH = {"silver_bullet": "M5"}
 
 
 # ── сборка карточки ──────────────────────────────────────────────────────────
@@ -586,7 +595,10 @@ def compose(chart, text: str, module: str, *, info_card: bool = False):
     im = Image.new("RGB", (W, 4200), BG)
     d = ImageDraw.Draw(im, "RGBA")
     y = 40
-    head = " · ".join(x for x in (info["symbol"], TF_LABEL.get(module, info["tf"])) if x) or name
+    tf_head = TF_LABEL.get(module, info["tf"])
+    if not tf_head and getattr(cfg, "STAGE114_WHITE_POLISH", True):
+        tf_head = TF_LABEL_POLISH.get(module, "")
+    head = " · ".join(x for x in (info["symbol"], tf_head) if x) or name
     side_word, side_col = _side_word(info["side"], info["status"])
     f_head = _font(56, True)
     if side_word:
@@ -611,10 +623,18 @@ def compose(chart, text: str, module: str, *, info_card: bool = False):
     limit = int(getattr(cfg, "STAGE112_CARD_MAX_FACTS", 9))
     facts = card_facts(info, limit)
     f_k, f_v = _font(26), _font(26, True)
+    polish = getattr(cfg, "STAGE114_WHITE_POLISH", True)
+    # Stage114 (F114-1): колонка значений считалась отдельно для каждой строки —
+    # «Линия открытия H4: 1.10000» начиналась левее «Вход: 1.10030», столбец цифр
+    # прыгал. Теперь одна колонка на всю карточку (по самому длинному ключу ≤ 400 px;
+    # ключ длиннее 410 px по-прежнему переносит значение на следующую строку).
+    col_x = (min(400, max([250] + [d.textlength(k + ": ", font=f_k) for k, _ in facts if k]))
+             if polish else None)
     for key, val in facts:
         if key:
             d.text((60, y), key + ":", fill=GREY, font=f_k)
-            kx = 60 + min(420, max(250, d.textlength(key + ": ", font=f_k)))
+            kx = 60 + (max(col_x, d.textlength(key + ": ", font=f_k)) if polish
+                       else min(420, max(250, d.textlength(key + ": ", font=f_k))))
             if kx > 60 + 410:
                 y += 34
                 kx = 90
@@ -673,7 +693,10 @@ def apply(module: str, image, text: str, *, info: bool = False):
             image.seek(0)
         src = Image.open(io.BytesIO(raw))
         src.load()
-        if src.width == W and not is_dark(src) and src.getpixel((5, 5))[:3] == (0xf1, 0xf1, 0xef):
+        # Stage114 (F114-4): у PNG в режиме «L»/«P» getpixel даёт число, [:3] падал → вместо
+        # белой карточки уходила прежняя картинка. Проверяем по RGB-копии.
+        probe = src.convert("RGB") if getattr(cfg, "STAGE114_WHITE_POLISH", True) else src
+        if src.width == W and not is_dark(src) and probe.getpixel((5, 5))[:3] == (0xf1, 0xf1, 0xef):
             return image  # уже белая карточка (защита от двойной обёртки)
         chart = lighten(src) if is_dark(src) else src.convert("RGB")
         card = compose(chart, text, module, info_card=info)

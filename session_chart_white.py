@@ -462,8 +462,18 @@ def render(bundle: dict, by_tf: dict) -> io.BytesIO:
 
     # Легенда вверху панели.
     lx, ly = left, py0 + 16
-    legend = [("Эхо D1", ECHO_COLORS["LONG"]["D1"], "echo"), ("Эхо H4", ECHO_COLORS["LONG"]["H4"], "echo"),
-              ("Эхо H1", ECHO_COLORS["LONG"]["H1"], "echo"), ("ZigZag", NAVY, "line"),
+    polish = getattr(cfg, "STAGE114_WHITE_POLISH", True)
+
+    def _legend_col(tf):
+        # Stage114 (F114-5): легенда всегда рисовала Эхо зелёным, даже когда все три
+        # линии на графике красные/серые. Теперь — цвет той линии, что нарисована.
+        row = rows.get(tf)
+        if not polish:
+            return ECHO_COLORS["LONG"][tf]
+        return _echo_color(row) if row and tf in echo_paths else ECHO_COLORS["WEAK"][tf]
+
+    legend = [("Эхо D1", _legend_col("D1"), "echo"), ("Эхо H4", _legend_col("H4"), "echo"),
+              ("Эхо H1", _legend_col("H1"), "echo"), ("ZigZag", NAVY, "line"),
               ("Pivot", BLUE, "box"), ("ATR", ORANGE, "dash")]
     for name, col, kind in legend:
         if kind == "box":
@@ -671,8 +681,17 @@ def render(bundle: dict, by_tf: dict) -> io.BytesIO:
         tw = d.textlength(lab, font=f) + 18
         tx = ex + 12 if ex + 12 + tw <= right else ex - 12 - tw
         tx = max(left + 4, min(right - tw - 4, tx))
-        ty = _place(right_tags, ey - 15, 30, top + 30, bottom - 2)
-        if abs(ty - (ey - 15)) > 2:
+        want_y = ey - 15
+        if polish and tx < ex:
+            # Stage114 (F114-6): у правого края подпись вставала слева от конца линии
+            # на той же высоте и закрывала саму линию Эхо (почти горизонтальная D1/H4
+            # пропадала под своей плашкой). Теперь плашка над концом, если линия
+            # пришла снизу, и под ним, если сверху.
+            prev_y = y_at(pts[-2][1]) if len(pts) >= 2 else ey
+            want_y = ey - 30 - 12 if prev_y >= ey else ey + 12
+            tx = max(left + 4, min(right - tw - 4, ex - tw + 10))
+        ty = _place(right_tags, want_y, 30, top + 30, bottom - 2)
+        if abs(ty - want_y) > 2:
             d.line((ex, ey, tx + (0 if tx > ex else tw), ty + 15), fill=col + "99", width=1)
         pill_later(tx, ty, lab, col, 19)
 
@@ -684,6 +703,7 @@ def render(bundle: dict, by_tf: dict) -> io.BytesIO:
     tz = _local_tz()
     step = 6
     last_open = last_close - timedelta(hours=1)
+    ticks = []
     for i in range(0, total, step):
         if i < len(bars):
             t = _utc(bars[i].dt) or (closes[i] - timedelta(hours=1))
@@ -694,12 +714,23 @@ def render(bundle: dict, by_tf: dict) -> io.BytesIO:
             t = closes[0] + timedelta(hours=i) - timedelta(hours=1)
         loc = t.astimezone(tz)
         lab = loc.strftime("%H:%M")
-        if loc.hour < step:
+        if loc.hour < step or (i == 0 and polish):  # Stage114: первая метка — с днём
             lab = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"][loc.weekday()] + " " + lab
-        xx = x_at(i)
+        ticks.append((x_at(i), lab))
+    f = _font(17)
+    spans = []
+    for xx, lab in ticks:
+        lx_t = xx - d.textlength(lab, font=f) / 2
+        if polish:
+            lx_t = max(px0 + 6, lx_t)  # первая метка не вылезает за левый край панели
+        spans.append((lx_t, lx_t + d.textlength(lab, font=f)))
+    if polish and len(spans) >= 2 and spans[0][1] + 8 > spans[1][0]:
+        # Stage114: «СР 21:00» налезал на «ЧТ 03:00» — первая метка уступает (у второй свой день).
+        ticks[0] = (ticks[0][0], "")
+    for (xx, lab), (lx_t, _) in zip(ticks, spans):
         d.line((xx, bottom, xx, bottom + 6), fill=GREY, width=2)
-        f = _font(17)
-        d.text((xx - d.textlength(lab, font=f) / 2, bottom + 10), lab, fill=GREY, font=f)
+        if lab:
+            d.text((lx_t, bottom + 10), lab, fill=GREY, font=f)
     d.text((left, bottom + 36), "время Амстердам · свеча = 1 час (H1)", fill="#9a9a9a", font=_font(17))
 
     # ── цифры под графиком ──
