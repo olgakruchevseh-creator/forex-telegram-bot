@@ -77,6 +77,16 @@ def _reference_day(by_tf: dict, hourly: list[Candle]):
         import rejection_block_d1 as rb
         now = _utcnow()
         days = rb.ny_days(hourly, now)
+        # Stage121: «вчера» — относительно проверяемой H1, а не часов сервера.
+        # Последняя H1 дня (16:00 NY) закрывается ровно в 17:00 NY: по часам её
+        # день уже «закрыт», и Stage119 брал этот же день как PDH/PDL — пробой и
+        # снятие в последний час были невозможны, контекст Master — от своего дня.
+        cur_sd = None
+        if getattr(cfg, "STAGE121_PDHL_DAY_OF_BAR", True) and hourly:
+            t_cur = rb._dt(hourly[-1].dt)
+            cur_sd = rb.session_date(t_cur) if t_cur is not None else None
+            if cur_sd is not None:
+                days = [d for d in days if d.date < cur_sd.isoformat()]
         if not days:
             return None
         need = int(getattr(cfg, "RB_MIN_DAY_H1_BARS", 18))
@@ -87,7 +97,7 @@ def _reference_day(by_tf: dict, hourly: list[Candle]):
                 d = rb.session_date(t)
                 counts[d] = counts.get(d, 0) + 1
         closed = [d for d, n in counts.items() if n >= need and rb.day_bounds(d)[1] <= now
-                  and not market_hours.is_holiday_date(d)]
+                  and not market_hours.is_holiday_date(d) and (cur_sd is None or d < cur_sd)]
         last = days[-1]
         if closed and max(closed).isoformat() != last.date:
             return None
@@ -336,9 +346,23 @@ def render_chart(event: dict, by_tf: dict) -> io.BytesIO:
         i = white_card.index_of(bars, event.get("h1_dt"))
         zones = []
         try:
-            ref = _dt.fromisoformat(str(event.get("reference_dt"))[:19].replace("T", " "))
-            s_i = white_card.index_of(bars, ref.isoformat(sep=" "), 0)
-            e_i = white_card.index_of(bars, (ref + _td(days=1)).isoformat(sep=" "), len(bars)) - 1
+            raw_ref = str(event.get("reference_dt") or "")
+            if len(raw_ref) == 10 and getattr(cfg, "STAGE121_PDHL_CHART_NY_DAY", True) \
+                    and getattr(cfg, "STAGE119_PDHL_NY_DAY", True):
+                # Stage121: reference_dt после Stage119 — дата NY-дня, а не D1-свеча.
+                # День идёт с 17:00 NY накануне до 17:00 NY (22:00–22:00 UTC зимой),
+                # а не с полуночи UTC: иначе в серый блок попадали 2 часа уже нового дня.
+                import rejection_block_d1 as rb
+                from datetime import date as _date
+                d_s, d_e = rb.day_bounds(_date.fromisoformat(raw_ref))
+                start_key = d_s.replace(tzinfo=None).isoformat(sep=" ")
+                end_key = d_e.replace(tzinfo=None).isoformat(sep=" ")
+            else:
+                ref = _dt.fromisoformat(raw_ref[:19].replace("T", " "))
+                start_key = ref.isoformat(sep=" ")
+                end_key = (ref + _td(days=1)).isoformat(sep=" ")
+            s_i = white_card.index_of(bars, start_key, 0)
+            e_i = white_card.index_of(bars, end_key, len(bars)) - 1
             if e_i >= s_i:
                 zones.append({"low": event["day_low"], "high": event["day_high"], "color": "#8a8a8a",
                               "label": "вчерашний день", "start": s_i, "end": e_i})

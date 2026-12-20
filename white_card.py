@@ -723,13 +723,25 @@ def native_all() -> bool:
     return native_on() and bool(getattr(cfg, "STAGE120_WHITE_NATIVE_ALL", True))
 
 
-def last_ltf_index(ltf_bars, h1_bars, dt):
-    """Stage120: событие на закрытой H1 → последняя M15 этого часа (первая M15 часа ещё внутри зоны)."""
+def last_ltf_index(ltf_bars, h1_bars, dt, span_minutes=None):
+    """Stage120: событие на закрытой H1 → последняя M15 этого часа (первая M15 часа ещё внутри зоны).
+
+    Stage121: span_minutes — длина свечи, на которой случилось событие (H4 = 240, D1 = 1440,
+    M15 = 15). Без него время M15-свечи на :00 совпадало с открытием H1, и стрелка уезжала
+    на 45 минут вперёд («Консолидация»), а выход по H4/D1 указывал не на конец свечи («Фазы»).
+    """
     from datetime import datetime as _d, timedelta as _t
     rows = list(ltf_bars or [])
     if not rows:
         return 0
     key = str(dt or "")[:19].replace("T", " ")
+    if span_minutes and key and getattr(cfg, "STAGE121_LTF_EVENT_SPAN", True):
+        try:
+            end = (_d.fromisoformat(key) + _t(minutes=int(span_minutes))).isoformat(sep=" ")
+            i = index_of(rows, end, len(rows)) - 1
+            return max(0, min(len(rows) - 1, i))
+        except ValueError:
+            pass
     if key and any(str(getattr(b, "dt", ""))[:19] == key for b in (h1_bars or [])):
         try:
             end = (_d.fromisoformat(key) + _t(hours=1)).isoformat(sep=" ")

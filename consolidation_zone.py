@@ -458,7 +458,8 @@ def render_chart(zone: Zone, by_tf: dict) -> io.BytesIO:
         bars = _bars(by_tf, "M15")[-int(getattr(cfg, "CONSOLIDATION_CHART_LOOKBACK", 100)):]
         if not bars:
             return None
-        bi = white_card.last_ltf_index(bars, _bars(by_tf, "H1"), zone.breakout_dt) if zone.breakout_dt else len(bars) - 1
+        # Stage121: breakout_dt — это сама M15, закрывшаяся за зоной (детектор на M15)
+        bi = white_card.last_ltf_index(bars, _bars(by_tf, "H1"), zone.breakout_dt, 15) if zone.breakout_dt else len(bars) - 1
         return white_card.candle_chart(
             zone.symbol, bars, "M15",
             zones=[{"low": zone.low, "high": zone.high, "color": white_card.AMBER_T,

@@ -248,7 +248,9 @@ def render_chart(phase: Phase, by_tf: dict) -> io.BytesIO:
         bars = _bars(by_tf, "M15")[-max(72, int(getattr(cfg, "PHASE_CHART_LOOKBACK", 120))):]
         if not bars:
             return None
-        xi = white_card.last_ltf_index(bars, _bars(by_tf, "H1"), phase.exit_dt) if phase.exit_dt else len(bars) - 1
+        xi = (white_card.last_ltf_index(bars, _bars(by_tf, "H1"), phase.exit_dt,
+                                            {"D1": 1440, **TF_MINUTES}.get(phase.tf, 60))
+              if phase.exit_dt else len(bars) - 1)
         word = "накопление" if phase.kind == "accumulation" else "распределение"
         return white_card.candle_chart(
             phase.symbol, bars, "M15",

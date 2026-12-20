@@ -42,10 +42,20 @@ def test_breakout_uses_terminal_pdh(_bias, _now):
     assert ev["reference_dt"] == "2024-01-10"
 
 
-@patch.object(dhl, "_utcnow", return_value=datetime(2024, 1, 10, 22, 6, tzinfo=timezone.utc))
+@patch.object(dhl, "_utcnow", return_value=datetime(2024, 1, 10, 23, 6, tzinfo=timezone.utc))
 def test_day_closed_but_last_hour_missing_skips_scan(_now):
-    h1 = _h1(datetime(2024, 1, 10, 20, 0))  # 21:00 UTC ещё не пришла
+    # Stage121: свеча нового дня (22:00 UTC) уже пришла, а последний час прошлого дня
+    # (21:00 UTC) — нет. Позавчерашний день за вчерашний не берём.
+    h1 = [c for c in _h1(datetime(2024, 1, 10, 22, 0)) if c.dt != "2024-01-10 21:00:00"]
     assert dhl._reference_day({"D1": VENDOR_D1, "H1": h1}, h1) is None
+
+
+@patch.object(dhl, "_utcnow", return_value=datetime(2024, 1, 10, 22, 6, tzinfo=timezone.utc))
+def test_bar_of_same_day_keeps_its_yesterday_when_next_hour_lags(_now):
+    # Stage121: свеча 20:00 UTC — ещё день 10.01, её «вчера» — 09.01 (часы сервера не важны).
+    h1 = _h1(datetime(2024, 1, 10, 20, 0))
+    ref, _after = dhl._reference_day({"D1": VENDOR_D1, "H1": h1}, h1)
+    assert ref.dt == "2024-01-09"
 
 
 def test_rollback_uses_vendor_d1(monkeypatch):
