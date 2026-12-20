@@ -1958,6 +1958,10 @@ def _source_image_raw(text: str, source_text: str):
             return "smart_money_62_26", smart_money_62_26.image_for_alert(source_text)
         if "СНЯТИЕ ЛИКВИДНОСТИ" in text.upper():
             return "liquidity_sweep", liquidity_sweep.image_for_alert(source_text)
+        if "🔄 СТРУКТУРНЫЙ РЕТЕСТ ПОДТВЕРЖДЁН" in text and getattr(cfg, "STAGE120_RETEST_IMAGE_ROUTE", True):
+            # Stage120: в карточке есть «Пробитый уровень BOS» — слово «уровень» отсекало
+            # её в ветке ниже, и «Ретест» уходил без картинки.
+            return "retest", retest_confirmation.image_for_alert(source_text)
         if "РЕТЕСТ" in text.upper() and "ORDER BLOCK" not in text.upper() and "УРОВЕНЬ" not in text.upper() and "УРОВНЯ" not in text.upper():
             return "retest", retest_confirmation.image_for_alert(source_text)
         if "⛓️ CHAIN ENTRY" in text:

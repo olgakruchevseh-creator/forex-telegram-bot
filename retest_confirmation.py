@@ -256,6 +256,7 @@ def confirm_retest(setup: RetestSetup, h1: list[Candle], by_tf: dict,
         "structure_break_quality": break_quality.as_dict(),
         "structure_break_score": break_quality.score,
         "structure_break_signs": break_quality.sign_count,
+        "bos_dt": setup.bos_dt, "hold_dt": setup.hold_dt, "retest_dt": current.dt,  # Stage120: метки на картинке
     }
 
 
@@ -374,6 +375,9 @@ def render_retest_chart(symbol, candles, event, output_path):
             for key, label in names.items():
                 idx = event.get(key)
                 if isinstance(idx, int) and 0 <= idx < len(rows):
+                    if key == "confirm_index" and side and getattr(cfg, "STAGE120_RETEST_IMAGE_ROUTE", True):
+                        marks.append(white_card.arrow_mark(rows, side, f"ретест → {white_card.ru_side(side)}", idx))
+                        continue
                     marks.append({"index": idx, "price": float(val(rows[idx], "high")), "text": label,
                                   "color": white_card.INK, "below": False})
         if not marks and side:
@@ -446,9 +450,18 @@ def image_for_alert(text: str):
     candles = by_tf.get(tf) or by_tf.get("M15") or by_tf.get("H1") or []
     data = {
         "level": get(event, "level", get(event, "bos_level")),
-        "direction": get(event, "direction", get(event, "side", "")),
+        # Stage120: у события есть ключ direction=None — get() возвращал None, и стрелка ЛОНГ/ШОРТ пропадала.
+        "direction": (get(event, "direction") or get(event, "side", "")) if getattr(cfg, "STAGE120_RETEST_IMAGE_ROUTE", True)
+                     else get(event, "direction", get(event, "side", "")),
         "tf": tf,
     }
+    if getattr(cfg, "STAGE120_RETEST_IMAGE_ROUTE", True):
+        import white_card
+        rows = list(candles or [])[-80:]
+        for key, idx_key in (("bos_dt", "bos_index"), ("hold_dt", "hold_index"), ("retest_dt", "confirm_index")):
+            dt = get(event, key)
+            if dt and rows and str(dt)[:19] >= str(rows[0].dt)[:19]:
+                data[idx_key] = white_card.index_of(rows, dt)
     import tempfile, os, io
     with tempfile.TemporaryDirectory(prefix="retest_chart_") as td:
         path = os.path.join(td, "retest.png")

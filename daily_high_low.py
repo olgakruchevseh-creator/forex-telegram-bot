@@ -329,6 +329,30 @@ def format_message(event: dict) -> str:
 
 def render_chart(event: dict, by_tf: dict) -> io.BytesIO:
     """Readable H1 chart: candles stay unobstructed and the full price scale remains visible."""
+    import white_card
+    if white_card.native_all():  # Stage120: родной белый график
+        from datetime import datetime as _dt, timedelta as _td
+        bars = _bars(by_tf, "H1")[-max(36, int(getattr(cfg, "DAILY_LEVEL_CHART_LOOKBACK", 60))):]
+        i = white_card.index_of(bars, event.get("h1_dt"))
+        zones = []
+        try:
+            ref = _dt.fromisoformat(str(event.get("reference_dt"))[:19].replace("T", " "))
+            s_i = white_card.index_of(bars, ref.isoformat(sep=" "), 0)
+            e_i = white_card.index_of(bars, (ref + _td(days=1)).isoformat(sep=" "), len(bars)) - 1
+            if e_i >= s_i:
+                zones.append({"low": event["day_low"], "high": event["day_high"], "color": "#8a8a8a",
+                              "label": "вчерашний день", "start": s_i, "end": e_i})
+        except (TypeError, ValueError):
+            pass
+        word = "пробой" if "ПРОБОЙ" in str(event.get("name", "")).upper() else "снятие"
+        lvl = "PDH" if event.get("level_kind") == "HIGH" else "PDL"
+        return white_card.candle_chart(
+            event["symbol"], bars, "H1", zones=zones,
+            lines=[{"price": event["day_high"], "color": white_card.AMBER_T, "style": "solid", "label": "PDH"},
+                   {"price": event["day_low"], "color": white_card.BLUE, "style": "solid", "label": "PDL"},
+                   {"price": event["tr1"], "color": white_card.VIOLET, "style": "dash", "label": "TR1"}],
+            marks=[white_card.arrow_mark(bars, event["side"], f"{word} {lvl} → {white_card.ru_side(event['side'])}", i)],
+            name=f"daily_high_low_{event['symbol'].replace('/', '')}_{event['side']}.png")
     from PIL import Image, ImageDraw, ImageFont
 
     bars = _bars(by_tf, "H1")[-max(36, int(getattr(cfg, "DAILY_LEVEL_CHART_LOOKBACK", 60))):]

@@ -903,7 +903,10 @@ def render_m30(s: dict, st: dict, by_tf: dict, kind: str, events=None) -> io.Byt
     lx0, lx1 = max(rx0, lx0), min(rx1, max(lx1, lx0 + stepx))
     d.rectangle((lx0, py0 + 60, lx1, py1 - 20), fill=(150, 150, 150, 45))
     ltw = d.textlength("Лондон", font=_font(26, True))
-    d.text(((lx0 + lx1) / 2 - ltw / 2, py0 + 58), "Лондон", fill=INK, font=_font(26, True))
+    lxt = (lx0 + lx1) / 2 - ltw / 2
+    if getattr(cfg, "STAGE120_WHITE_TEXT_POLISH", True):
+        lxt = max(rx0, min(rx1 - ltw, lxt))  # Stage120: узкое окно у правого края — подпись не вылезает за панель
+    d.text((lxt, py0 + 58), "Лондон", fill=INK, font=_font(26, True))
     cw = max(4, stepx * 0.55)
     for i, c in enumerate(show):
         _candle(d, xof(i), cw, c.open, c.high, c.low, c.close, y)

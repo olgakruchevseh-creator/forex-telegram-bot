@@ -243,6 +243,20 @@ def format_message(phase: Phase, event: str) -> str:
 
 def render_chart(phase: Phase, by_tf: dict) -> io.BytesIO:
     """Закрытые M15-свечи с диапазоном фазы и подтверждённым выходом."""
+    import white_card
+    if white_card.native_all():  # Stage120: родной белый график
+        bars = _bars(by_tf, "M15")[-max(72, int(getattr(cfg, "PHASE_CHART_LOOKBACK", 120))):]
+        if not bars:
+            return None
+        xi = white_card.last_ltf_index(bars, _bars(by_tf, "H1"), phase.exit_dt) if phase.exit_dt else len(bars) - 1
+        word = "накопление" if phase.kind == "accumulation" else "распределение"
+        return white_card.candle_chart(
+            phase.symbol, bars, "M15",
+            zones=[{"low": phase.low, "high": phase.high,
+                    "color": white_card.AMBER_T if phase.kind == "accumulation" else white_card.BLUE,
+                    "label": f"фаза: {word} · {phase.tf}"}],
+            marks=[white_card.arrow_mark(bars, phase.side, f"выход → {white_card.ru_side(phase.side)}", xi)],
+            name=f"phase_{phase.symbol.replace('/', '')}_{phase.side}.png")
     from PIL import Image, ImageDraw, ImageFont
 
     bars = _bars(by_tf, "M15")[-max(72, int(getattr(cfg, "PHASE_CHART_LOOKBACK", 120))):]

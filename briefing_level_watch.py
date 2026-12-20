@@ -628,6 +628,44 @@ def _card_fonts():
             return default, default
 
 
+
+def _white_pair_card(symbol, bars, zones, events, outlook, h1_open):
+    import white_card
+    side = outlook.get("side")
+    p = float(bars[-1].close)
+    prices = [v for b in bars for v in (b.low, b.high)]
+    lo_, hi_ = min(prices), max(prices)
+    cols = {"support": white_card.GREEN_T, "resistance": white_card.RED_T, "current": white_card.AMBER_T}
+    hit = {e["watch_id"] for e in events}
+    zs = []
+    for z in zones:
+        if z["low"] < hi_ * 1.03 and z["high"] > lo_ * 0.97:
+            zs.append({"low": z["low"], "high": z["high"], "color": cols.get(z["kind"], "#8a8a8a"),
+                       "label": f"{z['label']}{' · событие' if z['id'] in hit else ''}"})
+    n = len(bars)
+    ev = next((i for i, b in enumerate(bars) if _parse_dt(b.dt) == h1_open), None)
+    vlines = [{"index": ev, "color": white_card.INK, "label": "событие H1"}] if ev is not None else []
+    legs, dots, lines = [], [], []
+    future = 8
+    if side in ("LONG", "SHORT"):
+        av = float(atr(bars, 14) or p * .001)
+        target = outlook.get("target")
+        goal = (target["low"] if side == "LONG" else target["high"]) if target else p + (1 if side == "LONG" else -1) * 1.5 * av
+        legs.append({"i0": n - 1, "p0": p, "i1": n - 1 + 5, "p1": goal, "color": white_card.side_color(side), "width": 5})
+        dots.append({"index": n - 1 + 5, "price": goal, "color": white_card.side_color(side), "text": "цель",
+                     "below": side == "SHORT"})
+        if outlook.get("invalid") is not None:
+            lines.append({"price": outlook["invalid"], "color": white_card.INK, "label": "отмена"})
+    else:
+        for key, word, col in (("break_up", "выше → ЛОНГ", white_card.GREEN_T), ("break_down", "ниже → ШОРТ", white_card.RED_T)):
+            if outlook.get(key) is not None:
+                lines.append({"price": outlook[key], "color": col, "label": word})
+    badge = ({"LONG": ("ЛОНГ ↑", white_card.GREEN_T), "SHORT": ("ШОРТ ↓", white_card.RED_T)}.get(side)
+             or ("НАБЛЮДЕНИЕ", "#6b6b6b"))
+    return white_card.candle_chart(symbol, bars, "H1", zones=zs, lines=lines, legs=legs, dots=dots, vlines=vlines,
+                                   extra_slots=future, title=f"{symbol} · уровни брифинга · H1", badge=badge,
+                                   name=f"levels_watch_{symbol.replace('/', '')}.png")
+
 def render_pair_card(symbol: str, by_tf: dict, zones: list[dict], events: list[dict],
                      outlook: dict, h1_open: datetime):
     """H1 picture: frozen briefing zones, the event candle, the next-move arrow."""
@@ -636,6 +674,9 @@ def render_pair_card(symbol: str, by_tf: dict, zones: list[dict], events: list[d
     bars = closed_candles((by_tf or {}).get("H1") or [], 60)[-48:]
     if len(bars) < 8:
         return None
+    import white_card
+    if white_card.native_all():  # Stage120: белый график с временем и ценами
+        return _white_pair_card(symbol, bars, zones, events, outlook, h1_open)
     width, height = 1100, 680
     img = Image.new("RGB", (width, height), "#10131d")
     draw = ImageDraw.Draw(img, "RGBA")

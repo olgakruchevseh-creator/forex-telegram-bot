@@ -251,6 +251,24 @@ def format_message(s: Signal) -> str:
 
 def render_chart(signal: Signal, by_tf: dict) -> io.BytesIO:
     """PNG: импульсная свеча, её зона и подтверждённый BOS."""
+    import white_card
+    if white_card.native_all():  # Stage120: родной белый график
+        bars = closed_candles(by_tf.get(signal.tf) or [], TF_MINUTES[signal.tf])[-48:]
+        if not bars:
+            return None
+        k = next((i for i, bar in enumerate(bars) if bar.dt == signal.dt), len(bars) - 1)
+        col = white_card.side_color(signal.side)
+        long_ = signal.side == "LONG"
+        return white_card.candle_chart(
+            signal.symbol, bars, signal.tf,
+            zones=[{"low": signal.zone_low, "high": signal.zone_high, "color": col,
+                    "label": "зона импульса", "start": max(0, k - 1)}],
+            lines=[{"price": signal.bos_level, "color": white_card.BLUE, "label": "BOS"}],
+            marks=[{"index": k, "price": bars[k].low if long_ else bars[k].high, "text": "импульс",
+                    "color": col, "below": long_},
+                   white_card.arrow_mark(bars, signal.side, white_card.ru_side(signal.side))] if k != len(bars) - 1 else
+                  [white_card.arrow_mark(bars, signal.side, f"импульс → {white_card.ru_side(signal.side)}")],
+            name=f"disbalance_{signal.symbol.replace('/', '')}_{signal.tf}.png")
     from PIL import Image, ImageDraw, ImageFont
 
     bars = closed_candles(by_tf.get(signal.tf) or [], TF_MINUTES[signal.tf])[-48:]

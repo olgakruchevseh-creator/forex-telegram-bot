@@ -53,6 +53,13 @@ _PENDING_CARDS: dict[str, tuple[dict, list[Candle]]] = {}
 _SKIP_LOGGED: set[str] = set()
 
 
+
+def _sess(e: dict) -> str:
+    """Stage120: «14:00 (Нью-Йорк)» читалось как время Нью-Йорка; это сессия, время — по Амстердаму."""
+    if getattr(cfg, "STAGE120_WHITE_TEXT_POLISH", True):
+        return f" · сессия {e['session']}"
+    return f" ({e['session']})"
+
 def _c(name: str, default):
     return getattr(cfg, name, default)
 
@@ -311,7 +318,7 @@ def _hm(iso: str) -> str:
 
 
 def _head(e: dict) -> str:
-    return f"💱 {e['symbol']} · свеча H4 {_hm(e['t0'])} ({e['session']}) · линия {fmt(e['symbol'], e['line'])}"
+    return f"💱 {e['symbol']} · свеча H4 {_hm(e['t0'])}{_sess(e)} · линия {fmt(e['symbol'], e['line'])}"
 
 
 def _drive_line(e: dict) -> str:
@@ -378,6 +385,42 @@ def format_resolution(e: dict) -> str:
 
 
 # ───────────────────────────── картинка ─────────────────────────────
+
+def _white_drive(e: dict, bars: list, entry_mode: bool):
+    import white_card
+    s = e["symbol"]; long_ = e["side"] == "LONG"
+    t0 = _dt(e["t0"])
+    i_open = next((i for i, b in enumerate(bars) if _dt(b.dt) == t0), 0)
+    idx = {b.dt: i for i, b in enumerate(bars)}
+    n_win = int(_c("H4OD_WINDOW_MINUTES", 120)) // 15
+    extra = 0
+    if not entry_mode and bars and e.get("window_end_utc"):
+        left = _dt(e["window_end_utc"]) - (_dt(bars[-1].dt) + timedelta(minutes=15))
+        extra = max(0, int(left.total_seconds() // 900)) + 1
+    vlines = [{"index": i_open, "color": white_card.AMBER_T, "label": "открытие H4"}]
+    if i_open + n_win < len(bars) + extra:
+        vlines.append({"index": i_open + n_win, "color": "#8a8a8a", "label": "конец окна"})
+    lines = [{"price": e["line"], "color": white_card.AMBER_T,
+              "label": "открытие H4" if entry_mode else "отмена · открытие H4"}]
+    di = idx.get(e.get("drive_dt"), i_open)
+    legs = [{"i0": i_open, "p0": e["line"], "i1": di, "p1": e["drive_price"],
+             "color": white_card.side_color(e["side"]), "width": 4}]
+    dots = [{"index": di, "price": e["drive_price"], "color": white_card.side_color(e["side"]), "text": "рывок",
+             "below": not long_}]
+    marks = []
+    if e.get("pull_dt") and e.get("pull_price") is not None:
+        dots.append({"index": idx.get(e["pull_dt"], di), "price": e["pull_price"], "color": white_card.BLUE,
+                     "text": "откат", "below": long_})
+    if entry_mode:
+        lines += [{"price": e["entry"], "color": white_card.INK, "style": "solid", "label": "вход"},
+                  {"price": e["stop"], "color": white_card.RED, "label": "стоп"},
+                  {"price": e["tp1"], "color": white_card.GREEN_T, "label": "TP1"},
+                  {"price": e["tp2"], "color": white_card.GREEN_T, "label": "TP2"}]
+        ti = idx.get(e.get("trigger_dt"), len(bars) - 1)
+        marks.append(white_card.arrow_mark(bars, e["side"], f"вход → {white_card.ru_side(e['side'])}", ti))
+    return white_card.candle_chart(s, bars, "M15", lines=lines, vlines=vlines, legs=legs, dots=dots, marks=marks,
+                                   extra_slots=extra, name=f"h4od_{s.replace('/', '')}.png")
+
 def render_chart(e: dict, m15: list[Candle]) -> io.BytesIO:
     from PIL import Image, ImageDraw, ImageFont
     s = e["symbol"]; long_ = e["side"] == "LONG"; w = 1 if long_ else -1
@@ -387,6 +430,9 @@ def render_chart(e: dict, m15: list[Candle]) -> io.BytesIO:
     before = [b for b in m15 if (d := _dt(b.dt)) and t0 - timedelta(hours=3) <= d < t0]
     after = [b for b in m15 if (d := _dt(b.dt)) and t0 <= d < anchor + timedelta(hours=4)]
     bars = (before + after)[-60:]
+    import white_card
+    if white_card.native_all() and bars:  # Stage120: родной белый график
+        return _white_drive(e, bars, entry_mode)
     W, H = 1200, 760
     im = Image.new("RGB", (W, H), "#10131d"); d = ImageDraw.Draw(im, "RGBA")
     try:
@@ -487,7 +533,7 @@ def render_chart(e: dict, m15: list[Candle]) -> io.BytesIO:
     d.text((L + 4, yl + 4 if long_ else yl - 22), f"открытие H4 {fmt(s, e['line'])}", fill="#f4dc4b", font=f_s)
     t0_local = t0.astimezone(AMSTERDAM).strftime("%d.%m %H:%M")
     d.text((L, 24), f"{s} · H4 OPEN DRIVE · M15", fill="#f1f5fb", font=f_big)
-    d.text((L, 58), f"свеча H4 {t0_local} · {e['session']} · тренд H1 {_bias_word(e['h1_bias'])}",
+    d.text((L, 58), f"свеча H4 {t0_local}{_sess(e)} · тренд H1 {_bias_word(e['h1_bias'])}",
            fill="#aeb7c6", font=f)
     if entry_mode:
         plaque, pc = ("ПОКУПКА ↑", "#37d67a") if long_ else ("ПРОДАЖА ↓", "#ff5c6c")

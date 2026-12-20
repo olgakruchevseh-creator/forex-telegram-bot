@@ -603,7 +603,9 @@ def render_chart(e: dict, by_tf: dict) -> io.BytesIO:
     # зона старшего ТФ
     band(L, X(min(len(bars) - 1, xi + 6)), *e["zone"], GREYZ)
     edge = e["zone"][0] if long_ else e["zone"][1]
-    d.text((L + 8, Y(edge) + (6 if long_ else -32)), f"Зона старшего ТФ · {e['zone_name']}", fill=rb.GREY, font=rb._font(20))
+    zone_lab = (L + 8, Y(edge) + (6 if long_ else -32), f"Зона старшего ТФ · {e['zone_name']}")
+    if not getattr(cfg, "STAGE120_WHITE_TEXT_POLISH", True):
+        d.text(zone_lab[:2], zone_lab[2], fill=rb.GREY, font=rb._font(20))
     if e.get("box"):
         bi = at(e["box_start_dt"])
         band(X(bi) - step / 2, X(xi) , *e["box"], (236, 236, 220, 150), "#a9a99a")
@@ -623,6 +625,13 @@ def render_chart(e: dict, by_tf: dict) -> io.BytesIO:
     cw = max(4, step * 0.58)
     for i, b in enumerate(bars):
         rb._candle(d, X(i), cw, b.open, b.high, b.low, b.close, Y)
+    if getattr(cfg, "STAGE120_WHITE_TEXT_POLISH", True):
+        # Stage120: подпись зоны поверх свечей на белой подложке (раньше свечи её перекрывали)
+        zf = rb._font(20)
+        zw = d.textlength(zone_lab[2], font=zf)
+        d.rounded_rectangle((zone_lab[0] - 4, zone_lab[1] - 2, zone_lab[0] + zw + 6, zone_lab[1] + 26), radius=6,
+                            fill=(255, 255, 255, 235))
+        d.text(zone_lab[:2], zone_lab[2], fill=rb.GREY, font=zf)
     # снятие и слом
     rb._dashed(d, X(li), Y(e["level"]), X(xi) + step, rb.RED, 3, 10, 7)
     d.text((X(xi) + step * 0.6, Y(e["extreme"]) + (6 if long_ else -34)), "Снятие", fill=rb.RED, font=fb, stroke_width=4, stroke_fill="#ffffff")

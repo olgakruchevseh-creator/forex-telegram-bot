@@ -211,6 +211,25 @@ def format_message(e: dict) -> str:
     ])
 
 def render_chart(e: dict, by_tf: dict) -> io.BytesIO:
+    import white_card
+    if white_card.native_all():  # Stage120: родной белый график
+        bars = closed_candles(by_tf.get("H1") or [], 60)[-48:]
+        if not bars:
+            return None
+        idx = {c.dt: i for i, c in enumerate(bars)}
+        ri = idx.get(e.get("ref_dt"), 0)
+        si = idx.get(e["sweep_dt"], max(0, len(bars) - 2))
+        ci = idx.get(e["confirm_dt"], len(bars) - 1)
+        long_ = e["side"] == "LONG"
+        return white_card.candle_chart(
+            e["symbol"], bars, "H1",
+            zones=[{"low": e["low"], "high": e["high"], "color": white_card.BLUE, "label": "диапазон CRT", "start": ri}],
+            lines=[{"price": e["mid"], "color": white_card.AMBER_T, "style": "dot", "label": "50%"},
+                   {"price": e["sweep_price"], "color": white_card.RED, "label": "отмена"}]
+                  + ([{"price": e["target"], "color": white_card.VIOLET, "label": "TR1"}] if e.get("target") is not None else []),
+            dots=[{"index": si, "price": e["sweep_price"], "color": white_card.RED}],
+            marks=[white_card.arrow_mark(bars, e["side"], f"возврат → {white_card.ru_side(e['side'])}", ci)],
+            name=f"crt_{e['symbol'].replace('/', '')}_{e['side']}.png")
     from PIL import Image, ImageDraw, ImageFont
     bars = closed_candles(by_tf.get("H1") or [], 60)[-48:]
     W,H=1200,720; im=Image.new("RGB",(W,H),"#10131d"); d=ImageDraw.Draw(im,"RGBA")

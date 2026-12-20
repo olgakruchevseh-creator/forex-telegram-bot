@@ -42,6 +42,7 @@ def _png_height(buf):
 
 
 def test_image_draws_legend_rows(monkeypatch):
+    monkeypatch.setattr(cfg, "STAGE120_WHITE_NATIVE_ALL", False)  # старый тёмный график; белый — в test_stage120
     k.reset_memory()
     bars = _bars()
     marks = [{"family": f, "label": k._LABELS[f], "tf": "H1", "color": "#ffffff", "source": "x",

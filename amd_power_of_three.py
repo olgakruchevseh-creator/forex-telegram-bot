@@ -304,6 +304,25 @@ def format_message(event: dict) -> str:
 
 def render_chart(event: dict, by_tf: dict) -> io.BytesIO:
     """Реальные H1-свечи с тремя фазами AMD и подтверждённым выходом."""
+    import white_card
+    if white_card.native_all():  # Stage120: родной белый график
+        bars = closed_candles(by_tf.get("H1") or [], TF_MINUTES["H1"])[-max(35, int(getattr(cfg, "AMD_CHART_LOOKBACK", 48))):]
+        if not bars:
+            return None
+        idx = {bar.dt: i for i, bar in enumerate(bars)}
+        mi = idx.get(event.get("manipulation_dt"), max(1, len(bars) - 3))
+        xi = idx.get(event.get("exit_dt"), len(bars) - 1)
+        bs = max(0, mi - int(getattr(cfg, "AMD_RANGE_BARS", 20)))
+        col = white_card.side_color(event["side"])
+        return white_card.candle_chart(
+            event["symbol"], bars, "H1",
+            zones=[{"low": event["low"], "high": event["high"], "color": white_card.AMBER_T, "label": "накопление",
+                    "start": bs, "end": max(bs, mi - 1)}],
+            dots=[{"index": mi, "price": event["manipulation"], "color": white_card.RED, "text": "манипуляция",
+                   "below": event["side"] == "LONG"}],
+            legs=[{"i0": mi, "p0": event["manipulation"], "i1": xi, "p1": event["close"], "color": col, "width": 4}],
+            marks=[white_card.arrow_mark(bars, event["side"], f"выход → {white_card.ru_side(event['side'])}", xi)],
+            name=f"amd_{event['symbol'].replace('/', '')}_{event['side']}.png")
     from PIL import Image, ImageDraw, ImageFont
 
     all_bars = closed_candles(by_tf.get("H1") or [], TF_MINUTES["H1"])

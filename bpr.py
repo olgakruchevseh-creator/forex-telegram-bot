@@ -290,6 +290,26 @@ def image_for_alert(text: str) -> io.BytesIO | None:
     card = _PENDING_CARDS.get(text)
     if not card or not getattr(cfg, "BPR_CHART_IMAGES_ENABLED", True): return None
     zone, by_tf = card
+    import white_card
+    if white_card.native_all():  # Stage120: родной белый график
+        bars = closed_candles(by_tf.get(zone.tf) or [], TF_MINUTES[zone.tf])[-56:]
+        if not bars:
+            return None
+        side = zone.delivered_side or ("LONG" if "LONG" in text.upper() else "SHORT" if "SHORT" in text.upper() else "")
+        start = white_card.index_of(bars, zone.created_dt, 0)
+        dots = []
+        for dt, word, up in ((zone.bull_fvg_dt, "FVG ↑", False), (zone.bear_fvg_dt, "FVG ↓", True)):
+            if dt and str(dt)[:19] >= str(bars[0].dt)[:19]:
+                j = white_card.index_of(bars, dt)
+                dots.append({"index": j, "price": bars[j].high if up else bars[j].low,
+                             "color": white_card.RED_T if up else white_card.GREEN_T})
+        return white_card.candle_chart(
+            zone.symbol, bars, zone.tf,
+            zones=[{"low": zone.low, "high": zone.high, "color": white_card.AMBER_T, "label": "BPR",
+                    "start": max(0, start - 1)}],
+            dots=dots,
+            marks=[white_card.arrow_mark(bars, side, f"реакция → {white_card.ru_side(side)}")] if side else [],
+            name=f"bpr_{zone.symbol.replace('/', '')}_{zone.tf}.png")
     from PIL import Image, ImageDraw, ImageFont
     bars = closed_candles(by_tf.get(zone.tf) or [], TF_MINUTES[zone.tf])[-56:]
     if not bars: return None

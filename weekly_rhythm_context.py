@@ -644,6 +644,13 @@ def render_chart(event: dict, by_tf: dict) -> io.BytesIO | None:
     from PIL import Image, ImageDraw, ImageFont
     ctx=event["ctx"]; bars=closed_candles((by_tf or {}).get("H4") or [],240)[-42:]
     if len(bars)<8:return None
+    import white_card
+    if white_card.native_all():  # Stage120: родной белый график
+        return white_card.candle_chart(event["symbol"], bars, "H4",
+            lines=[{"price": ctx.weekly_open, "color": white_card.AMBER_T, "style": "solid", "label": "открытие недели"},
+                   {"price": ctx.weekly_high, "color": white_card.BLUE, "label": "максимум недели"},
+                   {"price": ctx.weekly_low, "color": white_card.BLUE, "label": "минимум недели"}],
+            name=f"weekly_rhythm_{event['symbol'].replace('/', '')}.png")
     width,height=1200,720; left,right,top,bottom=70,1125,85,610
     vals=[v for b in bars for v in (b.low,b.high)]+[ctx.weekly_open,ctx.weekly_high,ctx.weekly_low,ctx.price]
     lo,hi=min(vals),max(vals); pad=max((hi-lo)*.08,abs(ctx.price)*.0001); lo-=pad; hi+=pad

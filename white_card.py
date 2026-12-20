@@ -43,20 +43,21 @@ MODULES: dict[str, tuple[str, list[str]]] = {
     "patterns": ("Паттерн", [
         "Тёмно-синие точки и линии — опоры фигуры, найденные детектором по закрытым свечам. "
         "Сплошная линия цвета сделки — уровень подтверждения (шея, пробой, точка D). "
-        "Чёрный пунктир — отмена, синие точки — цели (высота фигуры или TR1/TR2 по Карни). "
+        "Чёрный пунктир — отмена, синие точки — цели (высота фигуры или TR1/TR2 по Карни), если они есть в карточке. "
         "Стрелка — свеча подтверждения. Фигура не гарантирует продолжения."]),
     "disbalance": ("Дисбаланс", [
-        "Рамка — импульсная свеча. Цветная зона — зона импульса: при возврате к ней ждём реакцию. "
-        "Синий пунктир — пробитый уровень BOS."]),
+        "Стрелка «импульс» — импульсная свеча. Цветная зона — зона импульса: при возврате к ней ждём "
+        "реакцию. Синий пунктир — пробитый уровень BOS."]),
     "bpr": ("BPR · Balanced Price Range", [
-        "BPR — место, где перекрылись две встречные FVG. Цена вернулась в эту зону и отреагировала — "
-        "зона работает как поддержка/сопротивление."]),
+        "BPR — место, где перекрылись две встречные FVG (зелёная и красная точки — их свечи). Цена вернулась "
+        "в эту зону и отреагировала — зона работает как поддержка/сопротивление."]),
     "quasimodo": ("Квазимодо · QM", [
         "Квазимодо — ложное обновление экстремума и слом структуры. Зона QM — откуда ждём вход, "
         "отмена — за последним экстремумом."]),
     "killer": ("KILLER", [
-        "KILLER — совпали независимые семейства сигналов. Линии ENTRY / CANCEL / TR — вход, отмена "
-        "и цели. Прямоугольники — зоны семейств, список под графиком — какие семейства совпали."]),
+        "KILLER — совпали независимые семейства сигналов. Чёрная линия — вход, красный пунктир — отмена, "
+        "синие пунктиры — цели TR1–TR3. Цветные полосы и точечные линии — зоны и уровни семейств, список под "
+        "графиком — какие семейства совпали (бледные — M15/M5, не засчитаны)."]),
     "imbalance": ("Imbalance · FVG", [
         "FVG — разрыв между тенями 1-й и 3-й свечи импульса. Зона показывает, куда цена может "
         "вернуться; сама зона — не вход, вход только после реакции."]),
@@ -64,7 +65,8 @@ MODULES: dict[str, tuple[str, list[str]]] = {
         "Ломаная соединяет подтверждённые вершины и основания. Оценка внизу — сколько закрытых H1 "
         "обычно проходит до следующего угла."]),
     "amd": ("AMD · Power of Three", [
-        "AMD: накопление → манипуляция (ложный вынос против сделки) → распределение в сторону сделки."]),
+        "AMD: накопление (жёлтая зона) → манипуляция (красная точка, ложный вынос против сделки) → "
+        "распределение в сторону сделки (цветная линия к выходу)."]),
     "weekly_rhythm": ("Ритм недели", [
         "Ритм недели — где неделя обычно ставит экстремум по истории пары. Это фон, не вход."]),
     "crt": ("CRT · Candle Range Theory", [
@@ -110,11 +112,12 @@ MODULES: dict[str, tuple[str, list[str]]] = {
         "Цветные полосы — уровни поддержки/сопротивления. Пробой, удержание и отбой считаются "
         "только по закрытию свечи."]),
     "h4_open_sweep": ("H4 Open Sweep", [
-        "Жёлтый пунктир — открытие H4, синяя линия — уровень разворота. Цена сняла экстремум за "
-        "линией открытия и развернулась на M15 — вход, стоп за снятием."]),
+        "Жёлтый пунктир — открытие H4, синяя линия — уровень разворота, красная точка — снятие. Цена сняла "
+        "экстремум за линией открытия и развернулась на M15 — вход, стоп за снятием. Вертикали — открытие H4 "
+        "и конец окна."]),
     "h4_open_drive": ("H4 Open Drive", [
-        "Жёлтый пунктир — открытие H4. Рывок от открытия, который удержался на закрытых M15, — "
-        "продолжение в его сторону."]),
+        "Жёлтый пунктир — открытие H4, цветная линия — рывок от открытия. Рывок, который удержался на "
+        "закрытых M15, — продолжение в его сторону; вход после отката. Вертикали — открытие H4 и конец окна."]),
 }
 
 # Stage115: откат белого графика паттернов → прежняя подсказка (без линий отмены/целей).
@@ -286,11 +289,81 @@ def parse_card(text: str) -> dict:
             "facts": facts, "explain": explain, "when": when, "status": status}
 
 
+# Stage120: технические коды в значениях карточки → по-русски (только на картинке;
+# текст под фото не меняется).
+_RU_CODES = [
+    (r"\bRECOVERY_CLOSURE\b", "возврат закрытием"), (r"\bP3_DELIVERY_CONFIRMED\b", "фаза 3 подтверждена"),
+    (r"\bTREND\b", "тренд"), (r"\bRANGE\b", "диапазон"), (r"\bOld High\b", "старый максимум"),
+    (r"\bOld Low\b", "старый минимум"), (r"\bLOCAL\b", "локальный"), (r"\brank\b", "ранг"),
+    (r"\brejection wick\b", "отбойная тень"), (r"\bscore\b", "оценка"),
+]
+_RU_KEYS = {"Геометрия sweep": "Геометрия снятия", "Глубина mitigation": "Глубина возврата в зону",
+            "LTF структура": "Структура младшего ТФ", "MSS/BOS level": "Уровень слома MSS/BOS",
+            "QML / QM Zone": "Зона QM", "Liquidity extreme": "Экстремум ликвидности",
+            "Displacement": "Импульс", "QML freshness": "Свежесть QML", "CRT Range": "Диапазон CRT",
+            "H1 swing-структура": "Структура свингов H1", "Край sweep-свечи (trigger)": "Край свечи снятия"}
+_GENERIC_KEYS = ("ключевой уровень", "текущая цена")
+_NUM_RE = re.compile(r"^\s*(-?\d+(?:[.,]\d+)?)\s*$")
+
+
+def _polish_facts(facts: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Stage120: короткий ключ у длинных строк, без повтора одних и тех же цифр, без кодов."""
+    out = []
+    for key, val in facts:
+        if not key:
+            m = re.match(r"^(.{1,70}?):\s+(.+)$", val)
+            if m and " · " in m.group(1) and re.search(r"\d", m.group(2)):
+                key, val = m.group(1).split(" · ")[0].strip(), m.group(2).strip()
+        if not key and not re.search(r"\d", val) and len(val) > 50:
+            continue  # пояснительная фраза — в тексте под фото, на картинке место для цифр
+        if key.startswith("Продвижение от прошлой ступени") and val.startswith("0.00"):
+            continue  # Chain Entry №1: прошлой ступени нет
+        key = _RU_KEYS.get(key, key)
+        for pat, ru in _RU_CODES:
+            val = re.sub(pat, ru, val)
+        out.append((key, val))
+    nums = {}
+    for k, v in out:
+        m = _NUM_RE.match(v)
+        if m and k.lower() not in _GENERIC_KEYS:
+            nums.setdefault(m.group(1).replace(",", "."), k)
+    kept, seen = [], set()
+    for k, v in out:
+        m = _NUM_RE.match(v)
+        n = m.group(1).replace(",", ".") if m else None
+        if n and k.lower() in _GENERIC_KEYS and n in nums:
+            continue  # «Текущая цена 0.65721» = «Цена подтверждения 0.65721»
+        if n and (n, "generic") in seen and k.lower() in _GENERIC_KEYS:
+            continue
+        if n and k.lower() in _GENERIC_KEYS:
+            seen.add((n, "generic"))
+        kept.append((k, v))
+    return kept
+
+
+def _clean_title(name: str, title: str) -> str:
+    """Stage120: «CRT · Candle Range Theory · CRT — CANDLE RANGE THEORY · SHORT · КОНТЕКСТ ·
+    НЕ ТОРГОВЫЙ СИГНАЛ» → «CRT — CANDLE RANGE THEORY». Сторона и статус уже на плашке."""
+    norm = lambda t: re.sub(r"[^a-zа-яё0-9%]+", " ", t.lower()).split()
+    drop = {"long", "short", "лонг", "шорт", "контекст", "не торговый сигнал", "аналитика", "наблюдение",
+            "ждём", "ждем"}
+    parts = [p.strip() for p in re.split(r"\s·\s", title) if p.strip()]
+    parts = [p for p in parts if " ".join(norm(p)) not in drop]
+    sub = " · ".join(parts) or title
+    sub = re.sub(r"\s+[—-]\s+(LONG|SHORT|ЛОНГ|ШОРТ)\s*$", "", sub, flags=re.I).strip()
+    stop = {"of", "the", "и", "а"}
+    if name and not ({w for w in norm(name) if len(w) >= 2 and w not in stop} & set(norm(sub))):
+        sub = f"{name} · {sub}" if sub else name
+    return sub
+
+
 def card_facts(info: dict, limit: int) -> list[tuple[str, str]]:
     """Stage113: какие строки карточки выносить на картинку и в каком порядке."""
     facts = list(info["facts"])
     if not getattr(cfg, "STAGE113_WHITE_CARD_FIXES", True):
         return facts[:limit]
+    if getattr(cfg, "STAGE120_WHITE_TEXT_POLISH", True):
+        facts = _polish_facts(facts)
     if getattr(cfg, "STAGE114_WHITE_POLISH", True):
         # Stage114 (F114-2): у KILLER «Качество: 88» — повтор «Killer Score: 88/100»
         # (Stage113 это заявлял, но строка оставалась и занимала место).
@@ -395,22 +468,34 @@ def _place(occupied, y, h, lo, hi):
     return y
 
 
-def candle_chart(symbol: str, bars, tf: str, *, zones=(), lines=(), marks=(), name: str = "chart.png"):
+def candle_chart(symbol: str, bars, tf: str, *, zones=(), lines=(), marks=(), name: str = "chart.png",
+                 legs=(), dots=(), legend=(), vlines=(), extra_slots: int = 0, title: str = "",
+                 badge: tuple | None = None):
     """Белый график закрытых свечей.
 
-    zones: dict(low, high, color, label[, start]) — полоса (start — индекс свечи начала);
+    zones: dict(low, high, color, label[, start][, end]) — полоса (start/end — индексы свечей);
     lines: dict(price, color, style='dash'|'dot'|'solid', label);
     marks: dict(index, price, text, color, below=False) — стрелка к свече.
+    Stage120: legs — отрезки dict(i0, p0, i1, p1, color[, width][, dash]) (импульс, ZigZag);
+    dots — точки dict(index, price, color[, text][, below]); vlines — вертикали dict(index, color, label);
+    legend — строки под графиком (color, text[, dim]) — у KILLER список семейств;
+    extra_slots — пустые места справа (сколько свечей осталось до конца окна у карточек «⏳»);
+    title / badge — шапка над графиком (для картинок без белой карточки-обёртки, например брифинг).
     """
     from PIL import Image, ImageDraw
     rows = list(bars or [])
     if not rows:
         return None
-    CW, CH = 1000, 660
+    CW, CH0 = 1000, 660
+    CH = CH0 + (40 + 30 * len(legend) if legend else 0)
     im = Image.new("RGB", (CW, CH), WHITE)
     d = ImageDraw.Draw(im, "RGBA")
-    left, right, top, bottom = 16, CW - 112, 16, CH - 58
+    left, right, top, bottom = 16, CW - 112, 16, CH0 - 58
     prices = [v for r in rows for v in (_val(r, "low"), _val(r, "high"))]
+    for lg in legs:
+        prices += [float(lg["p0"]), float(lg["p1"])]
+    for dt_ in dots:
+        prices.append(float(dt_["price"]))
     for z in zones:
         prices += [float(z["low"]), float(z["high"])]
     for ln in lines:
@@ -418,7 +503,7 @@ def candle_chart(symbol: str, bars, tf: str, *, zones=(), lines=(), marks=(), na
     lo, hi = min(prices), max(prices)
     pad = max((hi - lo) * .07, 1e-9)
     lo, hi = lo - pad, hi + pad
-    n = len(rows)
+    n = len(rows) + max(0, int(extra_slots or 0))
 
     def X(i):
         return left + (i + .5) / n * (right - left)
@@ -437,11 +522,25 @@ def candle_chart(symbol: str, bars, tf: str, *, zones=(), lines=(), marks=(), na
     for z in zones:
         col = z.get("color", BLUE)
         x0 = X(max(0, min(n - 1, int(z.get("start", 0))))) - (right - left) / n / 2 if z.get("start") else left
+        x1 = (X(max(0, min(n - 1, int(z["end"])))) + (right - left) / n / 2) if z.get("end") is not None else right
         y1, y2 = Y(float(z["high"])), Y(float(z["low"]))
-        d.rectangle((x0, y1, right, y2), fill=col + "26", outline=col + "aa", width=2)
+        d.rectangle((x0, y1, max(x1, x0 + 4), max(y2, y1 + 2)), fill=col + "26", outline=col + "aa", width=2)
         if z.get("label"):
-            ty = _place(tags, y1 - 31 if y1 - 31 > top else y1 + 3, 30, top, bottom)
-            late.append((x0 + 6, ty, z["label"], col, False))
+            if getattr(cfg, "STAGE120_WHITE_NATIVE_ALL", True) and x0 > (left + right) / 2:
+                # Stage120: зона в правой половине — подпись справа, не наезжает на левые подписи линий
+                ty = _place(rtags, y1 - 31 if y1 - 31 > top else y1 + 3, 30, top, bottom)
+                late.append((right - 4, ty, z["label"], col, True))
+            else:
+                ty = _place(tags, y1 - 31 if y1 - 31 > top else y1 + 3, 30, top, bottom)
+                late.append((x0 + 6, ty, z["label"], col, False))
+    for vl in vlines:
+        i = max(0, min(n - 1, int(vl["index"])))
+        col = vl.get("color", BLUE)
+        for yy in range(int(top), int(bottom), 14):
+            d.line((X(i), yy, X(i), min(bottom, yy + 7)), fill=col + "99", width=2)
+        if vl.get("label"):
+            lw = d.textlength(vl["label"], font=_font(18, True)) + 16
+            late.append((max(left + 2, min(right - lw - 4, X(i) - lw / 2)), top + 2, vl["label"], col, False))
     cw = max(3, (right - left) / n * .62)
     for i, r in enumerate(rows):
         o, h, l, c = (_val(r, k) for k in ("open", "high", "low", "close"))
@@ -450,8 +549,48 @@ def candle_chart(symbol: str, bars, tf: str, *, zones=(), lines=(), marks=(), na
         d.line((x, Y(h), x, Y(l)), fill=col, width=2)
         a, b = sorted((Y(o), Y(c)))
         d.rectangle((x - cw / 2, a, x + cw / 2, max(b, a + 2)), fill=col)
+    for lg in legs:
+        i0, i1 = (max(0, min(n - 1, int(lg[k]))) for k in ("i0", "i1"))
+        pts = (X(i0), Y(float(lg["p0"])), X(i1), Y(float(lg["p1"])))
+        col, wd = lg.get("color", NAVY), int(lg.get("width", 4))
+        if lg.get("dash"):
+            steps = 14
+            for k in range(0, steps, 2):
+                a, b = k / steps, (k + 1) / steps
+                d.line((pts[0] + (pts[2] - pts[0]) * a, pts[1] + (pts[3] - pts[1]) * a,
+                        pts[0] + (pts[2] - pts[0]) * b, pts[1] + (pts[3] - pts[1]) * b), fill=col, width=wd)
+        else:
+            d.line(pts, fill=col, width=wd)
+    dboxes: list = []
+    for dt_ in dots:
+        i = max(0, min(n - 1, int(dt_["index"])))
+        x, yp, col = X(i), Y(float(dt_["price"])), dt_.get("color", NAVY)
+        d.ellipse((x - 7, yp - 7, x + 7, yp + 7), fill=col, outline=WHITE, width=2)
+        if dt_.get("text"):
+            f = _font(17, True)
+            tw = d.textlength(dt_["text"], font=f) + 12
+            ty = yp + 10 if dt_.get("below") else yp - 34
+            ty = max(top, min(bottom - 26, ty))
+            tx = max(left + 2, min(right - tw - 2, x - tw / 2))
+            # Stage120: не класть подпись точки на уже занятые подписи зон и других точек
+            busy = list(dboxes)
+            for lx_, ly_, lt_, _c, lr_ in late:
+                lw_ = d.textlength(lt_, font=_font(18, True)) + 16
+                busy.append((lx_ - lw_ if lr_ else lx_, ly_, (lx_ if lr_ else lx_ + lw_), ly_ + 29))
+            step_ = 28 if dt_.get("below") else -28
+            for _ in range(6):
+                if not any(tx < b[2] + 3 and tx + tw > b[0] - 3 and ty < b[3] + 3 and ty + 24 > b[1] - 3 for b in busy):
+                    break
+                nty = ty + step_
+                if not (top <= nty <= bottom - 26):
+                    step_ = -step_
+                    nty = ty + step_
+                ty = nty
+            dboxes.append((tx, ty, tx + tw, ty + 24))
+            d.rounded_rectangle((tx, ty, tx + tw, ty + 24), radius=6, fill=WHITE, outline=col, width=2)
+            d.text((tx + 6, ty + 2), dt_["text"], fill=col, font=f)
     fix = getattr(cfg, "STAGE113_WHITE_CARD_FIXES", True)
-    mboxes: list = []
+    mboxes: list = [(b[0], b[1], b[2], b[3]) for b in dboxes]
     for mk in marks:
         i = max(0, min(n - 1, int(mk["index"])))
         x, yp = X(i), Y(float(mk["price"]))
@@ -462,6 +601,8 @@ def candle_chart(symbol: str, bars, tf: str, *, zones=(), lines=(), marks=(), na
         f = _font(19, True)
         tw = d.textlength(mk["text"], font=f) + 16
         my = ya + (2 if below else -32)
+        if getattr(cfg, "STAGE120_WHITE_NATIVE_ALL", True):
+            my = max(top, min(bottom - 32, my))  # Stage120: подпись не заезжает на шкалу времени
         lx = max(left + 2, min(right - tw - 2, x - tw / 2))
         stick = ya
         if fix:
@@ -506,7 +647,7 @@ def candle_chart(symbol: str, bars, tf: str, *, zones=(), lines=(), marks=(), na
     step = max(1, n // 7)
     prev_day = None
     last_right = -1e9
-    for i in range(0, n, step):
+    for i in range(0, len(rows), step):
         t = _utc(getattr(rows[i], "dt", None) if not isinstance(rows[i], dict) else rows[i].get("dt"))
         if t is None:
             continue
@@ -526,6 +667,29 @@ def candle_chart(symbol: str, bars, tf: str, *, zones=(), lines=(), marks=(), na
         d.line((X(i), bottom, X(i), bottom + 6), fill=GREY, width=2)
         d.text((tx, bottom + 10), lab, fill=GREY, font=small)
     d.text((left, bottom + 34), f"время Амстердам · закрытые свечи {tf}", fill="#9a9a9a", font=_font(16))
+    if legend:
+        y = CH0 + 4
+        d.line((left, y, CW - 16, y), fill="#e2e2e0", width=2)
+        y += 12
+        for row in legend:
+            col, text = row[0], row[1]
+            dim = bool(row[2]) if len(row) > 2 else False
+            d.rectangle((left + 2, y + 5, left + 20, y + 23), fill=col + ("66" if dim else ""))
+            line = _wrap(d, text, _font(18), CW - left - 50)[0] if text else ""
+            d.text((left + 30, y + 2), line, fill="#8a8a8a" if dim else INK, font=_font(18))
+            y += 30
+    if title or badge:
+        hh = 60
+        full = Image.new("RGB", (CW, CH + hh), WHITE)
+        fd = ImageDraw.Draw(full, "RGBA")
+        fd.text((left, 14), title, fill=INK, font=_font(26, True))
+        if badge:
+            bt, bc = badge
+            bw = fd.textlength(bt, font=_font(22, True)) + 24
+            fd.rounded_rectangle((CW - 16 - bw, 10, CW - 16, 48), radius=9, fill=bc)
+            fd.text((CW - 16 - bw + 12, 15), bt, fill=WHITE, font=_font(22, True))
+        full.paste(im, (0, hh))
+        im = full
     out = io.BytesIO()
     out.name = name
     im.save(out, "PNG")
@@ -552,6 +716,40 @@ def arrow_mark(bars, side, text, index=None) -> dict:
 
 def native_on() -> bool:
     return bool(getattr(cfg, "STAGE112_WHITE_NATIVE_CHARTS", True))
+
+
+def native_all() -> bool:
+    """Stage120: родной белый график и у остальных 15 модулей (раньше — перекрашенный тёмный)."""
+    return native_on() and bool(getattr(cfg, "STAGE120_WHITE_NATIVE_ALL", True))
+
+
+def last_ltf_index(ltf_bars, h1_bars, dt):
+    """Stage120: событие на закрытой H1 → последняя M15 этого часа (первая M15 часа ещё внутри зоны)."""
+    from datetime import datetime as _d, timedelta as _t
+    rows = list(ltf_bars or [])
+    if not rows:
+        return 0
+    key = str(dt or "")[:19].replace("T", " ")
+    if key and any(str(getattr(b, "dt", ""))[:19] == key for b in (h1_bars or [])):
+        try:
+            end = (_d.fromisoformat(key) + _t(hours=1)).isoformat(sep=" ")
+            i = index_of(rows, end, len(rows)) - 1
+            return max(0, min(len(rows) - 1, i))
+        except ValueError:
+            pass
+    return index_of(rows, dt)
+
+
+def index_of(bars, dt, default=None):
+    """Индекс свечи с этим временем открытия (или первой после него)."""
+    rows = list(bars or [])
+    if dt:
+        key = str(dt)[:19].replace("T", " ")
+        for i, r in enumerate(rows):
+            rd = str(r.get("dt") if isinstance(r, dict) else getattr(r, "dt", ""))[:19].replace("T", " ")
+            if rd >= key:
+                return i
+    return (len(rows) - 1) if default is None else default
 
 
 TF_LABEL = {"h4_open_sweep": "H4 → M15", "h4_open_drive": "H4 → M15"}
@@ -624,7 +822,9 @@ def compose(chart, text: str, module: str, *, info_card: bool = False):
         d.text((W - 60 - w + 16, y + 13), side_word, fill=WHITE, font=f)
     y += 72
     sub = info["title"] or name
-    if name and name.lower() not in sub.lower() and module in MODULES:
+    if getattr(cfg, "STAGE120_WHITE_TEXT_POLISH", True) and module in MODULES:
+        sub = _clean_title(name, info["title"]) if info["title"] else name
+    elif name and name.lower() not in sub.lower() and module in MODULES:
         sub = f"{name} · {sub}"
     sub_col = INK if info["status"] in ("observe", "info") else (side_col if info["side"] and side_word else RED)
     for line in _wrap(d, sub, _font(34, True), W - 120):

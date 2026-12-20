@@ -1066,12 +1066,64 @@ def mark_delivered(text, now=None):
  _FULL_SENT[f"{c['pair']}|{c['side']}"]={"ts":float(now if now is not None else time.time()),
                                         "n":len((c.get("meta") or {}).get("families") or [])}
  _save_memory()
+_FAM_COLORS_WHITE={"#4da3ff":"#2f6fdb","#ffb020":"#c98a00","#b06cff":"#7b3fb5","#c58bff":"#8e5cc4",
+    "#ff6fae":"#d63c82","#3fd0c9":"#1a948e","#ffd84d":"#a88600","#9be564":"#4f9a1f","#ff8a5c":"#d9602e",
+    "#7fd1ff":"#2a8fc4","#ff5fd2":"#c0359f","#d8dde8":"#6b6b6b"}
+
+
+def _white_chart(c, pair, meta, bars):
+    """Stage120: KILLER на белом графике: вход/отмена/цели, зоны и уровни семейств, список семейств."""
+    import white_card
+    marks = list(meta.get("family_marks") or []) if getattr(cfg, "STAGE40_KILLER_FAMILY_CHART", True) else []
+    ltf_only = set(meta.get("ltf_only") or [])
+    try:
+        av = float(meta.get("atr") or 0) or atr(bars, 14)
+    except Exception:
+        av = 0.0
+    near = lambda p: av <= 0 or abs(float(p) - float(meta["entry"])) <= 4 * av
+    px = (lambda v: f"{v:.3f}") if "JPY" in pair else (lambda v: f"{v:.5f}")
+    zones, lines, legend = [], [], []
+    for m in marks:
+        col = _FAM_COLORS_WHITE.get(m.get("color") or "", m.get("color") or "#6b6b6b")
+        dim = m["family"] in ltf_only
+        if m.get("zone") and near(m["zone"][0]) and near(m["zone"][1]):
+            zones.append({"low": min(m["zone"]), "high": max(m["zone"]), "color": col,
+                          "label": "" if dim else m["label"]})
+        if m.get("level") and near(m["level"]):
+            lines.append({"price": m["level"], "color": col, "style": "dot",
+                          "label": "" if dim else (m.get("level_name") or m["label"])})
+        geo = []
+        if m.get("zone"):
+            geo.append(f"зона {px(m['zone'][0])}–{px(m['zone'][1])}")
+        if m.get("level"):
+            geo.append(f"{m.get('level_name') or 'уровень'} {px(m['level'])}")
+        if (m.get("zone") and not (near(m["zone"][0]) and near(m["zone"][1]))) or (m.get("level") and not near(m["level"])):
+            geo.append("за пределами графика")
+        parts = [m["label"], m.get("tf") or "", m.get("source") or ""] + geo + (["M15/M5 — не засчитано"] if dim else [])
+        legend.append((col, " · ".join(x for x in parts if x), dim))
+    if meta.get("missing"):
+        legend.append((white_card.AMBER_T, f"До полного KILLER не хватает семейств: {meta['missing']}"))
+    if meta.get("why"):
+        legend.append((white_card.AMBER_T, f"Полный KILLER не выдан: {meta['why']}"))
+    t = list(meta.get("targets") or [])
+    lines += [{"price": meta["entry"], "color": white_card.INK, "style": "solid", "label": "вход"},
+              {"price": meta["invalidation"], "color": white_card.RED, "style": "dash", "label": "отмена"}]
+    lines += [{"price": p, "color": white_card.BLUE, "style": "dash", "label": f"TR{k + 1}"} for k, p in enumerate(t[:3])]
+    side = c.get("side") or ""
+    return white_card.candle_chart(pair, bars, "H1", zones=zones, lines=lines, legend=legend,
+                                   marks=[white_card.arrow_mark(bars, side, white_card.ru_side(side))] if side else [],
+                                   name=f"killer_{pair.replace('/', '')}.png")
+
+
 def image_for_alert(text):
  c=_PENDING.get(text)
  if not c or not getattr(cfg,"KILLER_CHART_IMAGES_ENABLED",True):return None
  from PIL import Image,ImageDraw,ImageFont
  pair=c["pair"];meta=c["meta"]; bars=closed_candles(c["by_tf"].get("H1") or [],60)[-55:]
  if not bars:return None
+ import white_card
+ if white_card.native_all():  # Stage120: родной белый график + список семейств под ним
+  return _white_chart(c, pair, meta, bars)
  marks=list(meta.get("family_marks") or []) if getattr(cfg,"STAGE40_KILLER_FAMILY_CHART",True) else []
  ltf_only=set(meta.get("ltf_only") or [])
  rows=len(marks)+(1 if meta.get("missing") else 0)+(1 if meta.get("why") else 0)

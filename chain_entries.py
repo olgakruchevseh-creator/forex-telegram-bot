@@ -297,6 +297,20 @@ def format_message(event: dict, number: int) -> str:
 
 def render_chart(event: dict, by_tf: dict) -> io.BytesIO:
     """M15-график с уровнем BOS, пробоем, ретестом и подтверждением."""
+    import white_card
+    if white_card.native_all():  # Stage120: родной белый график
+        bars = _bars(by_tf, "M15")[-max(60, int(getattr(cfg, "CHAIN_CHART_LOOKBACK", 96))):]
+        if not bars:
+            return None
+        idx = {bar.dt: i for i, bar in enumerate(bars)}
+        bi = idx.get(event.get("bos_dt"), max(0, len(bars) - 8))
+        ei = idx.get(event.get("entry_dt"), len(bars) - 1)
+        return white_card.candle_chart(
+            event["symbol"], bars, "M15",
+            lines=[{"price": event["level"], "color": white_card.AMBER_T, "style": "solid", "label": "уровень BOS"}],
+            vlines=[{"index": bi, "color": white_card.BLUE, "label": "пробой"}],
+            marks=[white_card.arrow_mark(bars, event["side"], f"ретест → {white_card.ru_side(event['side'])}", ei)],
+            name=f"chain_{event['symbol'].replace('/', '')}_{event['side']}.png")
     from PIL import Image, ImageDraw, ImageFont
 
     bars = _bars(by_tf, "M15")[-max(60, int(getattr(cfg, "CHAIN_CHART_LOOKBACK", 96))):]

@@ -211,6 +211,25 @@ def format_message(event: dict) -> str:
 
 def render_chart(event: dict, by_tf: dict) -> io.BytesIO:
     """Реальные закрытые H1-свечи, импульс, golden zone и реакция."""
+    import white_card
+    if white_card.native_all():  # Stage120: родной белый график
+        bars = _bars(by_tf, "H1")[-max(36, int(getattr(cfg, "FIBONACCI_CHART_LOOKBACK", 60))):]
+        if not bars:
+            return None
+        idx = {bar.dt: i for i, bar in enumerate(bars)}
+        si = idx.get(event.get("impulse_start_dt"), 0)
+        ei = idx.get(event.get("impulse_end_dt"), max(0, len(bars) - 5))
+        ri = idx.get(event.get("reaction_dt"), len(bars) - 1)
+        return white_card.candle_chart(
+            event["symbol"], bars, "H1",
+            zones=[{"low": event["low"], "high": event["high"], "color": white_card.AMBER_T,
+                    "label": "зона 50–61,8%", "start": ei}],
+            legs=[{"i0": si, "p0": event["impulse_start"], "i1": ei, "p1": event["impulse_end"],
+                   "color": white_card.BLUE, "width": 4},
+                  {"i0": ei, "p0": event["impulse_end"], "i1": ri, "p1": event["close"],
+                   "color": white_card.AMBER_T, "width": 3, "dash": True}],
+            marks=[white_card.arrow_mark(bars, event["side"], f"реакция → {white_card.ru_side(event['side'])}", ri)],
+            name=f"fibonacci_{event['symbol'].replace('/', '')}_{event['side']}.png")
     from PIL import Image, ImageDraw, ImageFont
 
     bars = _bars(by_tf, "H1")[-max(36, int(getattr(cfg, "FIBONACCI_CHART_LOOKBACK", 60))):]

@@ -453,6 +453,18 @@ def format_message(zone: Zone) -> str:
     return quality_observer.register(message, zone.raw_quality or None, zone.quality, "consolidation_zone")
 
 def render_chart(zone: Zone, by_tf: dict) -> io.BytesIO:
+    import white_card
+    if white_card.native_all():  # Stage120: родной белый график
+        bars = _bars(by_tf, "M15")[-int(getattr(cfg, "CONSOLIDATION_CHART_LOOKBACK", 100)):]
+        if not bars:
+            return None
+        bi = white_card.last_ltf_index(bars, _bars(by_tf, "H1"), zone.breakout_dt) if zone.breakout_dt else len(bars) - 1
+        return white_card.candle_chart(
+            zone.symbol, bars, "M15",
+            zones=[{"low": zone.low, "high": zone.high, "color": white_card.AMBER_T,
+                    "label": f"зона консолидации · {zone.tf}"}],
+            marks=[white_card.arrow_mark(bars, zone.breakout_side, f"выход → {white_card.ru_side(zone.breakout_side)}", bi)],
+            name=f"consolidation_{zone.symbol.replace('/', '')}_{zone.breakout_side}.png")
     from PIL import Image, ImageDraw, ImageFont
     bars = _bars(by_tf, "M15")[-int(getattr(cfg, "CONSOLIDATION_CHART_LOOKBACK", 100)):]
     width, height = 1200, 720

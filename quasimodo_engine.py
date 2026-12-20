@@ -264,6 +264,18 @@ def image_for_alert(text):
     card=_PENDING_CARDS.get(text)
     if not card or not getattr(cfg,'QUASIMODO_CHART_IMAGES_ENABLED',True):return None
     z,by_tf=card
+    import white_card
+    if white_card.native_all():  # Stage120: родной белый график
+        bars=closed_candles(by_tf.get(z.tf) or [],TF_MINUTES[z.tf])[-60:]
+        if not bars: return None
+        side="LONG" if z.side>0 else "SHORT"
+        start=white_card.index_of(bars,z.created_dt,0)
+        return white_card.candle_chart(z.symbol,bars,z.tf,
+            zones=[{"low":z.zone_low,"high":z.zone_high,"color":white_card.side_color(side),"label":"зона QM","start":max(0,start-1)}],
+            lines=[{"price":z.mss_level,"color":white_card.BLUE,"label":"MSS/BOS"},
+                   {"price":z.extreme,"color":white_card.INK,"style":"dot","label":"экстремум"}],
+            marks=[white_card.arrow_mark(bars,side,f"реакция QM → {white_card.ru_side(side)}")],
+            name=f'quasimodo_{z.symbol.replace("/","")}_{z.tf}.png')
     from PIL import Image,ImageDraw,ImageFont
     bars=closed_candles(by_tf.get(z.tf) or [],TF_MINUTES[z.tf])[-60:]
     if not bars:return None

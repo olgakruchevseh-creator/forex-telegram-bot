@@ -485,6 +485,15 @@ def render_chart(e: dict, by_tf: dict):
         lines = [{"price": e["poc"], "color": white_card.VIOLET, "label": "POC"}]
         if e["profile"].vwap is not None:
             lines.append({"price": e["profile"].vwap, "color": white_card.AMBER_T, "style": "dot", "label": "VWAP"})
+        if white_card.native_all():
+            # Stage120: Naked / Composite POC есть в карточке — показываем, если они рядом с графиком
+            lo_, hi_ = min(b.low for b in bars), max(b.high for b in bars)
+            near_ = lambda p: lo_ - (hi_ - lo_) * .3 <= float(p) <= hi_ + (hi_ - lo_) * .3
+            naked = (e.get("naked_poc") or {}).get("price") if isinstance(e.get("naked_poc"), dict) else None
+            if naked is not None and near_(naked):
+                lines.append({"price": naked, "color": white_card.INK, "style": "dot", "label": "Naked POC"})
+            if e.get("composite_poc") is not None and near_(e["composite_poc"]):
+                lines.append({"price": e["composite_poc"], "color": "#8a8a8a", "style": "dot", "label": "Composite POC"})
         return white_card.candle_chart(
             e["symbol"], bars, "H1",
             zones=[{"low": e["val"], "high": e["vah"], "color": white_card.BLUE, "label": "зона стоимости VAL–VAH"}],

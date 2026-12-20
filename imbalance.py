@@ -268,6 +268,24 @@ def format_message(zone: FvgZone, event: str = "new") -> str:
 
 def render_chart(zone: FvgZone, event: str, by_tf: dict) -> io.BytesIO:
     """PNG: закрытые свечи, FVG-зона и подтверждённый ретест."""
+    import white_card
+    if white_card.native_all():  # Stage120: родной белый график
+        bars = closed_candles(by_tf.get(zone.tf) or [], TF_MINUTES[zone.tf])[-48:]
+        if not bars:
+            return None
+        k = next((i for i, bar in enumerate(bars) if bar.dt == zone.created_dt), len(bars) - 1)
+        col = white_card.side_color(zone.side)
+        imp = max(0, k - 1)
+        long_ = zone.side == "LONG"
+        marks = [{"index": imp, "price": bars[imp].low if long_ else bars[imp].high, "text": "импульс",
+                  "color": white_card.AMBER_T, "below": long_}]
+        if event in ("retest", "ifvg_retest") and imp != len(bars) - 1:
+            marks.append(white_card.arrow_mark(bars, zone.side, f"ретест → {white_card.ru_side(zone.side)}"))
+        return white_card.candle_chart(
+            zone.symbol, bars, zone.tf,
+            zones=[{"low": zone.low, "high": zone.high, "color": col,
+                    "label": f"{'IFVG' if event == 'ifvg_retest' else 'FVG'} · {_fvg_class(zone)}", "start": max(0, k - 2)}],
+            marks=marks, name=f"imbalance_{zone.symbol.replace('/', '')}_{zone.tf}_{event}.png")
     from PIL import Image, ImageDraw, ImageFont
 
     bars = closed_candles(by_tf.get(zone.tf) or [], TF_MINUTES[zone.tf])[-48:]

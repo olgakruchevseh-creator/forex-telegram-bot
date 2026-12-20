@@ -589,6 +589,44 @@ def format_message(s: dict) -> str:
 
 def render_chart(s: dict, by_tf: dict) -> io.BytesIO:
     """PNG со свечами, подтверждённым ZigZag и неподтверждённым хвостом."""
+    import white_card
+    if white_card.native_all():  # Stage120: родной белый график
+        from analysis import closed_candles as _cc, zigzag as _zz
+        tf = s.get("tf") if s.get("tf") in TF_MINUTES else "H1"
+        bars = _cc(by_tf.get(tf) or [], TF_MINUTES[tf])[-48:]
+        if len(bars) < 8:
+            tf = "H1"
+            bars = _cc(by_tf.get(tf) or [], 60)[-48:]
+        if not bars:
+            return None
+        swings = _zz(bars, cfg.ZIGZAG_PCT.get(tf, .18), cfg.ZIGZAG_MIN_BARS)
+        side = "LONG" if (s.get("side") or 0) > 0 else "SHORT"
+        col = white_card.side_color(side)
+        legs = [{"i0": a.index, "p0": a.price, "i1": b.index, "p1": b.price, "color": col, "width": 4}
+                for a, b in zip(swings, swings[1:])]
+        dots, ph, pl = [], None, None
+        for p in swings:
+            if p.kind == "high":
+                lab = swing_label("high", p.price, ph); ph = p.price
+            else:
+                lab = swing_label("low", p.price, pl); pl = p.price
+            dots.append({"index": p.index, "price": p.price, "color": col, "text": lab, "below": p.kind != "high"})
+        if swings:
+            legs.append({"i0": swings[-1].index, "p0": swings[-1].price, "i1": len(bars) - 1,
+                         "p1": bars[-1].close, "color": "#9a9a9a", "width": 3, "dash": True})
+        zones, lines = [], []
+        profiles = s.get("swing_profiles") or {}
+        ptf = "H1" if profiles.get("H1") else "H4"   # тот же профиль, что в тексте карточки
+        profile = profiles.get(ptf)
+        if profile:
+            va_lo, va_hi = float(profile.get("value_low") or 0), float(profile.get("value_high") or 0)
+            control = float(profile.get("control_price") or 0)
+            if va_lo and va_hi:
+                zones.append({"low": va_lo, "high": va_hi, "color": "#8a8a8a", "label": f"зона стоимости {ptf}"})
+            if control:
+                lines.append({"price": control, "color": white_card.AMBER_T, "label": f"контрольная цена {ptf}"})
+        return white_card.candle_chart(s["symbol"], bars, tf, zones=zones, lines=lines, legs=legs, dots=dots,
+                                       name=f"zigzag_{s['symbol'].replace('/', '')}_{tf}.png")
     from PIL import Image, ImageDraw, ImageFont
     from analysis import closed_candles, zigzag
 

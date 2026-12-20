@@ -1792,6 +1792,24 @@ def briefing_level_movement(symbol: str, snapshot: dict, h1: list[Candle],
 
 def render_chart(zone: Zone, event: str, side: str, closed_by_tf: dict[str, list[Candle]]) -> io.BytesIO:
     """График подтвержденного события Levels на реальных закрытых свечах."""
+    import white_card
+    if white_card.native_all():  # Stage120: родной белый график
+        tf = pick_work_tf(zone)
+        bars = (closed_by_tf.get(tf) or closed_by_tf.get("H1") or [])[-max(40, int(getattr(cfg, "LEVEL_CHART_LOOKBACK", 72))):]
+        if not bars:
+            return None
+        res = zone.kind == "resistance"
+        col = white_card.RED_T if res else white_card.GREEN_T
+        label = "сопротивление" if res else "поддержка"
+        marks = []
+        if side in ("LONG", "SHORT"):
+            what = _OTHER_EVENT_RU.get(event, "")
+            marks.append(white_card.arrow_mark(bars, side, f"{what} → {white_card.ru_side(side)}" if what else white_card.ru_side(side)))
+        return white_card.candle_chart(
+            zone.symbol, bars, tf,
+            zones=[{"low": zone.low, "high": zone.high, "color": col,
+                    "label": f"{label} · {format_tfs(zone.tfs)}"}],
+            marks=marks, name=f"levels_{zone.symbol.replace('/', '')}_{event}_{side or zone.kind}.png")
     from PIL import Image, ImageDraw, ImageFont
 
     tf = pick_work_tf(zone)
