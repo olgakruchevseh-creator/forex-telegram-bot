@@ -56,6 +56,50 @@ def _bars(by_tf: dict, tf: str) -> list[Candle]:
     return closed_candles(by_tf.get(tf) or [], TF_MINUTES[tf])
 
 
+def _reference_day(by_tf: dict, hourly: list[Candle]):
+    """Опорный день для PDH/PDL → (свеча-день, функция «H1 уже после этого дня») или None.
+
+    Stage119: день как в терминале AvaTrade — закрытие Нью-Йорка 17:00, собран из
+    закрытых H1 (тот же ny_days, что у «Дневного блока отказа»). D1 Twelve Data
+    закрывается в 20:00 UTC — это другая свеча: на истории 2012–2022 в 10–16% дней
+    её максимум или минимум не совпадает с терминальным.
+    Если только что закрытый NY-день ещё не собран (лаг последнего часа) — None:
+    лучше пропустить скан, чем взять позавчерашний день за вчерашний.
+    """
+    if getattr(cfg, "STAGE119_PDHL_NY_DAY", True):
+        from datetime import datetime, timezone
+        import market_hours
+        import rejection_block_d1 as rb
+        now = datetime.now(timezone.utc)
+        days = rb.ny_days(hourly, now)
+        if not days:
+            return None
+        need = int(getattr(cfg, "RB_MIN_DAY_H1_BARS", 18))
+        counts: dict = {}
+        for c in hourly:
+            t = rb._dt(c.dt)
+            if t is not None:
+                d = rb.session_date(t)
+                counts[d] = counts.get(d, 0) + 1
+        closed = [d for d, n in counts.items() if n >= need and rb.day_bounds(d)[1] <= now
+                  and not market_hours.is_holiday_date(d)]
+        last = days[-1]
+        if closed and max(closed).isoformat() != last.date:
+            return None
+        ref = Candle(last.date, float(last.open), float(last.high), float(last.low), float(last.close))
+        end = last.end
+
+        def after(c, _end=end):
+            t = rb._dt(c.dt)
+            return t is not None and t >= _end
+        return ref, after
+    daily = _bars(by_tf, "D1")
+    if not daily:
+        return None
+    ref = daily[-1]
+    return ref, (lambda c, _dt=ref.dt: c.dt > _dt)
+
+
 def _bias(tf: str, bars: list[Candle]) -> int:
     view = analyze_tf(tf, tf, bars) if len(bars) >= 20 else None
     return view.bias if view else 0
@@ -72,10 +116,13 @@ def analyze_pdh_pdl(by_tf: dict, candidate_side: int) -> PDContext | None:
     """Internal ICT/SMC context from Previous Day High/Low using closed candles only."""
     if not getattr(cfg, "PDH_PDL_CONTEXT_ENABLED", True) or candidate_side not in (-1, 1):
         return None
-    daily, hourly = _bars(by_tf, "D1"), _bars(by_tf, "H1")
-    if len(daily) < 1 or len(hourly) < 5:
+    hourly = _bars(by_tf, "H1")
+    if len(hourly) < 5:
         return None
-    ref = daily[-1]
+    picked = _reference_day(by_tf, hourly)
+    if picked is None:
+        return None
+    ref, after_ref = picked
     av = atr(hourly, 14)
     if av <= 0:
         return None
@@ -103,7 +150,7 @@ def analyze_pdh_pdl(by_tf: dict, candidate_side: int) -> PDContext | None:
         # level already traded through since the day closed is not «unswept».
         held = current.close > level if candidate_side > 0 else current.close < level
         reclaimed = reclaimed and held
-        today = [c for c in hourly if c.dt > ref.dt]
+        today = [c for c in hourly if after_ref(c)]
         taken = any(((level - c.low) if candidate_side > 0 else (c.high - level)) >= sweep_buf for c in today)
         beyond = current.close < level if candidate_side > 0 else current.close > level
         swept = swept or taken or beyond
@@ -128,10 +175,15 @@ def describe_pdh_pdl(ctx: PDContext | None) -> str:
 
 def detect_event(symbol: str, by_tf: dict, strength: dict[str, float]) -> dict | None:
     """Возвращает только событие на новой закрытой H1 относительно закрытой D1."""
-    daily, hourly = _bars(by_tf, "D1"), _bars(by_tf, "H1")
-    if len(daily) < 2 or len(hourly) < 20:
+    hourly = _bars(by_tf, "H1")
+    if len(hourly) < 20:
         return None
-    reference = daily[-1]
+    if not getattr(cfg, "STAGE119_PDHL_NY_DAY", True) and len(_bars(by_tf, "D1")) < 2:
+        return None
+    picked = _reference_day(by_tf, hourly)
+    if picked is None:
+        return None
+    reference, after_ref = picked
     prev, current = hourly[-2], hourly[-1]
     av = atr(hourly, 14)
     if av <= 0:
@@ -161,7 +213,7 @@ def detect_event(symbol: str, by_tf: dict, strength: dict[str, float]) -> dict |
         # cards came after an earlier H1 of the same day had already gone
         # through the level (breakout or previous pierce).
         lvl = event[3]
-        earlier = [c for c in hourly[:-1] if c.dt > reference.dt]
+        earlier = [c for c in hourly[:-1] if after_ref(c)]
         if event[0] == "HIGH":
             taken = any(c.high - lvl >= sweep_buffer for c in earlier)
         else:

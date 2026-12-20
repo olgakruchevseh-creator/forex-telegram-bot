@@ -2521,3 +2521,6 @@ STAGE118_PATTERN_CHASE_INTO_LEVEL = True   # «Паттерны»: блок вх
 STAGE118_CHASE_BODY_SUM_ATR = 2.0          # сумма тел серии по направлению, в ATR(H1)
 STAGE118_CHASE_LEVEL_ATR = 0.5             # расстояние закрытия до сопротивления/поддержки, в ATR(H1)
 STAGE118_CHASE_LEVEL_LOOKBACK_H1 = 18      # где искать уровень: 18 H1 до серии
+
+# ── Stage119 · PDH/PDL по дню терминала (20.12.2026) ──
+STAGE119_PDHL_NY_DAY = True   # «Максимум/минимум дня»: вчерашний день = закрытие Нью-Йорка 17:00 из H1 (как AvaTrade и «Блок отказа»), а не D1 Twelve Data 20:00 UTC. Откат: False

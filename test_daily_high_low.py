@@ -33,6 +33,10 @@ class DailyHighLowTests(unittest.TestCase):
         self.old = os.environ.get("STATE_DIR")
         self.tmp = tempfile.mkdtemp()
         os.environ["STATE_DIR"] = self.tmp
+        # Эти тесты проверяют геометрию на синтетической D1 поставщика (Stage119 — отдельный тест).
+        self._ny = patch.object(dhl.cfg, "STAGE119_PDHL_NY_DAY", False)
+        self._ny.start()
+        self.addCleanup(self._ny.stop)
 
     def tearDown(self):
         if self.old is None:

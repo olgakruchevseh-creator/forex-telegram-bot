@@ -81,6 +81,7 @@ def _pdh_market(earlier_high=1.1003):
 
 
 def test_pdh_second_take_is_not_a_sweep(monkeypatch):
+    monkeypatch.setattr(cfg, "STAGE119_PDHL_NY_DAY", False)  # синтетическая D1 поставщика
     monkeypatch.setattr(dhl, "_bias", lambda tf, bars: -1)
     assert dhl.detect_event("EUR/USD", _pdh_market(), {}) is None
     fresh = dhl.detect_event("EUR/USD", _pdh_market(earlier_high=1.0995), {})
@@ -113,6 +114,7 @@ def test_pdh_tr1_skips_extreme_already_traded_through(monkeypatch):
 
 
 def test_pdl_reclaim_lost_is_not_confirmation(monkeypatch):
+    monkeypatch.setattr(cfg, "STAGE119_PDHL_NY_DAY", False)  # синтетическая D1 поставщика
     d1 = [Candle(_dt(0, 1440), 1.0950, 1.1000, 1.0900, 1.0960),
           Candle(_dt(1, 1440), 1.0960, 1.1000, 1.0900, 1.0970)]
     h1 = [Candle(_dt(48 + i), 1.0915, 1.0921, 1.0909, 1.0916) for i in range(26)]
