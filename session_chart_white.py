@@ -227,6 +227,11 @@ def _pill(draw, x, y, text, color, size=20, fill=WHITE, bold=True, anchor_right=
 
 def _place(occupied: list[tuple[float, float]], y: float, h: float, lo: float, hi: float) -> float:
     """Сдвинуть подпись по вертикали, чтобы не налезала на уже поставленные."""
+    if getattr(cfg, "STAGE113_WHITE_CARD_FIXES", True):
+        # Stage113 (F113-3): прежний цикл качался между двумя занятыми местами и при
+        # 3–4 близких подписях (Эхо D1/H4/H1 + Pivot) клал одну прямо на другую.
+        import white_card
+        return white_card._place(occupied, y, h, lo, hi)
     y = max(lo, min(hi - h, y))
     for _ in range(40):
         clash = next(((a, b) for a, b in occupied if y < b + 3 and y + h > a - 3), None)

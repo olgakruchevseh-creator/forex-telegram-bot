@@ -1982,21 +1982,22 @@ def _source_image_raw(text: str, source_text: str):
     return "", None
 
 
-def _white(module: str, image, text: str):
-    """Stage112: белая карточка (крупный текст на картинке); ошибка → прежняя картинка."""
+def _white(module: str, image, text: str, *, info: bool = False):
+    """Stage112: белая карточка (крупный текст на картинке); ошибка → прежняя картинка.
+    Stage113: info=True — поток аналитики, плашка «АНАЛИТИКА», а не «ПОКУПКА/ПРОДАЖА»."""
     if image is None:
         return None
     try:
         import white_card
-        return white_card.apply(module, image, text)
+        return white_card.apply(module, image, text, info=info)
     except Exception:
         log.exception("STAGE112_WHITE_CARD_FAILED module=%s", module)
         return image
 
 
-def _source_image_for(text: str, source_text: str):
+def _source_image_for(text: str, source_text: str, *, info: bool = False):
     module, image = _source_image_raw(text, source_text)
-    return _white(module, image, source_text)
+    return _white(module, image, source_text, info=info)
 
 
 
@@ -3698,7 +3699,7 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                             info_text = "📖 АНАЛИТИКА · НЕ ТОРГОВЫЙ СИГНАЛ\n" + raw
                             # Stage41: INFO cards (Imbalance «НОВАЯ FVG», ZigZag
                             # pullback, CRT low R:R, Levels …) went out as text only.
-                            info_image = (_source_image_for(raw, raw)
+                            info_image = (_source_image_for(raw, raw, info=True)
                                           if getattr(cfg, "STAGE41_INFO_CARD_IMAGES", True) else None)
                             if info_image is None and getattr(cfg, "STAGE41_INFO_CARD_IMAGES", True):
                                 _log_missing_image(raw, "info")

@@ -117,7 +117,32 @@ MODULES: dict[str, tuple[str, list[str]]] = {
 
 # Строки карточки, которые не несут смысла на картинке.
 _SKIP_KEYS = ("Structural shift", "Оценка сценария", "Метка свечи", "Пара")
-_EXPLAIN_KEYS = ("Факт", "Смысл", "Вывод", "Что это", "Почему", "Идея")
+_EXPLAIN_KEYS = ("Факт", "Смысл", "Вывод", "Что это", "Почему", "Идея", "Что означает")
+_SIDE_KEYS = ("направление", "сторона сценария", "сторона")
+
+# Stage113 (F113-2): на картинку сначала цифры сделки, потом структура, потом остальное.
+# Раньше брались первые 9 строк: у KILLER это были Score/OHLC/контексты, а вход,
+# TR1–TR3 и отмена на картинку не попадали; у Silver Bullet — «ДЕТАЛИ» и время UTC
+# вместо SL/TR.
+_P0 = re.compile(r"^(вход|entry|цена подтверждения|цена закрытия|отмена|уровень отмены|стоп|sl\b|"
+                 r"tr\s?\d|tp\s?\d|ориентир tr|цел[ьи]|риск)", re.I)
+_P1 = re.compile(r"(зон|уровень|bos|fvg|mss|ликвидн|линия|снят|sweep|ключев|паттерн|pivot|poc|"
+                 r"\bval\b|\bvah\b|семейств|\bce\b|50%|order block|breaker|экстремум|триггер|окно)", re.I)
+
+
+def _rank(key: str, val: str) -> int:
+    head = key or val
+    if _P0.search(head):
+        return 0
+    if _P1.search(head):
+        return 1
+    return 2
+
+
+def _is_header(text: str) -> bool:
+    """«ДЕТАЛИ», «КОНТЕКСТ» — заголовок раздела, не факт."""
+    t = text.strip()
+    return bool(t) and len(t) <= 24 and t.upper() == t and not re.search(r"\d", t) and ":" not in t
 
 
 # ── шрифты ───────────────────────────────────────────────────────────────────
@@ -143,8 +168,18 @@ def _price(symbol: str, value: float) -> str:
 
 # ── разбор текста карточки ───────────────────────────────────────────────────
 
+# Stage113 (F113-5): галочки внутри строки несут смысл («H4 ✅ · H1 ✅ · D1 ➖») —
+# раньше они вырезались вместе с эмодзи и оставалось «H4 · H1 · D1».
+_MARKS = {"✅": "✓", "✔": "✓", "☑": "✓", "❌": "✗", "✖": "✗", "➖": "–"}
+
+
 def _strip(line: str) -> str:
-    out = "".join(ch for ch in line if ch in _KEEP_ARROWS or not _EMOJI_RE.match(ch))
+    body = line.lstrip()
+    if getattr(cfg, "STAGE113_WHITE_CARD_FIXES", True):
+        while body and (body[0] in _MARKS or _EMOJI_RE.match(body[0])) and body[0] not in _KEEP_ARROWS:
+            body = body[1:].lstrip()       # ведущий значок строки («✅ Факт:») просто убрать
+        body = "".join(_MARKS.get(ch, ch) for ch in body)
+    out = "".join(ch for ch in body if ch in _KEEP_ARROWS or ch in "✓✗" or not _EMOJI_RE.match(ch))
     out = re.sub(r"\s{2,}", " ", out).strip(" ·|-—")
     return out.lstrip("".join(_KEEP_ARROWS) + " ").strip()
 
@@ -154,7 +189,8 @@ def _side_of(text: str) -> str:
     hits = []
     for word, side in (("LONG", "LONG"), ("ЛОНГ", "LONG"), ("ПОКУПК", "LONG"), ("BUY", "LONG"),
                        ("SHORT", "SHORT"), ("ШОРТ", "SHORT"), ("ПРОДАЖ", "SHORT"), ("SELL", "SHORT")):
-        m = re.search(r"(?<![A-ZА-ЯЁ])" + word, up)
+        # Stage113 (F113-7): «BUY-SIDE / SELL-SIDE ликвидность» — не сторона сделки.
+        m = re.search(r"(?<![A-ZА-ЯЁ])" + word + r"(?![A-Z]|-SIDE|\s+SIDE)", up)
         if m:
             hits.append((m.start(), side))
     return min(hits)[1] if hits else ""
@@ -196,6 +232,7 @@ def parse_card(text: str) -> dict:
     if not tf:
         mt = _TF_RE.search(title)
         tf = mt.group(1) if mt else ""
+    fix = getattr(cfg, "STAGE113_WHITE_CARD_FIXES", True)
     facts: list[tuple[str, str]] = []
     explain: list[str] = []
     when = ""
@@ -218,8 +255,10 @@ def parse_card(text: str) -> dict:
             if not c:
                 continue
             key, sep, val = _split_kv(c)
-        if sep and key.lower().startswith("направление"):
+        if sep and key.lower().startswith(_SIDE_KEYS if fix else ("направление",)):
             continue  # сторона уже в шапке
+        if fix and not sep and _is_header(c):
+            continue
         if sep and key.lower().startswith("таймфрейм") and val.strip() == tf:
             continue
         if sep and not val.strip(" —-·"):
@@ -228,8 +267,23 @@ def parse_card(text: str) -> dict:
             facts.append((key, val.strip()))
         else:
             facts.append(("", c))
+    status = "trade"
+    if fix:
+        if "ЖДЁМ" in title.upper():
+            status = "wait"
+        elif "НАБЛЮДЕНИЕ" in title.upper() or "НЕ ВХОД" in title.upper():
+            status = "observe"
     return {"title": title, "symbol": symbol, "side": side, "tf": tf,
-            "facts": facts, "explain": explain, "when": when}
+            "facts": facts, "explain": explain, "when": when, "status": status}
+
+
+def card_facts(info: dict, limit: int) -> list[tuple[str, str]]:
+    """Stage113: какие строки карточки выносить на картинку и в каком порядке."""
+    facts = list(info["facts"])
+    if not getattr(cfg, "STAGE113_WHITE_CARD_FIXES", True):
+        return facts[:limit]
+    order = sorted(range(len(facts)), key=lambda i: (_rank(*facts[i]), i))
+    return [facts[i] for i in order[:limit]]
 
 
 # ── светлая перекраска тёмного графика ───────────────────────────────────────
@@ -295,7 +349,26 @@ def _pill(draw, x, y, text, color, size=19, right=False):
 
 
 def _place(occupied, y, h, lo, hi):
+    """Ближайшее к y свободное место по вертикали.
+
+    Stage113 (F113-3): прежний цикл «вниз, а если не влезает — вверх» на трёх-четырёх
+    близких линиях качался между двумя занятыми местами и через 40 шагов ставил
+    подпись прямо на соседнюю (у Silver Bullet TR2 пряталась под TR1)."""
     y = max(lo, min(hi - h, y))
+
+    def free(v):
+        return not any(v < b + 3 and v + h > a - 3 for a, b in occupied)
+
+    if getattr(cfg, "STAGE113_WHITE_CARD_FIXES", True):
+        if not free(y):
+            cands = {lo, hi - h}
+            for a, b in occupied:
+                cands.update((b + 4, a - h - 4))
+            cands = [v for v in cands if lo <= v <= hi - h and free(v)]
+            if cands:
+                y = min(cands, key=lambda v: (abs(v - y), v))
+        occupied.append((y, y + h))
+        return y
     for _ in range(40):
         clash = next(((a, b) for a, b in occupied if y < b + 3 and y + h > a - 3), None)
         if not clash:
@@ -347,7 +420,7 @@ def candle_chart(symbol: str, bars, tf: str, *, zones=(), lines=(), marks=(), na
     late = []
     for z in zones:
         col = z.get("color", BLUE)
-        x0 = X(max(0, int(z.get("start", 0)))) - (right - left) / n / 2 if z.get("start") else left
+        x0 = X(max(0, min(n - 1, int(z.get("start", 0))))) - (right - left) / n / 2 if z.get("start") else left
         y1, y2 = Y(float(z["high"])), Y(float(z["low"]))
         d.rectangle((x0, y1, right, y2), fill=col + "26", outline=col + "aa", width=2)
         if z.get("label"):
@@ -361,6 +434,8 @@ def candle_chart(symbol: str, bars, tf: str, *, zones=(), lines=(), marks=(), na
         d.line((x, Y(h), x, Y(l)), fill=col, width=2)
         a, b = sorted((Y(o), Y(c)))
         d.rectangle((x - cw / 2, a, x + cw / 2, max(b, a + 2)), fill=col)
+    fix = getattr(cfg, "STAGE113_WHITE_CARD_FIXES", True)
+    mboxes: list = []
     for mk in marks:
         i = max(0, min(n - 1, int(mk["index"])))
         x, yp = X(i), Y(float(mk["price"]))
@@ -368,14 +443,28 @@ def candle_chart(symbol: str, bars, tf: str, *, zones=(), lines=(), marks=(), na
         below = bool(mk.get("below"))
         ya = yp + (60 if below else -60)
         ya = max(top + 34, min(bottom - 8, ya))
-        d.line((x, ya, x, yp + (8 if below else -8)), fill=col, width=3)
-        tip = yp + (6 if below else -6)
-        d.polygon([(x, tip), (x - 8, tip + (14 if below else -14)), (x + 8, tip + (14 if below else -14))], fill=col)
         f = _font(19, True)
         tw = d.textlength(mk["text"], font=f) + 16
         my = ya + (2 if below else -32)
+        lx = max(left + 2, min(right - tw - 2, x - tw / 2))
+        stick = ya
+        if fix:
+            # Stage113 (F113-4): метки соседних свечей (BOS / удержание / ретест /
+            # подтверждение) ложились одна на другую. Сдвигаем подпись дальше от свечи.
+            for _ in range(8):
+                hit = any(lx < bx1 + 4 and lx + tw > bx0 - 4 and my < by1 + 3 and my + 30 > by0 - 3
+                          for bx0, by0, bx1, by1 in mboxes)
+                nxt = my + (34 if below else -34)
+                if not hit or not (top <= nxt <= bottom - 30):
+                    break
+                my = nxt
+            mboxes.append((lx, my, lx + tw, my + 30))
+            stick = my if below else my + 30
+        d.line((x, stick, x, yp + (8 if below else -8)), fill=col, width=3)
+        tip = yp + (6 if below else -6)
+        d.polygon([(x, tip), (x - 8, tip + (14 if below else -14)), (x + 8, tip + (14 if below else -14))], fill=col)
         rtags.append((my, my + 30))
-        late.append((max(left + 2, min(right - tw - 2, x - tw / 2)), my, mk["text"], col, False))
+        late.append((lx, my, mk["text"], col, False))
     for ln in lines:
         col, yy = ln.get("color", INK), Y(float(ln["price"]))
         style = ln.get("style", "dash")
@@ -400,6 +489,7 @@ def candle_chart(symbol: str, bars, tf: str, *, zones=(), lines=(), marks=(), na
     tz = _local_tz()
     step = max(1, n // 7)
     prev_day = None
+    last_right = -1e9
     for i in range(0, n, step):
         t = _utc(getattr(rows[i], "dt", None) if not isinstance(rows[i], dict) else rows[i].get("dt"))
         if t is None:
@@ -411,9 +501,12 @@ def candle_chart(symbol: str, bars, tf: str, *, zones=(), lines=(), marks=(), na
             lab = loc.strftime("%d.%m %H:%M")
         else:
             lab = loc.strftime("%H:%M")
-        prev_day = loc.date()
         tw = d.textlength(lab, font=small)
         tx = max(2, min(right - tw, X(i) - tw / 2))
+        if fix and tx < last_right + 10:
+            continue  # Stage113: «13.12 14:00» и «14.12 00:00» налезали друг на друга
+        prev_day = loc.date()
+        last_right = tx + tw
         d.line((X(i), bottom, X(i), bottom + 6), fill=GREY, width=2)
         d.text((tx, bottom + 10), lab, fill=GREY, font=small)
     d.text((left, bottom + 34), f"время Амстердам · закрытые свечи {tf}", fill="#9a9a9a", font=_font(16))
@@ -450,21 +543,56 @@ TF_LABEL = {"h4_open_sweep": "H4 → M15", "h4_open_drive": "H4 → M15"}
 
 # ── сборка карточки ──────────────────────────────────────────────────────────
 
-def _side_word(side: str) -> tuple[str, str]:
+# Stage113 (F113-1): карточки «⏳ ЖДЁМ», KILLER-3/4 «НАБЛЮДЕНИЕ · НЕ ВХОД» и аналитика
+# (поток INFO) получали ту же плашку «ПОКУПКА ↑ / ПРОДАЖА ↓», что и вход. Теперь
+# плашка говорит, что это за карточка.
+WAIT_TIPS = {
+    "h4_open_sweep": ["Жёлтый пунктир — открытие H4. Цена сняла экстремум за линией открытия, "
+                      "разворота ещё нет. Вход — только если M15 закроется за уровнем разворота "
+                      "до конца окна; нет закрытия — нет сделки."],
+    "h4_open_drive": ["Жёлтый пунктир — открытие H4. Рывок от открытия держится, но входа ещё нет: "
+                      "ждём откат, который не дойдёт до линии, и закрытие M15 дальше прошлой. "
+                      "Возврат к линии — отмена."],
+}
+_STATUS_WORD = {"wait": "ЖДЁМ", "observe": "НАБЛЮДЕНИЕ", "info": "АНАЛИТИКА"}
+_STATUS_NOTE = {"wait": "входа ещё нет", "observe": "наблюдение, не вход", "info": "не торговый сигнал"}
+
+
+def _side_word(side: str, status: str = "trade") -> tuple[str, str]:
+    if status in _STATUS_WORD:
+        arrow = {"LONG": " ↑", "SHORT": " ↓"}.get(side, "")
+        return _STATUS_WORD[status] + arrow, (AMBER_T if status == "wait" else GREY)
     return {"LONG": ("ПОКУПКА ↑", GREEN_T), "SHORT": ("ПРОДАЖА ↓", RED_T)}.get(side, ("", GREY))
 
 
-def compose(chart, text: str, module: str):
+def compose(chart, text: str, module: str, *, info_card: bool = False):
     """chart — PIL.Image (уже светлый). Возвращает PIL.Image карточки."""
     from PIL import Image, ImageDraw
+    fix = getattr(cfg, "STAGE113_WHITE_CARD_FIXES", True)
     info = parse_card(text)
+    if fix and info_card and info["status"] == "trade":
+        info["status"] = "info"
     name, tips = MODULES.get(module, (info["title"] or "Сигнал", []))
+    if fix and info["status"] == "wait" and module in WAIT_TIPS:
+        tips = WAIT_TIPS[module]
+    if fix and module == "patterns":
+        # Stage113: имя фигуры — в подзаголовок, а не строкой среди цифр.
+        figure = next((v for k, v in info["facts"] if k == "Паттерн" and v), "")
+        if figure:
+            info["title"] = figure
+            info["facts"] = [(k, v) for k, v in info["facts"] if k != "Паттерн"]
+    if fix and info["title"].upper().startswith("РЕШЕНИЕ"):
+        info["title"] = ""  # Silver Bullet: «РЕШЕНИЕ: SHORT · EUR/USD» дублирует шапку
     im = Image.new("RGB", (W, 4200), BG)
     d = ImageDraw.Draw(im, "RGBA")
     y = 40
     head = " · ".join(x for x in (info["symbol"], TF_LABEL.get(module, info["tf"])) if x) or name
-    side_word, side_col = _side_word(info["side"])
+    side_word, side_col = _side_word(info["side"], info["status"])
     f_head = _font(56, True)
+    if side_word:
+        pill_w = d.textlength(side_word, font=_font(30, True)) + 32
+        while f_head.size > 36 and d.textlength(head, font=f_head) > W - 160 - pill_w:
+            f_head = _font(f_head.size - 4, True)  # длинная шапка не наезжает на плашку
     d.text((60, y), head, fill=INK, font=f_head)
     if side_word:
         f = _font(30, True)
@@ -475,12 +603,13 @@ def compose(chart, text: str, module: str):
     sub = info["title"] or name
     if name and name.lower() not in sub.lower() and module in MODULES:
         sub = f"{name} · {sub}"
+    sub_col = INK if info["status"] in ("observe", "info") else (side_col if info["side"] and side_word else RED)
     for line in _wrap(d, sub, _font(34, True), W - 120):
-        d.text((60, y), line, fill=side_col if info["side"] else RED, font=_font(34, True)); y += 44
+        d.text((60, y), line, fill=sub_col, font=_font(34, True)); y += 44
     y += 14
     # Цифры карточки.
     limit = int(getattr(cfg, "STAGE112_CARD_MAX_FACTS", 9))
-    facts = info["facts"][:limit]
+    facts = card_facts(info, limit)
     f_k, f_v = _font(26), _font(26, True)
     for key, val in facts:
         if key:
@@ -523,15 +652,18 @@ def compose(chart, text: str, module: str):
                 d.text((104, yy), line, fill="#222222", font=f); yy += 34
             yy += 10
         y += height
-    note = (info["when"] + " · " if info["when"] else "") + "только закрытые свечи · подробности — в тексте под фото"
+    tail = _STATUS_NOTE.get(info["status"])
+    note = ((info["when"] + " · " if info["when"] else "") + "только закрытые свечи · "
+            + (tail + " · " if tail else "") + "подробности — в тексте под фото")
     for line in _wrap(d, note, _font(18), W - 120):
         y += 26
         d.text((60, y), line, fill="#9a9a9a", font=_font(18))
     return im.crop((0, 0, W, min(im.height, y + 44)))
 
 
-def apply(module: str, image, text: str):
-    """Белая карточка вместо картинки модуля. Ошибка → прежняя картинка."""
+def apply(module: str, image, text: str, *, info: bool = False):
+    """Белая карточка вместо картинки модуля. Ошибка → прежняя картинка.
+    info=True — карточка идёт в поток «📖 АНАЛИТИКА · НЕ ТОРГОВЫЙ СИГНАЛ» (Stage113)."""
     if image is None or not getattr(cfg, "STAGE112_WHITE_MODULE_CARDS", True) or module in NATIVE_WHITE:
         return image
     try:
@@ -544,7 +676,7 @@ def apply(module: str, image, text: str):
         if src.width == W and not is_dark(src) and src.getpixel((5, 5))[:3] == (0xf1, 0xf1, 0xef):
             return image  # уже белая карточка (защита от двойной обёртки)
         chart = lighten(src) if is_dark(src) else src.convert("RGB")
-        card = compose(chart, text, module)
+        card = compose(chart, text, module, info_card=info)
         out = io.BytesIO()
         out.name = getattr(image, "name", None) or f"{module}.png"
         if not str(out.name).lower().endswith(".png"):
