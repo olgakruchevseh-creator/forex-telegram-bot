@@ -3980,6 +3980,12 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                     side = _direct_signal_side(source_text)
                     early = ohlc_movement.early_entry_check(market.get(pair) or {}, side)
                     if early.get("allow", True):
+                        # Stage118: разгон 1–3 большими свечами прямо в уровень.
+                        _chase = ohlc_movement.chase_into_level_check(market.get(pair) or {}, side)
+                        if not _chase.get("allow", True):
+                            early = {**_chase, "impulse_age": _chase.get("run_bars"),
+                                     "travel_atr": _chase.get("body_sum_atr")}
+                    if early.get("allow", True):
                         significant_alerts.append(source_text)
                     else:
                         try:

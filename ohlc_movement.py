@@ -284,3 +284,48 @@ def capped_event_quality(guard: dict, source_quality: int | float, module_cap: i
         return max(0, min(int(module_cap), int(round(value))))
     except (ValueError, TypeError, OverflowError):
         return max(0, min(int(module_cap), int(source_quality)))
+
+
+def chase_into_level_check(by_tf: dict, side) -> dict:
+    """Stage118: «поздний вход за большими свечами» (Monxaiding_Traid, правило 5).
+
+    Блок нового входа, если последние 1–3 закрытые H1 подряд идут в сторону
+    сделки, их тела вместе больше STAGE118_CHASE_BODY_SUM_ATR × ATR и цена
+    закрылась в пределах STAGE118_CHASE_LEVEL_ATR × ATR от ближайшего
+    сопротивления (LONG) / поддержки (SHORT) — экстремума H1 до этой серии.
+    Дополняет early_entry_check: тот ловит растянутый ход без учёта уровня,
+    этот — разгон прямо в уровень. Только закрытые свечи, направление не создаёт.
+    """
+    from analysis import closed_candles
+    if isinstance(side, str):
+        side_i = 1 if side.upper() == "LONG" else -1 if side.upper() == "SHORT" else 0
+    else:
+        side_i = 1 if side == 1 else -1 if side == -1 else 0
+    if not getattr(cfg, "STAGE118_PATTERN_CHASE_INTO_LEVEL", True) or side_i not in (-1, 1):
+        return {"allow": True, "reason": "disabled"}
+    bars = closed_candles((by_tf or {}).get("H1") or [], 60)
+    look = max(6, int(getattr(cfg, "STAGE118_CHASE_LEVEL_LOOKBACK_H1", 18)))
+    if len(bars) < look + 16:
+        return {"allow": True, "reason": "insufficient_data"}
+    av = float(atr(bars, 14) or 0)
+    if not math.isfinite(av) or av <= 0:
+        return {"allow": True, "reason": "insufficient_atr"}
+    run_body = 0.0
+    run_bars = 0
+    for c in reversed(bars[-3:]):
+        move = (float(c.close) - float(c.open)) * side_i
+        if move <= 0:
+            break
+        run_body += move
+        run_bars += 1
+    body_atr = run_body / av
+    # Уровень — экстремум до последних трёх свечей (сама серия его не рисует).
+    ref = bars[-(look + 3):-3]
+    level = max(float(c.high) for c in ref) if side_i > 0 else min(float(c.low) for c in ref)
+    dist_atr = abs(level - float(bars[-1].close)) / av
+    out = {"allow": True, "reason": "no_chase", "run_bars": run_bars,
+           "body_sum_atr": round(body_atr, 3), "level": level, "level_dist_atr": round(dist_atr, 3)}
+    if (body_atr > float(getattr(cfg, "STAGE118_CHASE_BODY_SUM_ATR", 2.0))
+            and dist_atr <= float(getattr(cfg, "STAGE118_CHASE_LEVEL_ATR", 0.5))):
+        out.update(allow=False, reason="chase_into_level")
+    return out

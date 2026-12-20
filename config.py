@@ -2513,3 +2513,11 @@ STAGE116_OUTSIDE_CLOSE_RESOLVES = True  # outside-свеча, закрытая �
 STAGE117_OUTSIDE_NO_DOUBLE_COUNT = True       # две outside-свечи подряд: одно закрытие не даёт ±6 дважды (Stage116 считал +12)
 STAGE117_PATTERN_LABELS_AVOID_CANDLES = True  # график «Паттернов»: плашки ПОДТВЕРЖДЕНИЕ/опор/линий сначала ищут место, где не закрывают свечи
 STAGE117_SESSION_LEGEND_PRESENT_ONLY = True   # картинка сессии: в легенде нет Pivot/ATR, если их нет на графике; есть Квазимодо, если он нарисован
+
+# ── Stage118 · «5 манипуляций рынка» (Monxaiding_Traid) для «Паттернов» (20.12.2026) ──
+# Правила 1–4 в боте уже есть (ловушка пробоя/снятие ликвидности — killer_trap_guard для всех модулей,
+# Turtle Soup, CRT, IDM, H4 Open Sweep). Новое только правило 5: разгон 1–3 свечами прямо в уровень.
+STAGE118_PATTERN_CHASE_INTO_LEVEL = True   # «Паттерны»: блок входа после 1–3 свечей подряд с телами >2 ATR у уровня (±0.5 ATR). Откат: False
+STAGE118_CHASE_BODY_SUM_ATR = 2.0          # сумма тел серии по направлению, в ATR(H1)
+STAGE118_CHASE_LEVEL_ATR = 0.5             # расстояние закрытия до сопротивления/поддержки, в ATR(H1)
+STAGE118_CHASE_LEVEL_LOOKBACK_H1 = 18      # где искать уровень: 18 H1 до серии
