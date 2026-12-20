@@ -585,6 +585,16 @@ def render_chart(event: dict, by_tf: dict):
     direction = str(_get(event, "direction", "side", default="")).upper()
     kind = str(_get(event, "type", "kind", "sweep_type", default="LIQUIDITY SWEEP"))
 
+    import white_card
+    if white_card.native_on():  # Stage112: белый график
+        symbol = str(_get(event, "symbol", "pair", default=""))
+        side = "LONG" if direction in ("LONG", "BUY") else "SHORT" if direction in ("SHORT", "SELL") else ""
+        lines = ([{"price": float(level), "color": white_card.BLUE, "label": "ликвидность"}]
+                 if level is not None else [])
+        marks = ([white_card.arrow_mark(bars, side, f"снятие → {white_card.ru_side(side)}")] if side else [])
+        return white_card.candle_chart(symbol, bars, tf, lines=lines, marks=marks,
+                                       name=f"liquidity_sweep_{symbol.replace('/', '')}.png")
+
     fig, ax = plt.subplots(figsize=(10, 5.4))
     for i, c in enumerate(bars):
         o,h,l,cl = cv(c,"open"),cv(c,"high"),cv(c,"low"),cv(c,"close")

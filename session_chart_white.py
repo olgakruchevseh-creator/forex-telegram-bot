@@ -62,6 +62,44 @@ def _utc(raw) -> datetime | None:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
+def _trading_hours(a: datetime, b: datetime) -> float:
+    """Часы между a и b без закрытия рынка на выходные/праздники."""
+    if b <= a:
+        return 0.0
+    import market_hours
+    raw = (b - a).total_seconds() / 60.0
+    return max(0.0, raw - market_hours.closure_minutes_between(a, b)) / 60.0
+
+
+def _add_trading_hours(start: datetime, hours: float) -> datetime:
+    """start + hours торгового времени (выходные/праздники перепрыгиваются)."""
+    import market_hours
+    t, left = start, float(hours) * 60.0
+    for _ in range(5000):
+        if left <= 1e-9:
+            break
+        step = min(60.0, left)
+        nxt = t + timedelta(minutes=step)
+        left -= step - market_hours.closure_minutes_between(t, nxt)
+        t = nxt
+    return t
+
+
+def _target_time(row: dict, anchor: datetime, h: float) -> datetime:
+    """Время цели Эхо через h свечей своего ТФ.
+
+    D1: закрытие дня поставщика — 20:00 UTC; дни с меткой СБ/ВС пропускаются
+    (их нет в дневном ряду). Остальные ТФ — торговые часы через выходные."""
+    if row.get("tf") == "D1" and float(row.get("bar_hours") or 24) >= 24:
+        t, left = anchor, int(round(h))
+        while left > 0:
+            t += timedelta(days=1)
+            if t.weekday() < 5:
+                left -= 1
+        return t
+    return _add_trading_hours(anchor, h * float(row.get("bar_hours") or 1))
+
+
 def _price(symbol: str, value: float) -> str:
     return f"{float(value):.{3 if 'JPY' in symbol else 5}f}"
 
@@ -259,7 +297,8 @@ def render(bundle: dict, by_tf: dict) -> io.BytesIO:
         if t is None:
             return float(len(bars) - 1)
         if t >= last_close:
-            return len(bars) - 1 + (t - last_close).total_seconds() / 3600.0
+            # Stage112 (F112-1): вперёд считаем торговые часы, выходные не занимают места на оси.
+            return len(bars) - 1 + _trading_hours(last_close, t)
         for i in range(len(closes) - 1, -1, -1):
             if closes[i] <= t:
                 return float(i)
@@ -272,10 +311,19 @@ def render(bundle: dict, by_tf: dict) -> io.BytesIO:
         row = rows.get(tf)
         if not row or len(row.get("path") or []) < 2:
             continue
-        start = idx_of(_utc(row["anchor_close_utc"]) if row.get("anchor_close_utc") else None)
+        anchor_t = _utc(row["anchor_close_utc"]) if row.get("anchor_close_utc") else None
+        start = idx_of(anchor_t)
         if start is None:
             continue
-        pts = [(start + h * float(row.get("bar_hours") or 1), p) for h, p in row["path"]]
+        step_h = float(row.get("bar_hours") or 1)
+        if anchor_t is not None and getattr(cfg, "STAGE112_CHART_TRADING_TIME", True):
+            # Stage112 (F112-1): цель D1/H4 = закрытие через h свечей ТОРГОВОГО времени.
+            # Раньше брали индекс + h·24 «свечей H1», а в окне с выходными это ~47 ч мимо.
+            pts = [(idx_of(_target_time(row, anchor_t, h)), p) for h, p in row["path"]]
+            if any(i is None for i, _ in pts):
+                continue
+        else:
+            pts = [(start + h * step_h, p) for h, p in row["path"]]
         echo_paths[tf] = pts
         need_future = max(need_future, pts[-1][0] - (len(bars) - 1))
 
@@ -630,10 +678,15 @@ def render(bundle: dict, by_tf: dict) -> io.BytesIO:
     _pill(d, boundary - 6, bottom - 36, "СЕЙЧАС", "#555555", 18, anchor_right=True)
     tz = _local_tz()
     step = 6
+    last_open = last_close - timedelta(hours=1)
     for i in range(0, total, step):
-        t = closes[0] + timedelta(hours=i) - timedelta(hours=1)
         if i < len(bars):
-            t = _utc(bars[i].dt) or t
+            t = _utc(bars[i].dt) or (closes[i] - timedelta(hours=1))
+        elif getattr(cfg, "STAGE112_CHART_TRADING_TIME", True):
+            # Stage112 (F112-1): будущие подписи — от последней свечи, через выходные.
+            t = _add_trading_hours(last_open, i - (len(bars) - 1))
+        else:
+            t = closes[0] + timedelta(hours=i) - timedelta(hours=1)
         loc = t.astimezone(tz)
         lab = loc.strftime("%H:%M")
         if loc.hour < step:
@@ -655,8 +708,16 @@ def render(bundle: dict, by_tf: dict) -> io.BytesIO:
         if row.get("end_q25") is not None and row.get("end_q75") is not None:
             a, b = sorted((float(row["end_q25"]), float(row["end_q75"])))
             val += f" ({_price(symbol, a)}–{_price(symbol, b)})"
-        hours = int(round(float(row.get("horizon_bars") or 0) * float(row.get("bar_hours") or 1)))
-        data.append((f"Эхо {tf} через {hours} ч", val))
+        hours = float(row.get("horizon_bars") or 0) * float(row.get("bar_hours") or 1)
+        if getattr(cfg, "STAGE112_CHART_TRADING_TIME", True):
+            # Stage112 (F112-2): «через 24 ч» читалось как «от сейчас», а считается от закрытия
+            # D1/H4. Пишем время цели по Амстердаму.
+            anchor_t = _utc(row["anchor_close_utc"]) if row.get("anchor_close_utc") else last_close
+            loc = _target_time(row, anchor_t, float(row.get("horizon_bars") or 0)).astimezone(_local_tz())
+            when = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"][loc.weekday()] + loc.strftime(" %H:%M")
+            data.append((f"Эхо {tf} к {when}", val))
+        else:
+            data.append((f"Эхо {tf} через {int(round(hours))} ч", val))
     if pivot_directed or pivot_passed:
         data.append(("Pivot-зона", f"{_price(symbol, float(pivot['zone_low']))}–{_price(symbol, float(pivot['zone_high']))}"))
     if zz_low and zz_high:

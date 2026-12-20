@@ -763,7 +763,7 @@ def _trend_side(trend: dict | None) -> str:
             return -1
         try:
             return int(float(text))
-        except ValueError:
+        except (ValueError, OverflowError):
             return 0
     if getattr(cfg, "STAGE111_TREND_SIDE_STRINGS", True):
         d1, h4, h1 = (_num((trend or {}).get(k)) for k in ("d1", "h4", "h1"))

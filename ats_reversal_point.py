@@ -303,6 +303,18 @@ def render_chart(e,by_tf):
     from matplotlib.patches import Rectangle
     bars=(_bars(by_tf,'H1')[-72:] if getattr(cfg,'STAGE33_ATS_H1_CHART',True) else list(by_tf.get('M15') or [])[-72:])
     if not bars:return None
+    import white_card
+    if white_card.native_on():  # Stage112: белый график
+        lines=[{"price":e['extreme'],"color":white_card.side_color(e['side']),"label":"экстремум разворота"}]
+        if e.get('trigger'):
+            lines.append({"price":e['trigger'],"color":white_card.BLUE,"style":"dot",
+                          "label":("край свечи снятия" if _rejection_bar(e) else "триггер H1")})
+        if _rejection_bar(e) and e.get('structure'):
+            lines.append({"price":e['structure'],"color":white_card.GREY,"style":"dot","label":"структура H1 (впереди)"})
+        tf='H1' if getattr(cfg,'STAGE33_ATS_H1_CHART',True) else 'M15'
+        return white_card.candle_chart(e['symbol'],bars,tf,lines=lines,
+            marks=[white_card.arrow_mark(bars,e['side'],white_card.ru_side(e['side']))],
+            name=f"ats_{str(e['symbol']).replace('/','')}.png")
     fig,ax=plt.subplots(figsize=(10,5.4))
     for i,c in enumerate(bars):
       ax.vlines(i,c.low,c.high,linewidth=1); b=min(c.open,c.close); h=max(abs(c.close-c.open),(c.high-c.low)*.015)

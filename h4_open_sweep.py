@@ -801,7 +801,7 @@ def render_wait(e: dict, m15: list[Candle]) -> io.BytesIO:
     d.text((W - 30 - tw - 12, 25), plaque, fill="#f4dc4b", font=f_big)
     d.text((L, 680), f"Линия снята на {e['sweep_depth_atr']:.2f} ATR · вход, если M15 закроется за синей линией до конца окна",
            fill="#f1f5fb", font=f)
-    d.text((L, 712), "Жёлтый пунктир — открытие H4 · синяя — уровень разворота · белый круг — снятие · закрытые M15",
+    d.text((L, 712), "Жёлтый пунктир — открытие H4 · синяя — уровень разворота · круг — снятие · закрытые M15",
            fill="#9aa4b5", font=f_s)
     out = io.BytesIO(); out.name = f"h4os_{s.replace('/', '')}_{e['side']}_WAIT.png"
     im.save(out, "PNG"); out.seek(0)

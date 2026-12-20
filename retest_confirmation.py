@@ -364,6 +364,29 @@ def render_retest_chart(symbol, candles, event, output_path):
     level = event.get("level") if isinstance(event, dict) else None
     direction = (event.get("direction") or "").upper() if isinstance(event, dict) else ""
 
+    import white_card
+    if white_card.native_on():  # Stage112: белый график
+        side = "LONG" if direction in ("LONG", "BUY") else "SHORT" if direction in ("SHORT", "SELL") else ""
+        lines = [{"price": float(level), "color": white_card.BLUE, "label": "уровень BOS"}] if level is not None else []
+        marks = []
+        names = {"bos_index": "BOS", "hold_index": "удержание", "retest_index": "ретест", "confirm_index": "подтверждение"}
+        if isinstance(event, dict):
+            for key, label in names.items():
+                idx = event.get(key)
+                if isinstance(idx, int) and 0 <= idx < len(rows):
+                    marks.append({"index": idx, "price": float(val(rows[idx], "high")), "text": label,
+                                  "color": white_card.INK, "below": False})
+        if not marks and side:
+            marks.append(white_card.arrow_mark(rows, side, f"ретест {white_card.ru_side(side)}"))
+        tf = str(event.get("tf") or event.get("confirm_tf") or "") if isinstance(event, dict) else ""
+        png = white_card.candle_chart(symbol, rows, tf, lines=lines, marks=marks)
+        if png is None:
+            return None
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(png.getvalue())
+        return str(output_path)
+
     fig, ax = plt.subplots(figsize=(10, 5.4))
     for i, row in enumerate(rows):
         o = float(val(row, "open"))
@@ -424,6 +447,7 @@ def image_for_alert(text: str):
     data = {
         "level": get(event, "level", get(event, "bos_level")),
         "direction": get(event, "direction", get(event, "side", "")),
+        "tf": tf,
     }
     import tempfile, os, io
     with tempfile.TemporaryDirectory(prefix="retest_chart_") as td:

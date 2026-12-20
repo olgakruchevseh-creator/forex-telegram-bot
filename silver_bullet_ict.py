@@ -311,6 +311,19 @@ def render_chart(e,by_tf):
     from matplotlib.patches import Rectangle
     bars=list(by_tf.get('M5') or [])[-int(getattr(cfg,'SILVER_BULLET_CHART_LOOKBACK',72)):]
     if not bars:return None
+    import white_card
+    if white_card.native_on():  # Stage112: белый график, только закрытые M5
+        closed=_bars(by_tf,'M5')[-int(getattr(cfg,'SILVER_BULLET_CHART_LOOKBACK',72)):]
+        bars=closed or bars
+        lines=[{"price":e['liquidity'],"color":white_card.BLUE,"label":"ликвидность"}]
+        for label,key,col,style in (("CE вход","entry",white_card.INK,"solid"),("SL","stop",white_card.RED_T,"dot"),
+                                    ("TR1","tr1",white_card.GREEN_T,"dash"),("TR2","tr2",white_card.GREEN_T,"dash"),
+                                    ("TR3","tr3",white_card.GREEN_T,"dash")):
+            if e.get(key) is not None:
+                lines.append({"price":e[key],"color":col,"style":style,"label":label})
+        return white_card.candle_chart(e['symbol'],bars,'M5',
+            zones=[{"low":e['fvg_low'],"high":e['fvg_high'],"color":white_card.side_color(e['side']),"label":"FVG"}],
+            lines=lines,name=f"silver_bullet_{str(e['symbol']).replace('/','')}.png")
     fig,ax=plt.subplots(figsize=(10,5.4))
     for i,c in enumerate(bars):
         ax.vlines(i,c.low,c.high,linewidth=1); ax.add_patch(Rectangle((i-.3,min(c.open,c.close)),.6,max(abs(c.close-c.open),(c.high-c.low)*.015),fill=False,linewidth=1))

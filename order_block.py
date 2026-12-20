@@ -462,6 +462,17 @@ def render_chart(event: dict, by_tf: dict):
     if not bars:
         return None
 
+    import white_card
+    if white_card.native_on():  # Stage112: белый график, время по Амстердаму
+        col = white_card.side_color(event["side"])
+        return white_card.candle_chart(
+            event["symbol"], bars, tf,
+            zones=[{"low": event["low"], "high": event["high"], "color": col,
+                    "label": f"Order Block {event['tf']}"}],
+            lines=[{"price": event["bos_level"], "color": white_card.BLUE, "label": "BOS"}],
+            marks=[white_card.arrow_mark(bars, event["side"], f"ретест {white_card.ru_side(event['side'])}")],
+            name=f"order_block_{str(event['symbol']).replace('/', '')}.png")
+
     fig, ax = plt.subplots(figsize=(10, 5.4))
     for i, c in enumerate(bars):
         ax.vlines(i, c.low, c.high, linewidth=1)

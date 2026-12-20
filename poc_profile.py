@@ -480,6 +480,16 @@ def render_chart(e: dict, by_tf: dict):
     bars = _bars(by_tf, "H1")[-int(getattr(cfg, "POC_CHART_LOOKBACK", 72)): ]
     if not bars:
         return None
+    import white_card
+    if white_card.native_on():  # Stage112: белый график
+        lines = [{"price": e["poc"], "color": white_card.VIOLET, "label": "POC"}]
+        if e["profile"].vwap is not None:
+            lines.append({"price": e["profile"].vwap, "color": white_card.AMBER_T, "style": "dot", "label": "VWAP"})
+        return white_card.candle_chart(
+            e["symbol"], bars, "H1",
+            zones=[{"low": e["val"], "high": e["vah"], "color": white_card.BLUE, "label": "зона стоимости VAL–VAH"}],
+            lines=lines, marks=[white_card.arrow_mark(bars, e["side"], white_card.ru_side(e["side"]))],
+            name=f"poc_{str(e['symbol']).replace('/', '')}.png")
     fig, ax = plt.subplots(figsize=(10, 5.4))
     for i, c in enumerate(bars):
         ax.vlines(i, c.low, c.high, linewidth=1)

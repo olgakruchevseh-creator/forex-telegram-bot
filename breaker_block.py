@@ -308,6 +308,17 @@ def render_chart(event: dict, by_tf: dict):
     from matplotlib.patches import Rectangle
     bars = _bars(by_tf, "H1")[-max(32, int(getattr(cfg, "BREAKER_BLOCK_CHART_LOOKBACK", 72))):]
     if not bars: return None
+    import white_card
+    if white_card.native_on():  # Stage112: белый график
+        low, high = float(event["low"]), float(event["high"])
+        return white_card.candle_chart(
+            event["symbol"], bars, "H1",
+            zones=[{"low": low, "high": high, "color": white_card.side_color(event["side"]),
+                    "label": f"Breaker {event['tf']}"}],
+            lines=[{"price": float(event["source_bos_level"]), "color": white_card.BLUE, "label": "BOS"},
+                   {"price": (low + high) / 2.0, "color": white_card.GREY, "style": "dot", "label": "середина"}],
+            marks=[white_card.arrow_mark(bars, event["side"], f"ретест {white_card.ru_side(event['side'])}")],
+            name=f"breaker_{str(event['symbol']).replace('/', '')}.png")
     fig, ax = plt.subplots(figsize=(10, 5.4))
     for i, c in enumerate(bars):
         ax.vlines(i, c.low, c.high, linewidth=1)

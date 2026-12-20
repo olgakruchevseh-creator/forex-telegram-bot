@@ -357,6 +357,21 @@ def render_chart(event: dict, by_tf: dict) -> io.BytesIO | None:
     from matplotlib.patches import Rectangle
     bars = _bars(by_tf, "H1")[-max(40, int(getattr(cfg, "FIB_SMC_CHART_LOOKBACK", 72))):]
     if not bars: return None
+    import white_card
+    if white_card.native_on():  # Stage112: белый график
+        zones = [{"low": event["zone_low"], "high": event["zone_high"], "color": white_card.GREY,
+                  "label": "откат Фибоначчи"}]
+        if event.get("fvg_ote_high", 0) > event.get("fvg_ote_low", 0):
+            zones.append({"low": event["fvg_ote_low"], "high": event["fvg_ote_high"],
+                          "color": white_card.AMBER_T, "label": "FVG в OTE"})
+        if event.get("ob_ok"):
+            zones.append({"low": event["ob_low"], "high": event["ob_high"], "color": "#0a9cad",
+                          "label": "Order Block"})
+        return white_card.candle_chart(
+            event["symbol"], bars, "H1", zones=zones,
+            lines=[{"price": event["bos_level"], "color": white_card.BLUE, "label": "BOS"}],
+            marks=[white_card.arrow_mark(bars, event["side"], f"подтверждение H1 {white_card.ru_side(event['side'])}")],
+            name=f"fib_smc_{event['symbol'].replace('/', '')}_{event['side']}.png")
     fig, ax = plt.subplots(figsize=(10, 5.5))
     for i, c in enumerate(bars):
         ax.vlines(i, c.low, c.high, linewidth=1)

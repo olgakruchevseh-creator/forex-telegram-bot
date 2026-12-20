@@ -1599,6 +1599,12 @@ async def _send_level_pair_cards(app: Application, chat_id: int, batch: list[dic
         sent = False
         image = card.get("image")
         text = card.get("report") or ""
+        if image is not None and getattr(cfg, "STAGE112_WHITE_BRIEFING_IMAGES", True):
+            try:
+                import white_card
+                image = white_card.lighten_only(image)
+            except Exception:
+                log.exception("STAGE112_LEVEL_CARD_LIGHTEN_FAILED")
         if image is not None:
             try:
                 image.seek(0)
@@ -1909,59 +1915,60 @@ class ScanStats:
         return False
 
 
-def _source_image_for(text: str, source_text: str):
-    """Единая точка картинки. Ключ всегда исходный source_text, не подпись с CPI."""
+def _source_image_raw(text: str, source_text: str):
+    """Единая точка картинки. Ключ всегда исходный source_text, не подпись с CPI.
+    Возвращает (модуль, картинка)."""
     try:
         # Stage29D: source identity wins over displayed/allied module headers.
         if patterns is not None and "🧩 ПАТТЕРН ПОДТВЕРЖДЁН" in source_text:
-            return patterns.image_for_alert(source_text)
+            return "patterns", patterns.image_for_alert(source_text)
         if "⚖️ ДИСБАЛАНС ПОДТВЕРЖДЁН" in text:
-            return disbalance.image_for_alert(source_text)
+            return "disbalance", disbalance.image_for_alert(source_text)
         if "⚖️ BPR — BALANCED PRICE RANGE" in text:
-            return bpr.image_for_alert(source_text)
+            return "bpr", bpr.image_for_alert(source_text)
         if "🔄 QUASIMODO — QM" in text:
-            return quasimodo_engine.image_for_alert(source_text)
+            return "quasimodo", quasimodo_engine.image_for_alert(source_text)
         if "🏹🎯 KILLER" in source_text:
-            return killer_engine.image_for_alert(source_text)
+            return "killer", killer_engine.image_for_alert(source_text)
         if "IMBALANCE —" in text:
-            return imbalance.image_for_alert(source_text)
+            return "imbalance", imbalance.image_for_alert(source_text)
         if "↕️ ZIGZAG —" in text:
-            return zigzag_scanner.image_for_alert(source_text)
+            return "zigzag", zigzag_scanner.image_for_alert(source_text)
         if "🎯 AMD / POWER OF THREE" in text:
-            return amd_power_of_three.image_for_alert(source_text)
+            return "amd", amd_power_of_three.image_for_alert(source_text)
         if "📅 РИТМ НЕДЕЛИ — КОНТЕКСТ" in text:
-            return weekly_rhythm_context.image_for_alert(source_text)
+            return "weekly_rhythm", weekly_rhythm_context.image_for_alert(source_text)
         if "🕯 CRT — CANDLE RANGE THEORY" in text:
-            return crt_candle_range.image_for_alert(source_text)
+            return "crt", crt_candle_range.image_for_alert(source_text)
         if "📐 РЕАКЦИЯ ОТ СЕТКИ ФИБОНАЧЧИ" in text:
-            return fibonacci_grid.image_for_alert(source_text)
+            return "fibonacci", fibonacci_grid.image_for_alert(source_text)
         if "🎯 ATS REVERSAL POINT" in text:
-            return ats_reversal_point.image_for_alert(source_text)
+            return "ats", ats_reversal_point.image_for_alert(source_text)
         if "🧬 FIB + SMC —" in text:
-            return fib_smc.image_for_alert(source_text)
+            return "fib_smc", fib_smc.image_for_alert(source_text)
         if "🎯 POC —" in text:
-            return poc_profile.image_for_alert(source_text)
+            return "poc", poc_profile.image_for_alert(source_text)
         if "🧱 РЕТЕСТ ORDER BLOCK" in text:
-            return order_block.image_for_alert(source_text)
+            return "order_block", order_block.image_for_alert(source_text)
         if "🔄 BREAKER BLOCK ПОДТВЕРЖДЁН" in text:
-            return breaker_block.image_for_alert(source_text)
+            return "breaker", breaker_block.image_for_alert(source_text)
         if "ICT SILVER BULLET" in text:
-            return silver_bullet_ict.image_for_alert(source_text)
+            return "silver_bullet", silver_bullet_ict.image_for_alert(source_text)
         if "🏦 SMART MONEY 62-26" in text:
-            return smart_money_62_26.image_for_alert(source_text)
+            return "smart_money_62_26", smart_money_62_26.image_for_alert(source_text)
         if "СНЯТИЕ ЛИКВИДНОСТИ" in text.upper():
-            return liquidity_sweep.image_for_alert(source_text)
+            return "liquidity_sweep", liquidity_sweep.image_for_alert(source_text)
         if "РЕТЕСТ" in text.upper() and "ORDER BLOCK" not in text.upper() and "УРОВЕНЬ" not in text.upper() and "УРОВНЯ" not in text.upper():
-            return retest_confirmation.image_for_alert(source_text)
+            return "retest", retest_confirmation.image_for_alert(source_text)
         if "⛓️ CHAIN ENTRY" in text:
-            return chain_entries.image_for_alert(source_text)
+            return "chain_entries", chain_entries.image_for_alert(source_text)
         if ("📅 ПРОБОЙ PDH" in text or "📅 ПРОБОЙ PDL" in text or
                 "📅 СНЯТИЕ PDH И ВОЗВРАТ" in text or "📅 СНЯТИЕ PDL И ВОЗВРАТ" in text):
-            return daily_high_low.image_for_alert(source_text)
+            return "daily_high_low", daily_high_low.image_for_alert(source_text)
         if "📦 ВЫХОД ИЗ ЗОНЫ КОНСОЛИДАЦИИ" in text:
-            return consolidation_zone.image_for_alert(source_text)
+            return "consolidation", consolidation_zone.image_for_alert(source_text)
         if "🚀 ВЫХОД ИЗ ФАЗЫ" in text or "📦 ФАЗА " in text:
-            return accumulation_distribution.image_for_alert(source_text)
+            return "accumulation_distribution", accumulation_distribution.image_for_alert(source_text)
         if any(tag in text for tag in (
             "📍 СИЛЬНЫЙ УРОВЕНЬ", "↘️ ОТБОЙ ОТ СОПРОТИВЛЕНИЯ",
             "↗️ ОТБОЙ ОТ ПОДДЕРЖКИ", "⚡ ПРОБОЙ УРОВНЯ",
@@ -1969,10 +1976,28 @@ def _source_image_for(text: str, source_text: str):
             "↗️ ЛОЖНЫЙ ПРОБОЙ ПОДДЕРЖКИ", "🔄 РЕТТЕСТ УРОВНЯ", "🔄 РЕТЕСТ УРОВНЯ",
             "🔄 СМЕНА РОЛИ УРОВНЯ", "❌ УРОВЕНЬ НЕДЕЙСТВИТЕЛЕН",
         )):
-            return levels.image_for_alert(source_text)
+            return "levels", levels.image_for_alert(source_text)
     except Exception:
         log.exception("Подготовка изображения карточки")
-    return None
+    return "", None
+
+
+def _white(module: str, image, text: str):
+    """Stage112: белая карточка (крупный текст на картинке); ошибка → прежняя картинка."""
+    if image is None:
+        return None
+    try:
+        import white_card
+        return white_card.apply(module, image, text)
+    except Exception:
+        log.exception("STAGE112_WHITE_CARD_FAILED module=%s", module)
+        return image
+
+
+def _source_image_for(text: str, source_text: str):
+    module, image = _source_image_raw(text, source_text)
+    return _white(module, image, source_text)
+
 
 
 async def _send_parts_reply(app: Application, chat_id: int, text: str, reply_to: int) -> bool:
@@ -2279,7 +2304,7 @@ async def _deliver_h4_open_sweep(app: Application, chat_id: int, market: dict, *
         events, news_ok = [], False
     sent = 0
     for text in (h4_open_sweep.process_market(market, events, news_ok=news_ok) if entries else []):
-        image = h4_open_sweep.image_for_alert(text)
+        image = _white("h4_open_sweep", h4_open_sweep.image_for_alert(text), text)
         event = entry_modules.entry_event(h4_open_sweep, text)
         display = localize_telegram(text) + _navigator_conflict_note(event)
         try:
@@ -2450,7 +2475,7 @@ async def _deliver_h4_open_drive(app: Application, chat_id: int, market: dict, *
         events, news_ok = [], False
     sent = 0
     for text in (h4_open_drive.process_market(market, events, news_ok=news_ok) if entries else []):
-        image = h4_open_drive.image_for_alert(text)
+        image = _white("h4_open_drive", h4_open_drive.image_for_alert(text), text)
         event = entry_modules.entry_event(h4_open_drive, text)
         display = localize_telegram(text) + _navigator_conflict_note(event)
         try:
@@ -2908,6 +2933,12 @@ async def _send_briefing_sequence(app: Application, chat_id: int, market: dict, 
                 await asyncio.sleep(pause)
             if item[0] == "photo":
                 _, photo, caption, symbol, image_kind = item
+                if getattr(cfg, "STAGE112_WHITE_BRIEFING_IMAGES", True):
+                    try:
+                        import white_card
+                        photo = white_card.lighten_only(photo)
+                    except Exception:
+                        log.exception("STAGE112_BRIEFING_LIGHTEN_FAILED")
                 try:
                     photo.seek(0)
                     await app.bot.send_photo(chat_id=int(chat_id), photo=photo, caption=caption)
@@ -3808,7 +3839,8 @@ async def _scan_job_impl(context: ContextTypes.DEFAULT_TYPE) -> None:
                         continue
                     try:
                         await _deliver_observation_card(context.application, int(chat_id), tier_text,
-                                                        killer_engine.image_for_alert(tier_text))
+                                                        _white("killer", killer_engine.image_for_alert(tier_text),
+                                                               tier_text))
                     except Exception:
                         log.exception("KILLER_TIER_SEND_FAILED")
                         continue
