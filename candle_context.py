@@ -108,8 +108,24 @@ def analyze_symbol(symbol:str, by_tf:dict, direction:int, source_tf:str="H1") ->
     # PENDING. There is deliberately no score change until another H1 closes.
     current_outside=getattr(cfg,"OUTSIDE_DOUBLE_TRAP_ENABLED",True) and c.high>p.high and c.low<p.low and _rng(c)>=av*float(getattr(cfg,"OUTSIDE_DOUBLE_TRAP_MIN_RANGE_ATR",.85))
     if current_outside:
-        double_trap_state="PENDING"; double_trap_direction=0
-        facts.append("текущая H1 сняла обе стороны — направление ещё не подтверждено")
+        # Stage116: an outside candle that already CLOSED beyond the previous
+        # extreme with a real body resolved itself — the same rule the next
+        # candle uses above. Without this, the trap stayed PENDING forever for
+        # the current event (engulfing / outside reversal / breakout bars).
+        _cb=av*float(getattr(cfg,"OUTSIDE_DOUBLE_TRAP_CONFIRM_BODY_ATR",.20))
+        _self_dir=0
+        if getattr(cfg,"STAGE116_OUTSIDE_CLOSE_RESOLVES",True) and _body(c)>=_cb:
+            if c.close>p.high: _self_dir=1
+            elif c.close<p.low: _self_dir=-1
+        if _self_dir:
+            double_trap_state="RESOLVED"; double_trap_direction=_self_dir
+            if _self_dir==direction:
+                raw+=6; facts.append("текущая H1 сняла обе стороны и закрылась за экстремумом по направлению")
+            else:
+                raw-=6; facts.append("текущая H1 сняла обе стороны и закрылась за экстремумом против направления")
+        else:
+            double_trap_state="PENDING"; double_trap_direction=0
+            facts.append("текущая H1 сняла обе стороны — направление ещё не подтверждено")
 
     # HTF context: свечные факты сильнее, когда не спорят с D1/H4/H1.
     votes=[]
