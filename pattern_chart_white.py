@@ -197,6 +197,7 @@ def render(symbol: str, pattern, by_tf: dict) -> io.BytesIO:
 
     # Свечи.
     cw = max(3, (right - left) / n * .62)
+    candle_boxes: list = []  # Stage117: свечи — препятствия для подписей
     for i, b in enumerate(bars):
         o, h, l, c = float(b.open), float(b.high), float(b.low), float(b.close)
         col = wc.GREEN_T if c >= o else wc.RED_T
@@ -204,14 +205,21 @@ def render(symbol: str, pattern, by_tf: dict) -> io.BytesIO:
         d.line((x, Y(h), x, Y(l)), fill=col, width=2)
         a, z = sorted((Y(o), Y(c)))
         d.rectangle((x - cw / 2, a, x + cw / 2, max(z, a + 2)), fill=col)
+        candle_boxes.append((x - max(cw / 2, 3), Y(h), x + max(cw / 2, 3), Y(l)))
 
     late: list = []          # подписи-плашки рисуются последними, поверх всего
     boxes: list = []         # занятые прямоугольники подписей
+    avoid_candles = getattr(cfg, "STAGE117_PATTERN_LABELS_AVOID_CANDLES", True)
 
-    def free_box(x0, y0, w, h):
-        return not any(x0 < b[2] + 4 and x0 + w > b[0] - 4 and y0 < b[3] + 3 and y0 + h > b[1] - 3 for b in boxes)
+    def free_box(x0, y0, w, h, strict=False):
+        if any(x0 < b[2] + 4 and x0 + w > b[0] - 4 and y0 < b[3] + 3 and y0 + h > b[1] - 3 for b in boxes):
+            return False
+        if strict:
+            return not any(x0 < b[2] + 2 and x0 + w > b[0] - 2 and y0 < b[3] + 2 and y0 + h > b[1] - 2
+                           for b in candle_boxes)
+        return True
 
-    def put_label(x, y, text, col, above, size=19):
+    def put_label(x, y, text, col, above, size=19, far_ok=False):
         """Плашка у точки: сначала над/под ней, потом дальше и вбок — без наложений."""
         f = wc._font(size, True)
         w = d.textlength(text, font=f) + 16
@@ -224,10 +232,16 @@ def render(symbol: str, pattern, by_tf: dict) -> io.BytesIO:
                 for dx in (0, -w / 2 - 8, w / 2 + 8, -w - 8, w + 8):
                     cands.append((base_x + dx, y0))
         spot = None
-        for x0, y0 in cands:
-            x0 = max(left + 2, min(right - w - 2, x0))
-            if top <= y0 <= bottom - h + 8 and free_box(x0, y0, w, h):
-                spot = (x0, y0)
+        # Stage117: сначала место, где плашка не закрывает свечи (не дальше 3 шагов
+        # от точки, иначе подпись «отрывается» от своей опоры), затем как раньше.
+        passes = ((True, len(cands) if far_ok else 5 + 3 * 10), (False, len(cands))) if avoid_candles else ((False, len(cands)),)
+        for strict, limit in passes:
+            for x0, y0 in cands[:limit]:
+                x0 = max(left + 2, min(right - w - 2, x0))
+                if top <= y0 <= bottom - h + 8 and free_box(x0, y0, w, h, strict):
+                    spot = (x0, y0)
+                    break
+            if spot:
                 break
         if spot is None:
             x0 = max(left + 2, min(right - w - 2, base_x))
@@ -254,7 +268,10 @@ def render(symbol: str, pattern, by_tf: dict) -> io.BytesIO:
     word = {"ПОДТВЕРЖДЁННАЯ СТРУКТУРА": "ПОДТВЕРЖДЕНИЕ", "ЗАКРЫТАЯ СВЕЧНАЯ ФИГУРА": "СВЕЧНАЯ ФИГУРА",
             "РЕАКЦИЯ У ТОЧКИ D": "РЕАКЦИЯ ОТ D"}.get(word, word)
     boxes.append((x - 10, min(stick, tip), x + 10, max(stick, tip)))
-    put_label(x, stick, word, side_col, above=not below, size=19)
+    arrow_label = (x, stick, word, side_col, not below)
+    if not getattr(cfg, "STAGE117_PATTERN_LABELS_AVOID_CANDLES", True):
+        put_label(x, stick, word, side_col, above=not below, size=19)
+        arrow_label = None
 
     # Флаг / вымпел: флагшток и коробка паузы — те же свечи, что взял детектор.
     flag = _flag_geometry(pattern, all_bars, P)
@@ -324,6 +341,10 @@ def render(symbol: str, pattern, by_tf: dict) -> io.BytesIO:
         neigh = [q for q in (prev_p, next_p) if q is not None]
         is_high = bool(neigh) and all(p >= q for q in neigh)
         put_label(x, y, names.get(lab, lab), wc.NAVY, above=is_high)
+    if arrow_label:
+        # Stage117: опоры фигуры подписываются первыми, плашка стрелки — в оставшееся место.
+        ax, ay, aword, acol, aabove = arrow_label
+        put_label(ax, ay, aword, acol, above=aabove, size=19, far_ok=True)
 
     if not on and not boundaries and not (pattern.name in P.CANDLE_PATTERN_NAMES
                                           or pattern.name.startswith(tuple(P._FLAG_NAMES) + ("BOS",))):
@@ -344,7 +365,13 @@ def render(symbol: str, pattern, by_tf: dict) -> io.BytesIO:
         want = yy - 15
         # Подпись у своей линии: слева, иначе справа, иначе чуть выше/ниже.
         spot = None
-        for k in range(0, 8):
+        if avoid_candles:
+            # Stage117: на самой линии — слева или справа, где нет свечей.
+            for x0 in (left + 6, right - 4 - w):
+                if top <= want <= bottom - 30 and free_box(x0, want, w, 30, strict=True):
+                    spot = (x0, want)
+                    break
+        for k in range(0 if spot is None else 8, 8):
             for dy in ((0,) if k == 0 else (-k * 32, k * 32)):
                 for x0 in (left + 6, right - 4 - w):
                     y0 = want + dy

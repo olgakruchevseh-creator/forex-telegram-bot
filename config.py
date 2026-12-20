@@ -2508,3 +2508,8 @@ STAGE115_CARD_TF_DEDUP = True           # белая карточка: стро�
 
 # ── Stage116 · ловушка outside-свечи (20.12.2026) ──
 STAGE116_OUTSIDE_CLOSE_RESOLVES = True  # outside-свеча, закрытая за экстремумом прошлой свечи телом ≥0.2 ATR, сама разрешает «двустороннюю ловушку» (раньше — вечный double_trap_unresolved). Откат: False
+
+# ── Stage117 · аудит Stage111–116 (20.12.2026, False = как в Stage116) ──
+STAGE117_OUTSIDE_NO_DOUBLE_COUNT = True       # две outside-свечи подряд: одно закрытие не даёт ±6 дважды (Stage116 считал +12)
+STAGE117_PATTERN_LABELS_AVOID_CANDLES = True  # график «Паттернов»: плашки ПОДТВЕРЖДЕНИЕ/опор/линий сначала ищут место, где не закрывают свечи
+STAGE117_SESSION_LEGEND_PRESENT_ONLY = True   # картинка сессии: в легенде нет Pivot/ATR, если их нет на графике; есть Квазимодо, если он нарисован

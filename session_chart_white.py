@@ -475,6 +475,12 @@ def render(bundle: dict, by_tf: dict) -> io.BytesIO:
     legend = [("Эхо D1", _legend_col("D1"), "echo"), ("Эхо H4", _legend_col("H4"), "echo"),
               ("Эхо H1", _legend_col("H1"), "echo"), ("ZigZag", NAVY, "line"),
               ("Pivot", BLUE, "box"), ("ATR", ORANGE, "dash")]
+    if getattr(cfg, "STAGE117_SESSION_LEGEND_PRESENT_ONLY", True):
+        # Stage117: в легенде только то, что реально нарисовано на этой картинке.
+        legend = [it for it in legend
+                  if not ((it[0] == "Pivot" and not pivot) or (it[0] == "ATR" and not atr_rows))]
+        if qm_info:
+            legend.append(("Квазимодо", VIOLET, "box"))
     for name, col, kind in legend:
         if kind == "box":
             d.rectangle((lx, ly + 6, lx + 26, ly + 22), fill=col + "40", outline=col, width=2)

@@ -117,7 +117,14 @@ def analyze_symbol(symbol:str, by_tf:dict, direction:int, source_tf:str="H1") ->
         if getattr(cfg,"STAGE116_OUTSIDE_CLOSE_RESOLVES",True) and _body(c)>=_cb:
             if c.close>p.high: _self_dir=1
             elif c.close<p.low: _self_dir=-1
-        if _self_dir:
+        # Stage117: если прошлая outside-свеча уже разрешена ЭТИМ ЖЕ закрытием
+        # (c.close за p.high/p.low с тем же телом), ±6 уже начислено выше —
+        # второй раз за одно событие не считаем.
+        _same_event=(double_trap_state=="RESOLVED" and double_trap_direction==_self_dir
+                     and getattr(cfg,"STAGE117_OUTSIDE_NO_DOUBLE_COUNT",True))
+        if _self_dir and _same_event:
+            pass
+        elif _self_dir:
             double_trap_state="RESOLVED"; double_trap_direction=_self_dir
             if _self_dir==direction:
                 raw+=6; facts.append("текущая H1 сняла обе стороны и закрылась за экстремумом по направлению")
