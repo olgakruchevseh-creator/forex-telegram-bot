@@ -584,6 +584,109 @@ def analyze(symbol: str, by_tf: dict, horizons_override=None, *,
     }
 
 
+_TF_MINUTES = {"H1": 60, "H4": 240, "D1": 1440}
+
+
+def analyze_tf(symbol: str, by_tf: dict, tf: str) -> dict | None:
+    """Stage111: Эхо на H4 или D1 — только для картинки сессии.
+
+    Тот же поиск похожих ситуаций, что у H1 (признаки, режим, форма), но на
+    закрытых свечах своего ТФ. Ничего не сохраняет и не голосует: на сигналы,
+    Master Direction и KILLER не влияет. Слабый результат помечается weak,
+    сторона при этом не выдумывается.
+    """
+    from datetime import datetime, timezone
+    from analysis import bar_close_utc
+    minutes = _TF_MINUTES.get(tf)
+    if not minutes:
+        return None
+    table = getattr(cfg, "STAGE111_ECHO_TF_HORIZONS", {"H4": (1, 2, 3, 4, 5, 6), "D1": (1,)})
+    horizons = tuple(int(x) for x in (table or {}).get(tf, ()))
+    if not horizons:
+        return None
+    bars = closed_candles((by_tf or {}).get(tf) or [], minutes)
+    max_h = max(horizons)
+    minimum = int(getattr(cfg, "STAGE111_ECHO_TF_MIN_ANALOGS", 20))
+    if len(bars) < 48 + max_h + minimum:
+        return None
+    current_i = len(bars) - 1
+    current = _features(bars, current_i)
+    if current is None:
+        return None
+    cur_shape = _shape_returns(bars, current_i)
+    cur_regime = _regime_signature(bars, current_i)
+    max_distance = float(getattr(cfg, "ECHO_MAX_DISTANCE", 2.6))
+    max_regime = float(getattr(cfg, "ECHO_MAX_REGIME_DISTANCE", 0.95))
+    rw = float(getattr(cfg, "ECHO_REGIME_DISTANCE_WEIGHT", 0.85))
+    cw = float(getattr(cfg, "ECHO_SHAPE_CORRELATION_WEIGHT", 0.70))
+    all_m, reg_m = [], []
+    for index in range(48, len(bars) - max_h - 1):
+        feature = _features(bars, index)
+        if feature is None:
+            continue
+        fd = _distance(current, feature)
+        if fd > max_distance:
+            continue
+        rd = _regime_distance(cur_regime, _regime_signature(bars, index))
+        corr = _pearson(cur_shape, _shape_returns(bars, index))
+        row = (fd + rw * rd + cw * ((1.0 - corr) / 2.0), index, _atr_at(bars, index))
+        all_m.append(row)
+        if rd <= max_regime:
+            reg_m.append(row)
+    pool = reg_m if len(reg_m) >= minimum else all_m
+    pool.sort(key=lambda r: (r[0], r[1]))
+    matches = pool[:int(getattr(cfg, "ECHO_MAX_ANALOGS", 50))]
+    if len(matches) < minimum:
+        return None
+    probs, expected, corridor = {}, {}, {}
+    for h in horizons:
+        up = tot = 0.0
+        moves = []
+        for dist, index, av in matches:
+            w = 1.0 / (0.25 + dist)
+            move = (bars[index + h].close - bars[index].close) / av if av else 0.0
+            tot += w
+            up += w if move > 0 else (w * .5 if move == 0 else 0.0)
+            moves.append(move)
+        probs[h] = up / tot if tot else .5
+        expected[h] = median(moves) if moves else 0.0
+        corridor[h] = (_quantile(moves, .25), _quantile(moves, .75))
+    end_h = horizons[-1]
+    weights = {h: (1.0 if h != end_h else max(4.0, float(len(horizons) + 1))) for h in horizons}
+    p_long = sum(probs[h] * weights[h] for h in horizons) / sum(weights.values())
+    side = "LONG" if p_long >= .5 else "SHORT"
+    conf = p_long if side == "LONG" else 1 - p_long
+    n_eff = _effective_analogs([m[1] for m in matches], max_h)
+    z = float(getattr(cfg, "STAGE61_ECHO_EFFECTIVE_Z", 1.28))
+    significant = n_eff > 0 and abs(p_long - .5) >= z * .5 / math.sqrt(n_eff)
+    end_move = expected[end_h]
+    path_ok = not (end_move and ((end_move > 0) != (side == "LONG")))
+    few = n_eff < int(getattr(cfg, "STAGE111_ECHO_TF_MIN_EFFECTIVE", 8))
+    weak = bool(conf < float(getattr(cfg, "ECHO_MIN_CONFIDENCE", 0.62)) or not significant or not path_ok or few)
+    weak_reason = ("few" if few else "share" if conf < float(getattr(cfg, "ECHO_MIN_CONFIDENCE", 0.62))
+                   else "path" if not path_ok else "significance" if not significant else "")
+    av_now = _atr_at(bars, current_i)
+    anchor = float(bars[-1].close)
+    try:
+        raw = datetime.fromisoformat(str(bars[-1].dt).replace("Z", "+00:00"))
+        raw = raw.replace(tzinfo=timezone.utc) if raw.tzinfo is None else raw.astimezone(timezone.utc)
+        closed_at = bar_close_utc(raw, minutes)
+    except (TypeError, ValueError):
+        return None
+    q25, q75 = corridor[end_h]
+    return {
+        "tf": tf, "side": side, "pct": int(round(conf * 100)), "weak": weak, "weak_reason": weak_reason,
+        "sample": len(matches), "effective_sample": n_eff,
+        "anchor_price": anchor, "anchor_close_utc": closed_at.isoformat(),
+        "bar_hours": minutes / 60.0, "atr": av_now,
+        "path": [(0, anchor)] + [(h, anchor + av_now * float(expected[h])) for h in horizons],
+        "end_price": anchor + av_now * float(end_move),
+        "end_q25": anchor + av_now * float(q25) if q25 is not None else None,
+        "end_q75": anchor + av_now * float(q75) if q75 is not None else None,
+        "horizon_bars": end_h,
+    }
+
+
 def compact_text(result: dict | None) -> str:
     if not result:
         return "нет надёжной выборки"

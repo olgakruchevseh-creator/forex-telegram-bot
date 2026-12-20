@@ -127,6 +127,16 @@ def invalidation_text(b: "PairBrief", side: Optional[str], tf: str) -> str:
     return f"Отмена ({tf}): закрытие H1 {word} {level:.{d}f} (свинг ZigZag {tf} ± 0.12 ATR)"
 
 
+def invalidation_broken(b: "PairBrief", side: Optional[str], tf: str) -> bool:
+    """True, если последняя закрытая H1 уже за уровнем отмены сценария."""
+    inv = getattr(b, "invalidation", None) or {}
+    level = (inv.get(tf) or {}).get(side) if side else None
+    close = float(inv.get("close") or 0.0)
+    if not level or not close:
+        return False
+    return (side == "LONG" and close < level) or (side == "SHORT" and close > level)
+
+
 def _divergence_ru(kind) -> str:
     if not getattr(cfg, "STAGE30A_DIVERGENCE_RU", True):
         return str(kind)
@@ -1223,7 +1233,10 @@ def format_board(briefs: list[PairBrief]) -> list[str]:
         if b.weekly_rhythm:
             wr = b.weekly_rhythm
             wr_dir = "ЛОНГ" if getattr(wr, "expansion_side", 0) > 0 else ("ШОРТ" if getattr(wr, "expansion_side", 0) < 0 else "НЕЙТРАЛЬНО")
-            lines.append(f"📅 Ритм недели: {getattr(wr, 'day_name', '—')} · {getattr(wr, 'phase', '—')} · {wr_dir} · реализация {float(getattr(wr, 'realization', 0) or 0)*100:.0f}%")
+            wr_phase = str(getattr(wr, 'phase', '—'))
+            if getattr(cfg, "STAGE111_BRIEFING_FIXES", True):
+                wr_phase = wr_phase.replace("_", " ")  # «ЭКСТРЕМУМ_КАНДИДАТ» — внутренний код
+            lines.append(f"📅 Ритм недели: {getattr(wr, 'day_name', '—')} · {wr_phase} · {wr_dir} · реализация {float(getattr(wr, 'realization', 0) or 0)*100:.0f}%")
         lines.append(f"🧠 Основа рынка (адаптивная модель): {market_direction_regime.compact_ru(b.adaptive_direction)}")
         zz_icon = "🟢" if b.zigzag_h4_side > 0 else ("🔴" if b.zigzag_h4_side < 0 else "🟡")
         position_icon = _position_direction_icon(b.position)
@@ -1324,7 +1337,9 @@ def _leader_block_reasons(b: PairBrief) -> list[str]:
     if b.agree_n < 2:
         reasons.append(f"согласие D1/H4/H1 {b.agree}")
     min_gap = float(getattr(cfg, "BRIEFING_LEADER_MIN_STRENGTH_GAP", 0.05))
-    if abs(b.gap) < min_gap:
+    if getattr(cfg, "STAGE111_BRIEFING_FIXES", True) and not getattr(b, "strength_known", True):
+        reasons.append("сила валют не подтверждена")
+    elif abs(b.gap) < min_gap:
         reasons.append(f"разница силы {abs(b.gap):.2f} < {min_gap:.2f}")
     if "RANGE" in b.state:
         reasons.append("состояние RANGE")
@@ -1439,8 +1454,15 @@ def format_next_session_bias(briefs: list[PairBrief], market: dict) -> list[str]
     lines=["", "🧭 ПРОГНОЗ НА СЛЕДУЮЩУЮ СЕССИЮ", ""]
     clean = getattr(cfg, "STAGE90_BRIEFING_CLEAN", True)
     neutral: list[str] = []
+    cancelled: list[str] = []
+    fixes = getattr(cfg, "STAGE111_BRIEFING_FIXES", True)
     for b in briefs:
         tech=technical_pair_side(b)
+        if tech and fixes and invalidation_broken(b, tech, "H4"):
+            # Stage111: уровень отмены H4 уже пробит закрытием H1 — сценарий не
+            # печатается как направленный с баллом, а сразу помечается снятым.
+            cancelled.append(f"{b.symbol} {_ru_display(tech)} — {invalidation_text(b, tech, 'H4').split(': ', 1)[-1].split(' — ')[0]}")
+            continue
         if not tech:
             if clean:
                 # State/agreement of each pair is printed in its own board block.
@@ -1476,12 +1498,20 @@ def format_next_session_bias(briefs: list[PairBrief], market: dict) -> list[str]
             if getattr(b, "news_near", False):
                 note += " · HIGH-новость в ближайшие 90 мин"
         tech_icon = "🟢" if tech == "LONG" else "🔴"
-        lines.append(f"{b.symbol}: сценарий {tech_icon} {_ru_display(tech)} · балл прогноза сессии {score}/100 · текущая разница силы {b.gap:+.2f}{note}")
+        strength_txt = f"текущая разница силы {b.gap:+.2f}"
+        if fixes:
+            if not getattr(b, "strength_known", True):
+                strength_txt = "сила валют не подтверждена"  # 0.00 = «неизвестно», не «равны»
+            elif _strength_relation(b.gap, tech) == "против направления":
+                strength_txt += " · сила валют ПРОТИВ"
+        lines.append(f"{b.symbol}: сценарий {tech_icon} {_ru_display(tech)} · балл прогноза сессии {score}/100 · {strength_txt}{note}")
         cancel_line = invalidation_text(b, tech, "H4")  # Stage32 B2
         if cancel_line:
             if clean and "сценарий под вопросом" in note:
                 cancel_line = cancel_line.replace(", сценарий под вопросом", "")
             lines.append("   " + cancel_line)
+    if cancelled:
+        lines.append("❌ Сценарий снят — отмена H4 уже пробита: " + "; ".join(cancelled))
     if neutral:
         lines.append("⚪ Без направленного прогноза: " + ", ".join(neutral))
     if len(lines)==3: lines.append("Нет подтверждённого прогнозного направления")

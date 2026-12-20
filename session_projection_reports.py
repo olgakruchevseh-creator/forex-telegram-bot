@@ -533,6 +533,8 @@ def _levels_lines(symbol: str, info: dict | None) -> list[str]:
         status = _status_text(row)
         distance = float(row.get("distance_pips") or 0)
         dist = f" · до зоны {distance:.0f} п." if distance > 0 else ""
+        if distance > 0 and round(distance) == 0 and getattr(cfg, "STAGE111_BRIEFING_FIXES", True):
+            dist = " · у зоны"  # «до зоны 0 п.» читалось как ошибка
         tail = f" · {status}" if status else ""
         return f"{row.get('label', '?')} {low}–{high}{dist} · {row.get('tfs_text', '—')}{tail}"
     lines = ["Уровни поддержки / сопротивления:"]
@@ -751,10 +753,25 @@ def qm_line_text(symbol: str, info: dict, short: bool = False) -> str:
 
 def _trend_side(trend: dict | None) -> str:
     """Сторона тренда карточки: H4 и ещё хотя бы один из D1/H1 смотрят туда же."""
-    try:
-        d1, h4, h1 = (int((trend or {}).get(k) or 0) for k in ("d1", "h4", "h1"))
-    except (TypeError, ValueError):
-        return ""
+    def _num(value) -> int:
+        # Stage111: живой брифинг кладёт сюда строки LONG/SHORT/RANGE (PairBrief.d1),
+        # а не числа; int("LONG") падал, и правило Stage109 «откат, не вход» не срабатывало.
+        text = str(value or "").strip().upper()
+        if text in ("LONG", "ЛОНГ"):
+            return 1
+        if text in ("SHORT", "ШОРТ"):
+            return -1
+        try:
+            return int(float(text))
+        except ValueError:
+            return 0
+    if getattr(cfg, "STAGE111_TREND_SIDE_STRINGS", True):
+        d1, h4, h1 = (_num((trend or {}).get(k)) for k in ("d1", "h4", "h1"))
+    else:
+        try:
+            d1, h4, h1 = (int((trend or {}).get(k) or 0) for k in ("d1", "h4", "h1"))
+        except (TypeError, ValueError):
+            return ""
     if h4 > 0 and (d1 > 0 or h1 > 0):
         return "LONG"
     return "SHORT" if h4 < 0 and (d1 < 0 or h1 < 0) else ""
@@ -790,6 +807,11 @@ def combined_pair_caption(bundle: dict, limit: int = 1000) -> str:
         lines.append(f"Эхо: {_side_badge(None)}")
     if weak_echo:
         eside = None  # a weak Echo does not form a «Связка» with Pivot
+    if getattr(cfg, "STAGE111_ECHO_MTF", True):
+        import session_chart_white
+        mtf_line = session_chart_white.echo_caption_line(bundle)
+        if mtf_line:
+            lines.append(mtf_line)
 
     pivot_in_zone = against = False
     pivot_cancel = ""
@@ -1392,12 +1414,41 @@ def pending_report_bundles(
             if len(pb_states) > 20:
                 state["session_pullback_consensus"] = {k: pb_states[k] for k in list(pb_states)[-20:]}
             _attach_stage90_layers(bundle, state, symbol, by_tf, session_id, session_briefs.get(symbol))
+            bundle["echo_mtf"] = echo_mtf_rows(symbol, by_tf)
             bundle["caption"] = combined_pair_caption(bundle)
-            bundle["image"] = render_unified_scenario_chart(bundle, by_tf)
+            bundle["image"] = render_session_image(bundle, by_tf)
             bundles.append(bundle)
         except Exception:
             log.exception("SESSION_BUNDLE_BUILD_FAILED symbol=%s session=%s", symbol, session_id)
     return bundles
+
+
+def echo_mtf_rows(symbol: str, by_tf: dict) -> dict:
+    """Stage111: Эхо на D1 и H4 для картинки и одной строки подписи (без влияния на сигналы)."""
+    if not getattr(cfg, "STAGE111_ECHO_MTF", True):
+        return {}
+    import echo_projection
+    rows = {}
+    for tf in ("D1", "H4"):
+        try:
+            row = echo_projection.analyze_tf(symbol, by_tf, tf)
+        except Exception:
+            log.exception("STAGE111_ECHO_TF_FAILED symbol=%s tf=%s", symbol, tf)
+            row = None
+        if row:
+            rows[tf] = row
+    return rows
+
+
+def render_session_image(bundle: dict, by_tf: dict) -> io.BytesIO:
+    """Stage111: белая крупная картинка; при любой ошибке — прежняя тёмная."""
+    if getattr(cfg, "STAGE111_WHITE_SESSION_CHART", True):
+        try:
+            import session_chart_white
+            return session_chart_white.render(bundle, by_tf)
+        except Exception:
+            log.exception("STAGE111_WHITE_CHART_FAILED symbol=%s; fallback to dark chart", bundle.get("symbol"))
+    return render_unified_scenario_chart(bundle, by_tf)
 
 
 def _attach_stage90_layers(bundle: dict, state: dict, symbol: str, by_tf: dict,
